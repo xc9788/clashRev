@@ -435,6 +435,7 @@ docs/                  架构与 API 文档
 - [cutethotw/ClashRule](https://github.com/cutethotw/ClashRule)：分流规则与策略组使用方式参考。
 - [liandu2024/clash](https://github.com/liandu2024/clash)：地区命名、自动组与配置组织方式参考。
 - [gopkg.in/yaml.v3](https://gopkg.in/yaml.v3)：YAML 解析与渲染。
+- [Natural Earth](https://www.naturalearthdata.com/)：世界地图轮廓数据（公有领域，110m land）。
 
 本项目为独立实现，未复制上述仓库的代码。
 
