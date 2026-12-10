@@ -464,7 +464,7 @@ POST /api/profiles/{id}/refresh
 GET /api/profiles/{id}/preview
 ```
 
-返回策略组、节点摘要、警告和统计。不会返回完整 YAML；完整内容用 `/config`。
+返回策略组、节点摘要、警告和统计。不会返回完整 YAML；完整内容用 `/config`。控制台的预览弹窗会在“YAML 配置”页按需调用 `/config`，因此预览接口的响应仍保持轻量。
 
 ### 下载 YAML
 

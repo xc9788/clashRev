@@ -79,6 +79,7 @@
     searchTimer: null,
     pollTimer: null,
     refreshingAll: false,
+    preview: null,
   };
 
   class UnauthorizedError extends Error {}
@@ -526,6 +527,7 @@
         <div class="card-foot">
           <span class="meta">${profile.last_served_at ? `最近读取 ${relTime(profile.last_served_at)}` : "尚未被客户端读取"}</span>
           <div class="chip-row">
+            <button class="btn btn-small btn-ghost" data-action="preview-profile" data-id="${esc(profile.id)}" type="button">${ICONS.play} 预览</button>
             <button class="btn btn-small btn-soft" data-action="refresh-profile" data-id="${esc(profile.id)}" type="button">${ICONS.refresh} 刷新</button>
             <button class="btn btn-small" data-action="rotate-profile" data-id="${esc(profile.id)}" type="button">轮换 token</button>
           </div>
@@ -1143,6 +1145,16 @@
 
   async function openPreview(profileID) {
     const profile = state.data.profiles.find((item) => item.id === profileID);
+    const request = {
+      id: profileID,
+      tab: "overview",
+      data: null,
+      yaml: "",
+      yamlLoading: false,
+      yamlError: "",
+      error: "",
+    };
+    state.preview = request;
     openModal(`
       <div class="modal-head">
         <div><h2>${esc(profile?.name || "配置预览")}</h2><p>实时生成结果 · 只读</p></div>
@@ -1150,53 +1162,151 @@
       </div>
       <div class="modal-body">
         <div class="loading-panel" style="min-height:260px"><span class="spinner"></span><p>正在生成配置并检查节点…</p></div>
-      </div>`, { wide: true });
+      </div>`, {
+      wide: true,
+      onClose: () => {
+        if (state.preview === request) state.preview = null;
+      },
+    });
     try {
       const preview = await api(`/api/profiles/${encodeURIComponent(profileID)}/preview`);
-      if (!state.modalOpen) return;
-      const groups = preview.groups || [];
-      const groupRows = groups.map((group) => `
-        <details class="group-row">
-          <summary><span class="group-name">${esc(group.name)}</span><span class="badge">${esc(group.type)}</span><span class="badge">${group.nodes.length} 节点</span></summary>
-          <div class="group-nodes">${group.nodes.map((name) => `<span>${esc(name)}</span>`).join("")}</div>
-        </details>`).join("");
-      const nodes = (preview.nodes || []).slice(0, 240);
-      $("#modal-root .modal").innerHTML = `
-        <div class="modal-head">
-          <div><h2>${esc(preview.profile.name)}</h2><p>生成于 ${esc(fmtDateTime(preview.generated_at))} · 仅展示摘要</p></div>
-          <button class="icon-btn modal-close" data-action="close-modal" type="button" aria-label="关闭">${ICONS.close}</button>
-        </div>
-        <div class="modal-body">
-          <div class="preview-stats">
-            <div><small>输出节点</small><b>${preview.nodes.length}</b></div>
-            <div><small>源内匹配</small><b>${preview.total}</b></div>
-            <div><small>地区组</small><b>${preview.regions}</b></div>
-            <div><small>策略组</small><b>${groups.length}</b></div>
-          </div>
-          ${preview.warnings?.length ? `<div class="preview-note">${preview.warnings.map(esc).join("<br>")}</div>` : ""}
-          <div class="group-list">${groupRows || `<p class="form-note">暂无策略组。</p>`}</div>
-          <div class="preview-node-list">
-            ${nodes.length ? nodes.map((node) => `
-              <div class="preview-node">
-                ${statusBadge(node.alive ? "alive" : node.unverified ? "unverified" : node.checked_at ? "dead" : "pending", STATUS_LABELS)}
-                <span>${esc(node.name)}</span>
-                <small>${esc(node.country.flag || "🌐")} ${node.latency_ms ? `${node.latency_ms}ms` : ""}</small>
-              </div>`).join("") : `<div class="table-empty">没有可输出的节点。</div>`}
-          </div>
-          ${preview.nodes.length > 240 ? `<p class="form-note" style="margin-top:10px">仅展示前 240 个节点，下载完整 YAML 可查看全部。</p>` : ""}
-        </div>
-        <div class="modal-foot">
-          <span class="left"><button class="btn btn-ghost" data-action="download-profile" data-id="${esc(profileID)}" type="button">${ICONS.download} 下载 YAML</button></span>
-          <button class="btn" data-action="close-modal" type="button">关闭</button>
-          <button class="btn btn-primary" data-action="copy-profile" data-id="${esc(profileID)}" type="button">${ICONS.copy} 复制订阅地址</button>
-        </div>`;
+      if (!state.modalOpen || state.preview !== request) return;
+      request.data = preview;
+      renderPreviewModal();
     } catch (error) {
       if (error instanceof UnauthorizedError) {
         handleUnauthorized();
         return;
       }
-      if (!state.modalOpen) return;
-      $("#modal-root .modal-body").innerHTML = `<div class="empty-state" style="min-height:220px"><span class="empty-icon">${ICONS.alert}</span><h3>预览失败</h3><p>${esc(error.message)}</p><button class="btn btn-primary" data-action="preview-profile" data-id="${esc(profileID)}" type="button">重试</button></div>`;
+      if (!state.modalOpen || state.preview !== request) return;
+      request.error = error.message;
+      renderPreviewModal();
+    }
+  }
+
+  function renderPreviewModal() {
+    const request = state.preview;
+    const modal = $("#modal-root .modal");
+    if (!request || !modal) return;
+    const profile = request.data?.profile || state.data.profiles.find((item) => item.id === request.id);
+    const title = esc(profile?.name || "配置预览");
+    const closeButton = `<button class="icon-btn modal-close" data-action="close-modal" type="button" aria-label="关闭">${ICONS.close}</button>`;
+    if (request.error) {
+      modal.innerHTML = `
+        <div class="modal-head"><div><h2>${title}</h2><p>配置预览</p></div>${closeButton}</div>
+        <div class="modal-body">
+          <div class="empty-state" style="min-height:240px">
+            <span class="empty-icon">${ICONS.alert}</span>
+            <h3>预览失败</h3>
+            <p>${esc(request.error)}</p>
+            <button class="btn btn-primary" data-action="preview-profile" data-id="${esc(request.id)}" type="button">重试</button>
+          </div>
+        </div>
+        <div class="modal-foot"><button class="btn" data-action="close-modal" type="button">关闭</button></div>`;
+      return;
+    }
+    if (!request.data) {
+      modal.innerHTML = `
+        <div class="modal-head"><div><h2>${title}</h2><p>实时生成结果 · 只读</p></div>${closeButton}</div>
+        <div class="modal-body"><div class="loading-panel" style="min-height:260px"><span class="spinner"></span><p>正在生成配置并检查节点…</p></div></div>`;
+      return;
+    }
+    const preview = request.data;
+    const groups = preview.groups || [];
+    const groupRows = groups.map((group) => `
+      <details class="group-row">
+        <summary><span class="group-name">${esc(group.name)}</span><span class="badge">${esc(group.type)}</span><span class="badge">${group.nodes.length} 节点</span></summary>
+        <div class="group-nodes">${group.nodes.map((name) => `<span>${esc(name)}</span>`).join("")}</div>
+      </details>`).join("");
+    const nodes = (preview.nodes || []).slice(0, 240);
+    const tabs = [
+      ["overview", "节点概览"],
+      ["yaml", "YAML 配置"],
+    ].map(([value, label]) => `<button class="${request.tab === value ? "is-active" : ""}" data-action="preview-tab" data-tab="${value}" type="button" role="tab" aria-selected="${request.tab === value}">${label}</button>`).join("");
+    const overviewPanel = `
+      <div class="preview-stats">
+        <div><small>输出节点</small><b>${preview.nodes.length}</b></div>
+        <div><small>源内匹配</small><b>${preview.total}</b></div>
+        <div><small>地区组</small><b>${preview.regions}</b></div>
+        <div><small>策略组</small><b>${groups.length}</b></div>
+      </div>
+      ${preview.warnings?.length ? `<div class="preview-note">${preview.warnings.map(esc).join("<br>")}</div>` : ""}
+      <div class="group-list">${groupRows || `<p class="form-note">暂无策略组。</p>`}</div>
+      <div class="preview-node-list">
+        ${nodes.length ? nodes.map((node) => `
+          <div class="preview-node">
+            ${statusBadge(node.alive ? "alive" : node.unverified ? "unverified" : node.checked_at ? "dead" : "pending", STATUS_LABELS)}
+            <span>${esc(node.name)}</span>
+            <small>${esc(node.country.flag || "🌐")} ${node.latency_ms ? `${node.latency_ms}ms` : ""}</small>
+          </div>`).join("") : `<div class="table-empty">没有可输出的节点。</div>`}
+      </div>
+      ${preview.nodes.length > 240 ? `<p class="form-note" style="margin-top:10px">概览仅展示前 240 个节点，切换到“YAML 配置”可查看完整内容。</p>` : ""}`;
+    let yamlPanel;
+    if (request.yamlLoading) {
+      yamlPanel = `<div class="loading-panel" style="min-height:260px"><span class="spinner"></span><p>正在生成完整 YAML…</p></div>`;
+    } else if (request.yamlError) {
+      yamlPanel = `
+        <div class="empty-state" style="min-height:220px">
+          <span class="empty-icon">${ICONS.alert}</span>
+          <h3>YAML 加载失败</h3>
+          <p>${esc(request.yamlError)}</p>
+          <button class="btn btn-primary" data-action="preview-yaml-retry" type="button">重试</button>
+        </div>`;
+    } else if (!request.yaml) {
+      yamlPanel = `<div class="loading-panel" style="min-height:260px"><span class="spinner"></span><p>正在生成完整 YAML…</p></div>`;
+    } else {
+      const lines = request.yaml.split("\n").length;
+      yamlPanel = `
+        <div class="yaml-panel">
+          <div class="yaml-toolbar">
+            <div class="yaml-meta">
+              <span>${lines} 行</span>
+              <span>${esc(fmtBytes(new Blob([request.yaml]).size))}</span>
+              <span>与客户端读取到的订阅内容一致</span>
+            </div>
+            <button class="btn btn-small" data-action="copy-preview-yaml" type="button">${ICONS.copy} 复制 YAML</button>
+          </div>
+          <pre class="yaml-preview"><code>${esc(request.yaml)}</code></pre>
+        </div>`;
+    }
+    modal.innerHTML = `
+      <div class="modal-head">
+        <div><h2>${title}</h2><p>生成于 ${esc(fmtDateTime(preview.generated_at))} · 只读预览</p></div>
+        ${closeButton}
+      </div>
+      <div class="modal-body">
+        <div class="segmented preview-tabs" role="tablist">${tabs}</div>
+        ${request.tab === "yaml" ? yamlPanel : overviewPanel}
+      </div>
+      <div class="modal-foot">
+        <span class="left"><button class="btn btn-ghost" data-action="download-profile" data-id="${esc(request.id)}" type="button">${ICONS.download} 下载 YAML</button></span>
+        <button class="btn" data-action="close-modal" type="button">关闭</button>
+        <button class="btn btn-primary" data-action="copy-profile" data-id="${esc(request.id)}" type="button">${ICONS.copy} 复制订阅地址</button>
+      </div>`;
+  }
+
+  async function loadPreviewYAML() {
+    const request = state.preview;
+    if (!request || request.yamlLoading) return;
+    request.yamlLoading = true;
+    request.yamlError = "";
+    renderPreviewModal();
+    try {
+      const text = await fetchConfigText(request.id);
+      if (state.preview !== request) return;
+      request.yaml = text;
+    } catch (error) {
+      if (state.preview !== request) return;
+      if (error instanceof UnauthorizedError) {
+        handleUnauthorized();
+        return;
+      }
+      request.yamlError = error.message;
+    } finally {
+      if (state.preview === request) {
+        request.yamlLoading = false;
+        renderPreviewModal();
+      }
     }
   }
 
@@ -1352,6 +1462,33 @@
     }
     if (action === "preview-profile") {
       await openPreview(id);
+      return;
+    }
+    if (action === "preview-tab") {
+      const request = state.preview;
+      const tab = target.dataset.tab;
+      if (!request || !request.data || !tab || request.tab === tab) return;
+      request.tab = tab;
+      const modal = $("#modal-root .modal");
+      if (modal) modal.scrollTop = 0;
+      if (tab === "yaml" && !request.yaml && !request.yamlError) {
+        await loadPreviewYAML();
+      } else {
+        renderPreviewModal();
+      }
+      return;
+    }
+    if (action === "preview-yaml-retry") {
+      await loadPreviewYAML();
+      return;
+    }
+    if (action === "copy-preview-yaml") {
+      if (state.preview?.yaml) {
+        await copyText(state.preview.yaml, {
+          success: "YAML 已复制到剪贴板",
+          failure: "复制失败，请手动选择 YAML 内容",
+        });
+      }
       return;
     }
     if (action === "refresh-profile") {
@@ -1545,6 +1682,22 @@
     }
   }
 
+  async function fetchConfigText(id) {
+    const headers = new Headers();
+    if (state.adminToken) headers.set("X-Admin-Token", state.adminToken);
+    let response;
+    try {
+      response = await fetch(`/api/profiles/${encodeURIComponent(id)}/config`, { headers });
+    } catch {
+      throw new Error("无法连接本地服务，请确认 ClashRev 正在运行。");
+    }
+    if (response.status === 401) throw new UnauthorizedError("unauthorized");
+    if (!response.ok) throw new Error(`生成 YAML 失败（HTTP ${response.status}）`);
+    const text = await response.text();
+    if (!text.trim()) throw new Error("服务端返回了空的 YAML");
+    return text;
+  }
+
   async function downloadConfig(id) {
     try {
       const headers = new Headers();
@@ -1697,7 +1850,7 @@
     return base + profile.subscription_path;
   }
 
-  async function copyText(text) {
+  async function copyText(text, { success = "已复制到剪贴板", failure = "复制失败，请手动选择订阅地址" } = {}) {
     try {
       if (navigator.clipboard && window.isSecureContext) {
         await navigator.clipboard.writeText(text);
@@ -1711,9 +1864,9 @@
         document.execCommand("copy");
         area.remove();
       }
-      toast("已复制到剪贴板");
+      toast(success);
     } catch {
-      toast("复制失败，请手动选择订阅地址", "error");
+      toast(failure, "error");
     }
   }
 
