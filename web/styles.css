@@ -340,6 +340,7 @@ code, pre { font-family: var(--mono); }
 .section-head h2 { margin: 0; font-size: 20px; letter-spacing: -0.035em; }
 .section-head p { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
 .section-head .btn { margin-bottom: 2px; }
+.section-head-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .section-block { margin-top: 26px; }
 .section-block:first-child { margin-top: 0; }
 

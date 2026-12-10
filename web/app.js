@@ -51,6 +51,7 @@
     edit: `<svg class="icon" viewBox="0 0 24 24"><path d="m4 16-.7 4.7L8 20l11-11a2.8 2.8 0 0 0-4-4z"/><path d="m13.5 6.5 4 4"/></svg>`,
     trash: `<svg class="icon" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/><path d="M10 11v5M14 11v5"/></svg>`,
     download: `<svg class="icon" viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 19h16"/></svg>`,
+    upload: `<svg class="icon" viewBox="0 0 24 24"><path d="M12 17V5m0 0 4 4m-4-4-4 4"/><path d="M4 20h16"/></svg>`,
     alert: `<svg class="icon" viewBox="0 0 24 24"><path d="M12 3 2.8 20h18.4z"/><path d="M12 9v5M12 17.2v.1"/></svg>`,
     search: `<svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>`,
     database: `<svg class="icon" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/><path d="M4 11.5v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>`,
@@ -406,8 +407,12 @@
     const { sources } = state.data;
     return `
       <div class="section-head">
-        <div><h2>订阅源</h2><p>接入带 token 的 Clash 订阅地址，或直接导入订阅文件；地址源可按策略自动刷新。</p></div>
-        <button class="btn btn-primary" data-action="add-source" type="button">${ICONS.plus} 添加订阅源</button>
+        <div><h2>订阅源</h2><p>接入带 token 的 Clash 订阅地址，或直接导入订阅文件；支持批量迁移与备份。</p></div>
+        <div class="section-head-actions">
+          <button class="btn" data-action="batch-import" type="button">${ICONS.upload} 批量导入</button>
+          <button class="btn" data-action="export-sources" type="button" ${sources.length ? "" : "disabled"}>${ICONS.download} 导出全部</button>
+          <button class="btn btn-primary" data-action="add-source" type="button">${ICONS.plus} 添加订阅源</button>
+        </div>
       </div>
       ${sources.length ? `<div class="card-grid">${sources.map(sourceCard).join("")}</div>` : `
         <div class="empty-state">
@@ -821,6 +826,194 @@
     focusModal(mode === "file" ? "[name=file]" : "[name=url]");
   }
 
+  function openBatchImportModal() {
+    const maxBodyMB = Number(state.data?.settings?.max_body_mb || 20);
+    const html = `
+      <div class="modal-head">
+        <div><h2>批量导入订阅源</h2><p>一次导入多个订阅文件、多条订阅地址，或恢复 ClashRev 备份。</p></div>
+        <button class="icon-btn modal-close" data-action="close-modal" type="button" aria-label="关闭">${ICONS.close}</button>
+      </div>
+      <form id="batch-import-form">
+        <div class="modal-body">
+          <div class="segmented" role="group" aria-label="批量导入方式" style="margin-bottom:14px">
+            <button type="button" data-batch-mode="files">订阅文件</button>
+            <button type="button" data-batch-mode="urls">订阅地址</button>
+            <button type="button" data-batch-mode="bundle">备份文件</button>
+          </div>
+          <div data-batch-panel="files">
+            <label class="field"><span>选择订阅文件（可多选）</span><input name="batch-files" type="file" accept=".yaml,.yml,.txt,.json,.conf" multiple><small>每个文件创建一个订阅源；支持 Clash / Mihomo YAML（含 base64），单个文件最大 ${maxBodyMB} MiB。</small></label>
+          </div>
+          <div data-batch-panel="urls" hidden>
+            <label class="field"><span>订阅地址（每行一条）</span><textarea name="batch-urls" spellcheck="false" placeholder="https://example.com/api/v1/client/subscribe?token=...&#10;主用机场 https://example.com/api/v1/client/subscribe?token=..."></textarea><small>每行一个地址，可写成“名称 地址”。以 # 开头的行会被忽略；已有或重复的地址会自动跳过。</small></label>
+          </div>
+          <div data-batch-panel="bundle" hidden>
+            <label class="field"><span>ClashRev 备份文件</span><input name="batch-bundle" type="file" accept=".json,application/json"><small>选择“导出全部”生成的 JSON。会恢复订阅地址、刷新策略和本地文件源的节点快照；备份包含订阅 token 与节点凭据，请妥善保管。</small></label>
+          </div>
+          <p class="form-error" data-form-error></p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-action="close-modal" type="button">取消</button>
+          <button class="btn btn-primary" type="submit" data-submit>导入文件</button>
+        </div>
+      </form>`;
+    openModal(html);
+    const form = $("#batch-import-form");
+    let mode = "files";
+    const setMode = (next) => {
+      mode = next;
+      $$("[data-batch-mode]", form).forEach((button) => {
+        button.classList.toggle("is-active", button.dataset.batchMode === mode);
+      });
+      $$("[data-batch-panel]", form).forEach((panel) => {
+        panel.hidden = panel.dataset.batchPanel !== mode;
+      });
+      const submit = $("[data-submit]", form);
+      if (submit) submit.textContent = mode === "files" ? "导入文件" : mode === "urls" ? "导入地址" : "恢复备份";
+    };
+    $$("[data-batch-mode]", form).forEach((button) => {
+      button.addEventListener("click", () => setMode(button.dataset.batchMode));
+    });
+    setMode(mode);
+
+    const finish = async (message, type = "success") => {
+      closeModal();
+      await loadData({ silent: false });
+      scheduleDataRefresh([1800, 6000, 14000]);
+      toast(message, type);
+    };
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const error = $("[data-form-error]", form);
+      error.textContent = "";
+      const submit = $("[data-submit]", form);
+
+      try {
+        if (mode === "files") {
+          const files = Array.from(form.elements["batch-files"].files || []);
+          if (!files.length) {
+            error.textContent = "请选择至少一个订阅文件。";
+            return;
+          }
+          let imported = 0;
+          const failures = [];
+          for (const [index, file] of files.entries()) {
+            setBusy(submit, true, `导入中 ${index + 1}/${files.length}…`);
+            try {
+              if (file.size > maxBodyMB * 1024 * 1024) throw new Error(`超过 ${maxBodyMB} MiB 限制`);
+              const content = await file.text();
+              await api("/api/sources/import", { method: "POST", body: { filename: file.name, content } });
+              imported++;
+            } catch (fileError) {
+              if (fileError instanceof UnauthorizedError) {
+                handleUnauthorized();
+                return;
+              }
+              failures.push(`${file.name}：${fileError.message}`);
+            }
+          }
+          setBusy(submit, false);
+          await finish(`已导入 ${imported} 个订阅文件${failures.length ? `，${failures.length} 个失败` : ""}`, failures.length ? "warn" : "success");
+          if (failures.length) toast(failures[0], "error");
+          return;
+        }
+
+        if (mode === "urls") {
+          const lines = form.elements["batch-urls"].value.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+          if (!lines.length) {
+            error.textContent = "请粘贴至少一条订阅地址。";
+            return;
+          }
+          const existing = new Set(state.data.sources.filter((source) => source.kind !== "file").map((source) => source.url));
+          const seen = new Set();
+          const failures = [];
+          const items = [];
+          let skipped = 0;
+          for (const line of lines) {
+            const parts = line.split(/\s+/);
+            let url = line;
+            let name = "";
+            if (parts.length > 1 && /^https?:\/\//i.test(parts[parts.length - 1])) {
+              url = parts.pop();
+              name = parts.join(" ");
+            }
+            if (!/^https?:\/\//i.test(url)) {
+              failures.push(`地址无效：${truncate(line, 50)}`);
+              continue;
+            }
+            if (existing.has(url) || seen.has(url)) {
+              skipped++;
+              continue;
+            }
+            seen.add(url);
+            items.push({ url, name });
+          }
+          if (!items.length) {
+            await finish(`没有需要导入的新地址${skipped ? `，已跳过 ${skipped} 条重复地址` : ""}${failures.length ? `，${failures.length} 条无效` : ""}`, failures.length ? "warn" : "success");
+            if (failures.length) toast(failures[0], "error");
+            return;
+          }
+          let imported = 0;
+          for (const [index, item] of items.entries()) {
+            setBusy(submit, true, `导入中 ${index + 1}/${items.length}…`);
+            try {
+              await api("/api/sources", {
+                method: "POST",
+                body: {
+                  name: item.name,
+                  url: item.url,
+                  enabled: true,
+                  refresh_policy: "interval",
+                  interval_minutes: 60,
+                  daily_at: "04:00",
+                  headers: {},
+                },
+              });
+              imported++;
+            } catch (urlError) {
+              if (urlError instanceof UnauthorizedError) {
+                handleUnauthorized();
+                return;
+              }
+              failures.push(`${truncate(item.url, 40)}：${urlError.message}`);
+            }
+          }
+          setBusy(submit, false);
+          await finish(`已导入 ${imported} 条订阅地址${skipped ? `，跳过 ${skipped} 条重复地址` : ""}${failures.length ? `，${failures.length} 条失败` : ""}`, failures.length ? "warn" : "success");
+          if (failures.length) toast(failures[0], "error");
+          return;
+        }
+
+        const bundleFile = form.elements["batch-bundle"].files?.[0];
+        if (!bundleFile) {
+          error.textContent = "请选择 ClashRev 导出的备份文件。";
+          return;
+        }
+        let bundle;
+        try {
+          bundle = JSON.parse(await bundleFile.text());
+        } catch {
+          error.textContent = "备份文件不是有效的 JSON。";
+          return;
+        }
+        if (!bundle || typeof bundle !== "object" || !Array.isArray(bundle.sources)) {
+          error.textContent = "备份文件缺少 sources 列表。";
+          return;
+        }
+        setBusy(submit, true, "恢复中…");
+        const result = await api("/api/sources/import-bundle", { method: "POST", body: bundle });
+        setBusy(submit, false);
+        await finish(`备份已导入：新增 ${result.imported}，跳过 ${result.skipped}，失败 ${result.failed}`, result.failed ? "warn" : "success");
+        if (result.errors?.length) toast(result.errors[0], "error");
+      } catch (submitError) {
+        error.textContent = submitError.message;
+        if (submitError instanceof UnauthorizedError) handleUnauthorized();
+      } finally {
+        setBusy(submit, false);
+      }
+    });
+  }
+
   function openProfileModal(profile) {
     const editing = Boolean(profile);
     const sources = state.data.sources;
@@ -1085,6 +1278,14 @@
       openSourceModal(null);
       return;
     }
+    if (action === "batch-import") {
+      openBatchImportModal();
+      return;
+    }
+    if (action === "export-sources") {
+      await exportSources();
+      return;
+    }
     if (action === "add-profile") {
       if (!state.data.sources.length) {
         toast("请先添加一个订阅源", "warn");
@@ -1308,6 +1509,34 @@
       else toast(error.message, "error");
     } finally {
       setBusy(button, false);
+    }
+  }
+
+  async function exportSources() {
+    try {
+      const headers = new Headers();
+      if (state.adminToken) headers.set("X-Admin-Token", state.adminToken);
+      const response = await fetch("/api/sources/export", { headers });
+      if (response.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (!response.ok) throw new Error(`导出失败（HTTP ${response.status}）`);
+      const blob = await response.blob();
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+      const filename = match ? decodeURIComponent(match[1]) : "clashrev-sources.json";
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      toast("订阅源备份已下载，请妥善保管");
+    } catch (error) {
+      toast(error.message, "error");
     }
   }
 

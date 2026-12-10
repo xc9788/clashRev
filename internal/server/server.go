@@ -47,7 +47,9 @@ func New(cfg config.Config, svc *service.Service, logger *slog.Logger, assets fs
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("GET /api/nodes", s.handleNodes)
 	mux.HandleFunc("POST /api/sources", s.handleCreateSource)
+	mux.HandleFunc("GET /api/sources/export", s.handleExportSources)
 	mux.HandleFunc("POST /api/sources/import", s.handleImportSource)
+	mux.HandleFunc("POST /api/sources/import-bundle", s.handleImportSources)
 	mux.HandleFunc("PUT /api/sources/{id}", s.handleUpdateSource)
 	mux.HandleFunc("DELETE /api/sources/{id}", s.handleDeleteSource)
 	mux.HandleFunc("POST /api/sources/{id}/file", s.handleReplaceSourceFile)
@@ -124,6 +126,41 @@ func (s *Server) handleCreateSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"source": source})
+}
+
+func (s *Server) handleExportSources(w http.ResponseWriter, r *http.Request) {
+	bundle := s.svc.ExportSources()
+	filename := "clashrev-sources-" + time.Now().Format("20060102-150405") + ".json"
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", contentDisposition("attachment", filename))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(bundle)
+}
+
+func (s *Server) handleImportSources(w http.ResponseWriter, r *http.Request) {
+	var bundle service.SourceBundle
+	if err := decodeJSONLimit(w, r, &bundle, s.bundleBodyLimit()); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	result, err := s.svc.ImportSources(bundle)
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) bundleBodyLimit() int64 {
+	limit := s.cfg.MaxBodyBytes * 8
+	if limit < 64<<20 {
+		limit = 64 << 20
+	}
+	if limit > 512<<20 {
+		limit = 512 << 20
+	}
+	return limit
 }
 
 func (s *Server) handleImportSource(w http.ResponseWriter, r *http.Request) {

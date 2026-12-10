@@ -12,6 +12,7 @@ ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换�
 
 - **多订阅聚合**：一个输出配置可选择一个或多个上游订阅。
 - **两种接入方式**：既可以直接粘贴带 token 的 Clash 订阅地址，也可以上传本地 Clash / Mihomo YAML 订阅文件（含 base64 包裹的 YAML）；文件源作为手动快照保存，可随时重新导入。
+- **批量迁移与备份**：一键导出全部订阅源到一个 JSON 文件，再在新实例一键恢复；URL 源和文件源都会写入同一个备份文件，文件源包含完整节点快照。
 - **稳定输出地址**：每个输出配置拥有独立的 `/sub/<token>`，token 可随时轮换，客户端地址不变（除非主动轮换）。
 - **拉取策略**：固定间隔、每日定时、按需刷新、仅手动。
 - **订阅过期跟踪**：解析 `Subscription-Userinfo` 的 `expire` 与流量信息；过期后暂停自动拉取，并允许手动强制刷新。
@@ -261,6 +262,7 @@ CLASHREV_PUBLIC_BASE_URL='https://sub.example.com'
 - `data/` 权限 `0700`，`state.json` 和快照权限 `0600`。但订阅 URL 和节点凭据仍是明文存储，请像保护 SSH 私钥一样保护数据目录。
 - 管理 API 使用 `X-Admin-Token` 或 `Authorization: Bearer ...`；token 使用常量时间比较。
 - 节点矩阵 API 只返回协议、服务器和端口，不返回密码/UUID；完整凭据在管理端下载的 YAML、订阅输出和 `data/snapshots/` 中。
+- `/api/sources/export` 生成的备份包含订阅 URL、token、节点密码/UUID，请像私钥一样保管，不要提交到 Git 或公开分享。
 - ClashRev 不接管客户端流量，因此没有连接日志、目标域名或流量明细；它只保存订阅快照、TCP 探测结果和最近错误。
 - 订阅端点是公开的 capability URL：知道 `/sub/<token>` 的人即可读取配置。token 为 24 字节随机值；泄露后可在界面一键轮换。
 - HTTP 访问日志会隐藏 `/sub/<token>`，且不记录查询参数。
@@ -277,7 +279,9 @@ CLASHREV_PUBLIC_BASE_URL='https://sub.example.com'
 | `GET` | `/api/bootstrap` | 控制台一次性聚合数据 |
 | `GET` | `/api/nodes` | 节点矩阵，支持 `q/status/country/source_id/limit` |
 | `POST` | `/api/sources` | 添加订阅源（URL） |
-| `POST` | `/api/sources/import` | 导入订阅文件 |
+| `GET` | `/api/sources/export` | 导出全部订阅源备份 |
+| `POST` | `/api/sources/import-bundle` | 导入订阅源备份 |
+| `POST` | `/api/sources/import` | 导入单个订阅文件 |
 | `POST` | `/api/sources/{id}/file` | 重新导入本地订阅文件 |
 | `PUT` | `/api/sources/{id}` | 修改订阅源 |
 | `DELETE` | `/api/sources/{id}` | 删除订阅源（被引用时 409） |

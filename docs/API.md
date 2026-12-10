@@ -267,6 +267,75 @@ PUT /api/sources/{id}
 
 对 `kind=file` 的源，修改接口只接受 `name` 和 `enabled`：文件源没有 URL，也不能改为在线订阅；需要更新节点请使用“重新导入文件”。给文件源传非空 `url` 会返回 `400`。
 
+### 批量导出全部订阅源
+
+```http
+GET /api/sources/export
+```
+
+返回一个带 `Content-Disposition: attachment` 的 JSON 备份文件，包含：
+
+- URL 源的订阅地址、刷新策略、自定义请求头、启用状态。
+- 文件源的原始文件名、启用状态和完整节点快照。
+- 所有源最近一次成功拉取的 `proxies`（URL 源也包含，便于离线恢复）。
+
+备份包含订阅 token 与节点凭据，只能通过管理鉴权下载，请妥善保管。
+
+```json
+{
+  "format": "clashrev-sources",
+  "version": 1,
+  "exported_at": "2026-01-01T00:00:00Z",
+  "sources": [
+    {
+      "name": "主用机场",
+      "kind": "url",
+      "enabled": true,
+      "url": "https://example.com/api/v1/client/subscribe?token=...",
+      "refresh_policy": "interval",
+      "interval_minutes": 60,
+      "daily_at": "04:00",
+      "headers": {},
+      "proxies": []
+    },
+    {
+      "name": "本地备份",
+      "kind": "file",
+      "enabled": true,
+      "file_name": "backup.yaml",
+      "proxies": []
+    }
+  ]
+}
+```
+
+### 批量导入订阅源备份
+
+```http
+POST /api/sources/import-bundle
+```
+
+请求体就是 `/api/sources/export` 返回的 JSON。导入时会：
+
+- 校验 `format=clashrev-sources` 和 `version=1`。
+- URL 源按 URL 去重；相同 URL 直接跳过。
+- 文件源按节点快照内容去重；完全相同快照直接跳过。
+- URL 源恢复后会在后台立即拉取一次；如果备份中带快照且拉取失败，会保留恢复的快照。
+- 单个源失败不会中止整批，返回失败数量与前 20 条错误。
+
+响应：
+
+```json
+{
+  "imported": 2,
+  "skipped": 1,
+  "failed": 0,
+  "errors": []
+}
+```
+
+一次最多导入 500 个源。备份文件请求体上限由服务端控制，默认至少 64 MiB。
+
 ### 删除
 
 ```http

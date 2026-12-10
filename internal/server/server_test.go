@@ -227,6 +227,52 @@ func TestHTTPAuthStaticAndSubscription(t *testing.T) {
 		t.Fatalf("replaced source=%#v", replaced.Source)
 	}
 
+	// Export all sources as a downloadable JSON bundle.
+	request, _ = http.NewRequest(http.MethodGet, httpServer.URL+"/api/sources/export", nil)
+	request.Header.Set("X-Admin-Token", "top-secret")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK || !strings.HasPrefix(response.Header.Get("Content-Disposition"), "attachment;") {
+		t.Fatalf("export status=%d disposition=%q", response.StatusCode, response.Header.Get("Content-Disposition"))
+	}
+	var bundle service.SourceBundle
+	if err := json.NewDecoder(response.Body).Decode(&bundle); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if bundle.Format != service.SourceBundleFormat || bundle.Version != service.SourceBundleVersion || len(bundle.Sources) != 2 {
+		t.Fatalf("exported bundle=%#v", bundle)
+	}
+	var kinds []string
+	for _, source := range bundle.Sources {
+		kinds = append(kinds, source.Kind)
+	}
+	if strings.Join(kinds, ",") != "url,file" {
+		t.Fatalf("exported kinds=%v", kinds)
+	}
+
+	// Importing the same bundle into the same instance skips duplicates.
+	bundleBody, _ := json.Marshal(bundle)
+	request, _ = http.NewRequest(http.MethodPost, httpServer.URL+"/api/sources/import-bundle", bytes.NewReader(bundleBody))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Admin-Token", "top-secret")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(response.Body)
+		t.Fatalf("import bundle status=%d body=%s", response.StatusCode, data)
+	}
+	var importResult service.BundleImportResult
+	_ = json.NewDecoder(response.Body).Decode(&importResult)
+	response.Body.Close()
+	if importResult.Imported != 0 || importResult.Skipped != 2 || importResult.Failed != 0 {
+		t.Fatalf("import result=%#v", importResult)
+	}
+
 	profilePayload := fmt.Sprintf(`{"name":"输出","source_ids":[%q],"group_mode":"region","only_alive":true,"client_update_hours":6}`, created.Source.ID)
 	request, _ = http.NewRequest(http.MethodPost, httpServer.URL+"/api/profiles", strings.NewReader(profilePayload))
 	request.Header.Set("Content-Type", "application/json")

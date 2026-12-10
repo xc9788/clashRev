@@ -374,6 +374,119 @@ func TestImportSubscriptionFile(t *testing.T) {
 	}
 }
 
+func TestSourceBundleExportImport(t *testing.T) {
+	env := newTestEnv(t, "")
+	fileSource, err := env.svc.ImportSource(FileSourceInput{
+		Name:     "本地备份",
+		FileName: "backup.yaml",
+		Content: `proxies:
+  - name: "🇭🇰 香港 01"
+    type: ss
+    server: 127.0.0.1
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	urlSource, err := env.svc.CreateSource(SourceInput{
+		Name:            "在线机场",
+		URL:             "https://example.com/api/v1/client/subscribe?token=private",
+		RefreshPolicy:   model.RefreshManual,
+		IntervalMinutes: 90,
+		Enabled:         boolPtr(false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bundle := env.svc.ExportSources()
+	if bundle.Format != SourceBundleFormat || bundle.Version != SourceBundleVersion || len(bundle.Sources) != 2 {
+		t.Fatalf("bundle header=%#v", bundle)
+	}
+	if bundle.Sources[0].Kind != "file" || bundle.Sources[1].Kind != "url" {
+		t.Fatalf("bundle kinds=%q,%q", bundle.Sources[0].Kind, bundle.Sources[1].Kind)
+	}
+	if len(bundle.Sources[0].Proxies) != 1 || bundle.Sources[1].URL != urlSource.URL {
+		t.Fatalf("bundle contents=%#v", bundle.Sources)
+	}
+
+	// Import the backup into a brand-new instance.
+	freshDir := t.TempDir()
+	fresh := mustNewService(t, env.cfg, freshDir, env.logger)
+	result, err := fresh.ImportSources(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Imported != 2 || result.Skipped != 0 || result.Failed != 0 {
+		t.Fatalf("import result=%#v", result)
+	}
+	restored, err := fresh.FindSource(fileSource.ID)
+	if err == nil {
+		t.Fatalf("source IDs must not be reused: %#v", restored)
+	}
+	sources := fresh.Sources()
+	if len(sources) != 2 {
+		t.Fatalf("restored sources=%#v", sources)
+	}
+	var restoredFile, restoredURL model.Source
+	for _, source := range sources {
+		if source.IsFile() {
+			restoredFile = source
+		} else {
+			restoredURL = source
+		}
+	}
+	if !restoredFile.IsFile() || restoredFile.FileName != "backup.yaml" || restoredFile.ProxyCount != 1 || restoredFile.Name != "本地备份" {
+		t.Fatalf("restored file source=%#v", restoredFile)
+	}
+	if restoredURL.URL != urlSource.URL || restoredURL.RefreshPolicy != model.RefreshManual || restoredURL.Enabled {
+		t.Fatalf("restored url source=%#v", restoredURL)
+	}
+	profile, err := fresh.CreateProfile(ProfileInput{Name: "p", SourceIDs: []string{restoredFile.ID}, OnlyAlive: boolPtr(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := fresh.PreviewProfile(context.Background(), profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Total != 1 {
+		t.Fatalf("restored file preview total=%d", preview.Total)
+	}
+
+	// Importing the same backup again only skips duplicates.
+	again, err := fresh.ImportSources(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Imported != 0 || again.Skipped != 2 || again.Failed != 0 {
+		t.Fatalf("duplicate import result=%#v", again)
+	}
+
+	if _, err := fresh.ImportSources(SourceBundle{Format: "other", Version: 1}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad format error=%v", err)
+	}
+	if _, err := fresh.ImportSources(SourceBundle{Format: SourceBundleFormat, Version: 99}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad version error=%v", err)
+	}
+
+	bad := SourceBundle{
+		Format:  SourceBundleFormat,
+		Version: SourceBundleVersion,
+		Sources: []BundleSource{{Name: "坏文件", Kind: "file", Proxies: []map[string]any{{"name": "x"}}}},
+	}
+	badResult, err := fresh.ImportSources(bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if badResult.Imported != 0 || badResult.Failed != 1 || len(badResult.Errors) != 1 {
+		t.Fatalf("bad file import result=%#v", badResult)
+	}
+}
+
 func TestSourceValidationAndConflict(t *testing.T) {
 	env := newTestEnv(t, "proxies:\n  - name: n\n    type: ss\n    server: 1.1.1.1\n    port: 443\n")
 	env.svc = mustNewService(t, env.cfg, env.dir, env.logger)

@@ -92,6 +92,10 @@ Scheduler
 
 文件源跳过 HTTP 拉取链路，直接复用 `parser.Parse` 解析上传内容，写入同一个快照文件，然后更新 `ProxyCount` 并触发健康巡检。原始文件不落盘，只有解析后的 proxy map 会被保存。
 
+### 批量备份
+
+`GET /api/sources/export` 将 Source 配置和 Snapshot 合并成一个 `clashrev-sources` JSON 文档，因此导出文件本身即可离线恢复。导入时重新校验 URL 和 proxy map，按 URL 或节点快照哈希去重；URL 源恢复后仍会走一次后台拉取，文件源则直接使用备份中的快照。
+
 ### 调度
 
 `SchedulerInterval` 默认 15 秒，扫描 `NextRefreshAt <= now` 的 `interval/daily` 源。实际拉取由 `RefreshConcurrency` 限流，每个源另有独立互斥锁，手动刷新与后台刷新不会重叠。
