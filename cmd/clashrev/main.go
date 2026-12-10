@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"clashrev/internal/config"
+	"clashrev/internal/dotenv"
 	"clashrev/internal/server"
 	"clashrev/internal/service"
 	"clashrev/internal/store"
@@ -29,6 +30,14 @@ func main() {
 }
 
 func run() int {
+	// Local runs (go run / IDE / ./bin/clashrev from the project root) pick up
+	// .env automatically. Existing process environment variables always win,
+	// and only CLASHREV_* keys are applied.
+	envLoaded, err := dotenv.Load(".env", "CLASHREV_")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "读取 .env 失败:", err)
+		return 1
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "配置错误:", err)
@@ -84,6 +93,9 @@ func run() int {
 		listenErr <- httpServer.ListenAndServe()
 	}()
 
+	if envLoaded > 0 {
+		logger.Info("已从 .env 加载本地配置", "count", envLoaded)
+	}
 	logger.Info("ClashRev 已启动",
 		"version", version,
 		"url", displayURL(cfg.Addr),

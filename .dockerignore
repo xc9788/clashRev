@@ -1,3 +1,7 @@
+# local secrets; never send the compose .env to the build daemon
+.env
+.env.local
+.env.*.local
 .git
 .github
 .cache

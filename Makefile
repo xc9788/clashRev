@@ -23,8 +23,12 @@ vet:
 fmt:
 	gofmt -w $$(find . -name '*.go' -not -path './vendor/*' -not -path './.cache/*' -not -path './.refs/*' -not -path './.tmp/*')
 
+# Load .env when present so a local `make run` matches docker compose.
+# Exported variables are overwritten by the file; pass flags (e.g. a different
+# -addr) through ARGS instead: make run ARGS='-addr 127.0.0.1:8787'
 run:
-	$(GO) run $(GOFLAGS) ./cmd/clashrev
+	@set -a; if [ -f .env ]; then . ./.env; fi; set +a; \
+	$(GO) run $(GOFLAGS) ./cmd/clashrev $(ARGS)
 
 docker:
 	docker build -t $(APP):$(VERSION) .

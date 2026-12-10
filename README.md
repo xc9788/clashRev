@@ -51,6 +51,18 @@ make build
 go run -mod=vendor ./cmd/clashrev
 ```
 
+启动时会自动读取工作目录下的 `.env`：
+
+- 只加载 `CLASHREV_*` 变量；
+- 已存在的进程环境变量优先，不会被 `.env` 覆盖；
+- `.env` 已在 `.gitignore` 中忽略，适合存放本地监听地址和管理令牌。
+
+因此 GoLand / IDE 直接运行 `./cmd/clashrev` 即可，不必在 Run Configuration 里逐条填写环境变量。若机器上没有 `make`，可以直接构建：
+
+```bash
+go build -mod=vendor -o bin/clashrev ./cmd/clashrev
+```
+
 命令行参数可覆盖监听地址和数据目录：
 
 ```bash
@@ -75,6 +87,8 @@ docker compose pull && docker compose up -d
 ```
 
 需要本地改代码时仍可自行构建：`docker compose up -d --build`。
+
+Compose 部署时配置由 `environment:` 注入；镜像内没有 `.env`，所以自动加载 `.env` 不会影响容器。宿主机 `.env` 只用于 Compose 变量插值，并且已被 `.dockerignore` 排除，不会进入 Docker 构建上下文。
 
 Compose 默认使用名为 `clashrev-data` 的数据卷，并把面板端口发布到宿主机 `8787`。需要给远程客户端提供订阅时，建议只通过反向代理暴露 `/sub/`，不要直接公开控制台。
 
@@ -194,7 +208,7 @@ ClashRev 使用 **TCP 握手** 判断节点端点是否可达，测量连接延�
 
 ## 配置
 
-所有配置通过环境变量提供。带默认值的项目可以直接省略。
+所有配置通过环境变量提供；在项目根目录直接运行时，也会自动读取 `.env`（已有环境变量优先）。带默认值的项目可以直接省略。
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
