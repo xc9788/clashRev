@@ -59,12 +59,17 @@ go run -mod=vendor ./cmd/clashrev
 
 ### Docker
 
+已发布 `linux/amd64` / `linux/arm64` 多架构镜像，可直接拉取运行：
+
 ```bash
-docker compose up -d --build
+docker pull cx9788/clashrev:latest
+docker compose up -d
 # 打开 http://127.0.0.1:8787
 ```
 
-Compose 默认使用名为 `clashrev-data` 的数据卷，并把端口绑定在回环地址。需要给远程客户端提供订阅时，建议只通过反向代理暴露 `/sub/`，不要直接公开控制台。
+需要本地改代码时仍可自行构建：`docker compose up -d --build`。发布标签包括 `latest`、`<主>.<次>` 与完整版本号（如 `0.1`、`0.1.0`）。
+
+Compose 默认使用名为 `clashrev-data` 的数据卷，并把面板端口发布到宿主机 `8787`。需要给远程客户端提供订阅时，建议只通过反向代理暴露 `/sub/`，不要直接公开控制台。
 
 ```bash
 # 推荐至少设置一个管理令牌

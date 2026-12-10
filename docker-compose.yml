@@ -1,10 +1,12 @@
 services:
   clashrev:
+    # 已发布的多架构镜像，NAS 等无源码环境可直接拉取运行。
+    image: cx9788/clashrev:${CLASHREV_VERSION:-latest}
+    # 本地改代码时仍可构建：镜像不存在或显式 --build 时生效。
     build:
       context: .
       args:
         VERSION: ${CLASHREV_VERSION:-dev}
-    image: clashrev:${CLASHREV_VERSION:-dev}
     container_name: clashrev
     restart: unless-stopped
     ports:
