@@ -15,4 +15,5 @@ coverage.out
 # editor / OS
 .DS_Store
 .idea/
+.openidea/
 .vscode/
