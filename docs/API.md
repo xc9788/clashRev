@@ -473,6 +473,76 @@ GET /api/profiles/{id}/preview
 
 返回策略组、节点摘要、警告和统计。不会返回完整 YAML；完整内容用 `/config`。控制台的预览弹窗会在“YAML 配置”页按需调用 `/config`，因此预览接口的响应仍保持轻量。
 
+### 规则实验室（分流模拟）
+
+```http
+POST /api/profiles/{id}/simulate
+```
+
+请求：
+
+```json
+{
+  "input": "https://chatgpt.com/",
+  "port": 443,
+  "network": "tcp"
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `input` | 域名、IP 或完整 URL；URL 中的端口优先于 `port` |
+| `port` | 目标端口，默认 `443` |
+| `network` | `tcp` / `udp`，默认 `tcp` |
+
+响应包含：
+
+| 字段 | 说明 |
+| --- | --- |
+| `query` | 规范化后的 `host` / `port` / `network` |
+| `input_kind` | `domain` 或 `ip` |
+| `matched` | 命中的规则序号、类型、目标和原文 |
+| `path` | `规则 → 策略组 → 节点/出口` 的完整路径 |
+| `result` | 最终出口：`direct` / `reject` / `node` / `group` / `unknown` |
+| `rules` | 每条生成规则的 `matched` / `passed` / `skipped` / `after_match` 状态 |
+| `skipped` | 因缺少客户端数据而无法离线判定的规则数 |
+| `warnings` | 面向用户的解释与风险提示 |
+
+示例（节选）：
+
+```json
+{
+  "query": {"input": "https://chatgpt.com/", "host": "chatgpt.com", "port": 443, "network": "tcp"},
+  "input_kind": "domain",
+  "matched": {
+    "index": 16,
+    "rule": "MATCH,🚀 节点选择",
+    "type": "MATCH",
+    "target": "🚀 节点选择"
+  },
+  "path": [
+    {"kind": "rule", "name": "规则 #16", "type": "MATCH", "detail": "MATCH,🚀 节点选择"},
+    {"kind": "group", "name": "🚀 节点选择", "type": "select", "detail": "手动选择组，默认使用第一项「🏠 本地网络」"},
+    {"kind": "group", "name": "🏠 本地网络", "type": "select", "detail": "手动选择组，默认使用第一项「DIRECT」"},
+    {"kind": "outbound", "name": "DIRECT", "detail": "直连，不经过代理"}
+  ],
+  "result": {"kind": "direct", "name": "DIRECT", "detail": "直连，不经过代理"},
+  "skipped": 1,
+  "warnings": [
+    "有 1 条规则依赖 DNS 解析、GeoIP、GeoSite、规则集或进程信息，规则实验室无法离线判定；真实客户端可能在这些规则处提前命中。",
+    "主选择组当前默认指向本地网络，因此这条规则默认直连；在客户端切换到自动选择或地区组后才会走代理。"
+  ]
+}
+```
+
+模拟是**纯离线**的：
+
+- 不解析 DNS、不连接目标、不启动 Clash 内核。
+- `GEOIP`、`GEOSITE`、`RULE-SET`、`PROCESS-NAME`、`AND/OR/NOT` 等依赖客户端数据或逻辑组合的规则会标记为 `skipped`，真实客户端仍可能在这些规则处提前命中。
+- `IP-CIDR` 在域名输入且带 `no-resolve` 时按“不匹配”处理；不带 `no-resolve` 时标记为需要 DNS 解析。
+- `select` 组按默认第一项解析，`url-test` 按当前健康缓存中延迟最低的存活节点估算，`fallback` 选择第一个可用成员；客户端手动切换或重新测速后结果可能不同。
+- `load-balance` 组不会给出单一节点，`result.kind` 为 `group` 并返回 `members`。
+
 ### 下载 YAML
 
 ```http

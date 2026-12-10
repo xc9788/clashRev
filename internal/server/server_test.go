@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"clashrev/internal/config"
+	"clashrev/internal/model"
 	"clashrev/internal/service"
 	"clashrev/internal/store"
 	"clashrev/web"
@@ -273,7 +274,7 @@ func TestHTTPAuthStaticAndSubscription(t *testing.T) {
 		t.Fatalf("import result=%#v", importResult)
 	}
 
-	profilePayload := fmt.Sprintf(`{"name":"输出","source_ids":[%q],"group_by":["region","source"],"group_type":"url-test","custom_groups":[{"name":"测试组","pattern":"香港"}],"only_alive":true,"client_update_hours":6}`, created.Source.ID)
+	profilePayload := fmt.Sprintf(`{"name":"输出","source_ids":[%q],"group_by":["region","source"],"group_type":"url-test","custom_groups":[{"name":"测试组","pattern":"香港"}],"only_alive":true,"client_update_hours":6,"rules":["DOMAIN-SUFFIX,example.com,测试组"]}`, created.Source.ID)
 	request, _ = http.NewRequest(http.MethodPost, httpServer.URL+"/api/profiles", strings.NewReader(profilePayload))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Admin-Token", "top-secret")
@@ -300,6 +301,44 @@ func TestHTTPAuthStaticAndSubscription(t *testing.T) {
 	}
 	if strings.Join(createdProfile.Profile.GroupBy, ",") != "region,source" || createdProfile.Profile.GroupType != "url-test" {
 		t.Fatalf("profile grouping was not normalized: %#v", createdProfile.Profile)
+	}
+
+	// The rule lab resolves a domain through the generated rule and group chain.
+	simulateBody := `{"input":"https://example.com/path","port":443,"network":"tcp"}`
+	request, _ = http.NewRequest(http.MethodPost, httpServer.URL+"/api/profiles/"+createdProfile.Profile.ID+"/simulate", strings.NewReader(simulateBody))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Admin-Token", "top-secret")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(response.Body)
+		t.Fatalf("simulate status=%d body=%s", response.StatusCode, data)
+	}
+	var simulation model.RuleSimulation
+	if err := json.NewDecoder(response.Body).Decode(&simulation); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if simulation.Query.Host != "example.com" || simulation.Matched == nil || simulation.Matched.Type != "DOMAIN-SUFFIX" {
+		t.Fatalf("simulation query=%#v matched=%#v", simulation.Query, simulation.Matched)
+	}
+	if simulation.Result.Kind != "node" || simulation.Result.Name != "🇭🇰 香港 01" {
+		t.Fatalf("simulation result=%#v path=%#v", simulation.Result, simulation.Path)
+	}
+
+	// Invalid rule-lab input is a 400, not a 500.
+	request, _ = http.NewRequest(http.MethodPost, httpServer.URL+"/api/profiles/"+createdProfile.Profile.ID+"/simulate", strings.NewReader(`{"input":""}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Admin-Token", "top-secret")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty simulate status=%d", response.StatusCode)
 	}
 
 	// Public subscription needs no admin token.

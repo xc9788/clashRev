@@ -170,6 +170,15 @@ YAML (unicode emoji restored)
 
 空结果不会返回 503，而是生成一个仅含 `DIRECT` 与本地网络组的合法兜底配置并附带警告，避免客户端因为 503 清空 profile。
 
+### 规则实验室
+
+`POST /api/profiles/{id}/simulate` 复用同一套 `Collect → ApplyHealth → Build → buildGroups/buildRules` 链路，只对生成后的规则和策略组做离线解释：
+
+- 解析 `类型,载荷,目标[,选项]`，支持域名、IP-CIDR、端口、网络类型等可离线判定的规则。
+- 按规则的书写顺序逐条匹配，命中后记录序号和原文。
+- 从命中目标开始递归解析策略组：`select` 取第一项，`url-test` 取健康缓存中延迟最低的存活成员，`fallback` 取第一个可用成员，`load-balance` 只返回成员列表。
+- GeoIP、GeoSite、规则集、进程名、逻辑组合等无法离线判定的规则标记为 `skipped`，不猜测结果；域名输入不会触发 DNS 解析。
+
 ## 6. 并发与一致性
 
 - `Service.mu` 保护 state、snapshots、served 时间。

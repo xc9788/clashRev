@@ -813,3 +813,52 @@ func TestExpiredSourcePausesAutomaticRefresh(t *testing.T) {
 		t.Fatalf("forced refresh error=%v", err)
 	}
 }
+
+func TestSimulateProfile(t *testing.T) {
+	env := newTestEnv(t, "")
+	hk := env.liveProxy(t)
+	jp := env.liveProxy(t)
+	content := fmt.Sprintf(`
+proxies:
+  - name: "🇭🇰 香港 01"
+    type: socks5
+    server: 127.0.0.1
+    port: %d
+  - name: "🇯🇵 日本 01"
+    type: socks5
+    server: 127.0.0.1
+    port: %d
+`, hk, jp)
+	source, err := env.svc.ImportSource(FileSourceInput{Name: "main", FileName: "sim.yaml", Content: content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := env.svc.CreateProfile(ProfileInput{
+		Name:      "simulation",
+		SourceIDs: []string{source.ID},
+		GroupBy:   []string{model.GroupByRegion},
+		Rules:     []string{"DOMAIN-SUFFIX,example.com,🇭🇰 香港"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	simulation, err := env.svc.SimulateProfile(ctx, profile.ID, model.RuleQuery{Input: "https://example.com/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if simulation.Matched == nil || simulation.Matched.Type != "DOMAIN-SUFFIX" {
+		t.Fatalf("matched=%#v", simulation.Matched)
+	}
+	if simulation.Result.Kind != "node" || simulation.Result.Name != "🇭🇰 香港 01" {
+		t.Fatalf("result=%#v path=%#v", simulation.Result, simulation.Path)
+	}
+	if _, err := env.svc.SimulateProfile(ctx, profile.ID, model.RuleQuery{Input: ""}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("empty input error=%v", err)
+	}
+	if _, err := env.svc.SimulateProfile(ctx, "missing", model.RuleQuery{Input: "example.com"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing profile error=%v", err)
+	}
+}

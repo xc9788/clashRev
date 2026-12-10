@@ -306,3 +306,68 @@ type BuildResult struct {
 	Sources   []string
 	UserInfo  *SubscriptionUserInfo
 }
+
+// RuleQuery is one rule-lab lookup. Input may be a domain, an IP or a URL.
+// Host/Port/Network are the normalized values actually used for matching.
+type RuleQuery struct {
+	Input   string `json:"input"`
+	Host    string `json:"host,omitempty"`
+	Port    int    `json:"port"`
+	Network string `json:"network"`
+}
+
+// RuleMatch identifies the first rule that matched the simulated request.
+type RuleMatch struct {
+	Index   int    `json:"index"`
+	Rule    string `json:"rule"`
+	Type    string `json:"type"`
+	Payload string `json:"payload,omitempty"`
+	Target  string `json:"target"`
+}
+
+// RuleEvaluation records how the simulator handled one generated rule.
+// Status is matched, passed, skipped or after_match.
+type RuleEvaluation struct {
+	Index  int    `json:"index"`
+	Rule   string `json:"rule"`
+	Type   string `json:"type,omitempty"`
+	Target string `json:"target,omitempty"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// SimulationStep is one hop in the resolved rule -> group -> node path.
+// Kind is rule, group, node or outbound.
+type SimulationStep struct {
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Type      string `json:"type,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+	Status    string `json:"status,omitempty"`
+	LatencyMS int64  `json:"latency_ms,omitempty"`
+}
+
+// SimulationResult is the final outbound selected by the simulator.
+// Kind is direct, reject, node, group or unknown.
+type SimulationResult struct {
+	Kind      string   `json:"kind"`
+	Name      string   `json:"name"`
+	Type      string   `json:"type,omitempty"`
+	Detail    string   `json:"detail,omitempty"`
+	Status    string   `json:"status,omitempty"`
+	LatencyMS int64    `json:"latency_ms,omitempty"`
+	Members   []string `json:"members,omitempty"`
+}
+
+// RuleSimulation is the API response of the rule lab.
+type RuleSimulation struct {
+	Query       RuleQuery        `json:"query"`
+	InputKind   string           `json:"input_kind"`
+	Matched     *RuleMatch       `json:"matched,omitempty"`
+	Path        []SimulationStep `json:"path"`
+	Result      SimulationResult `json:"result"`
+	Rules       []RuleEvaluation `json:"rules"`
+	Skipped     int              `json:"skipped"`
+	Warnings    []string         `json:"warnings"`
+	GeneratedAt time.Time        `json:"generated_at"`
+}

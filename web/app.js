@@ -53,6 +53,9 @@
     success: "成功",
     warn: "注意",
     error: "异常",
+    direct: "直连",
+    reject: "拒绝",
+    "load-balance": "负载均衡",
   };
 
   const ICONS = {
@@ -179,6 +182,10 @@
     document.addEventListener("click", handleActionClick);
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && state.modalOpen) closeModal();
+      if (event.key === "Enter" && event.target.matches("[data-rule-input]")) {
+        event.preventDefault();
+        runRuleLab();
+      }
     });
     $("#login-form").addEventListener("submit", handleLogin);
     $("#logout-btn").addEventListener("click", logout);
@@ -199,6 +206,9 @@
       }
     });
     document.addEventListener("input", (event) => {
+      if (event.target.matches("[data-rule-input]")) {
+        syncRuleLabField(event.target);
+      }
       if (event.target.matches("[data-health-search]")) {
         state.nodeFilter.q = event.target.value;
         clearTimeout(state.searchTimer);
@@ -210,6 +220,9 @@
       }
     });
     document.addEventListener("change", (event) => {
+      if (event.target.matches("[data-rule-input]")) {
+        syncRuleLabField(event.target);
+      }
     });
   }
 
@@ -1226,6 +1239,14 @@
       yamlLoading: false,
       yamlError: "",
       error: "",
+      lab: {
+        input: "",
+        port: "443",
+        network: "tcp",
+        result: null,
+        loading: false,
+        error: "",
+      },
     };
     state.preview = request;
     openModal(`
@@ -1254,6 +1275,166 @@
       if (!state.modalOpen || state.preview !== request) return;
       request.error = error.message;
       renderPreviewModal();
+    }
+  }
+
+  function syncRuleLabField(element) {
+    const request = state.preview;
+    if (!request || !request.lab) return;
+    if (element.name === "target") request.lab.input = element.value;
+    else if (element.name === "port") request.lab.port = element.value;
+    else if (element.name === "network") request.lab.network = element.value;
+  }
+
+  function ruleLabPanel(request) {
+    const lab = request.lab;
+    const result = lab.result;
+    const examples = ["chatgpt.com", "1.1.1.1", "https://example.com/path"];
+    const form = `
+      <div class="rule-lab-intro">
+        <div>
+          <p class="eyebrow">RULE LAB</p>
+          <h3>这条流量会走哪里？</h3>
+          <p>输入域名、IP 或完整 URL，按当前生成的规则与策略组解析最终出口。只读取本地快照和健康缓存，不会发起网络请求。</p>
+        </div>
+        <span class="badge blue">离线模拟</span>
+      </div>
+      <div class="rule-lab-form">
+        <label class="field rule-lab-target"><span>域名 / IP / URL</span>
+          <input data-rule-input name="target" type="text" value="${escAttr(lab.input)}" placeholder="chatgpt.com 或 1.1.1.1" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="field rule-lab-port"><span>端口</span>
+          <input data-rule-input name="port" type="number" min="1" max="65535" value="${escAttr(lab.port)}">
+        </label>
+        <label class="field rule-lab-network"><span>协议</span>
+          <select data-rule-input name="network">
+            <option value="tcp" ${lab.network === "tcp" ? "selected" : ""}>TCP</option>
+            <option value="udp" ${lab.network === "udp" ? "selected" : ""}>UDP</option>
+          </select>
+        </label>
+        <button class="btn btn-primary rule-lab-submit" data-action="run-rule-lab" type="button" ${lab.loading ? "disabled" : ""}>${ICONS.play}${lab.loading ? "解析中…" : "模拟分流"}</button>
+      </div>
+      <p class="rule-lab-examples">快速试试：${examples.map((item) => `<button class="text-btn" data-action="fill-rule-lab" data-value="${escAttr(item)}" type="button">${esc(item)}</button>`).join("")}</p>`;
+    if (lab.error) {
+      return `${form}<div class="preview-note">${esc(lab.error)}</div>`;
+    }
+    if (lab.loading) {
+      return `${form}<div class="loading-panel" style="min-height:180px"><span class="spinner"></span><p>正在沿规则链查找最终出口…</p></div>`;
+    }
+    if (!result) {
+      return `${form}
+        <div class="rule-lab-empty">
+          <span class="empty-icon">${ICONS.pulse}</span>
+          <div><strong>规则、策略组和节点已在本地准备就绪</strong><p>模拟不会真的连接目标站点，也不做 DNS 解析；GeoIP、GeoSite、规则集等依赖客户端数据的规则会被标记为“跳过”。</p></div>
+        </div>`;
+    }
+
+    const matched = result.matched || {};
+    const final = result.result || {};
+    const query = result.query || {};
+    const skipped = Number(result.skipped || 0);
+    const kindLabels = { rule: "规则", group: "策略组", node: "节点", outbound: "出口" };
+    const pathRows = (result.path || []).map((step, index) => {
+      const kind = kindLabels[step.kind] || step.kind;
+      const badgeClass = step.kind === "rule" ? "blue" : step.status === "alive" ? "ok" : step.status === "dead" ? "dead" : "";
+      return `
+        <div class="rule-step is-${escAttr(step.kind)}">
+          <span class="rule-step-marker">${index + 1}</span>
+          <div class="rule-step-body">
+            <div class="rule-step-head">
+              <span class="badge ${badgeClass}">${esc(kind)}</span>
+              <strong>${esc(step.name)}</strong>
+              ${step.type ? `<span class="badge">${esc(step.type)}</span>` : ""}
+              ${step.status ? statusBadge(step.status, STATUS_LABELS) : ""}
+              ${step.latency_ms ? `<small>${step.latency_ms}ms</small>` : ""}
+            </div>
+            ${step.detail ? `<p>${esc(step.detail)}</p>` : ""}
+          </div>
+        </div>`;
+    }).join("");
+    const ruleRows = (result.rules || []).map((rule) => {
+      const statusLabel = rule.status === "matched" ? "命中" : rule.status === "skipped" ? "跳过" : rule.status === "after_match" ? "未执行" : "已检查";
+      const statusClass = rule.status === "matched" ? "ok" : rule.status === "skipped" ? "warn" : "";
+      return `
+        <div class="rule-eval is-${escAttr(rule.status)}">
+          <span class="rule-eval-index">${rule.index}</span>
+          <code>${esc(rule.rule)}</code>
+          <span class="badge ${statusClass}">${statusLabel}</span>
+          ${rule.reason ? `<small>${esc(rule.reason)}</small>` : ""}
+        </div>`;
+    }).join("");
+
+    return `${form}
+      <div class="rule-lab-stats">
+        <div class="rule-lab-verdict">
+          <small>最终出口</small>
+          <strong>${esc(final.name || "未知")}</strong>
+          <span>${final.status ? statusBadge(final.status, STATUS_LABELS) : ""}${final.latency_ms ? `<small>${final.latency_ms}ms</small>` : ""}</span>
+        </div>
+        <div><small>输入</small><strong>${esc(query.host || "")}</strong><span>${esc(String(query.port || ""))} / ${esc((query.network || "tcp").toUpperCase())}</span></div>
+        <div><small>命中规则</small><strong>#${matched.index ?? "—"}</strong><span>${esc(matched.type || "")}</span></div>
+        <div><small>无法判定</small><strong>${skipped}</strong><span>条规则被跳过</span></div>
+      </div>
+      ${result.warnings?.length ? `<div class="preview-note">${result.warnings.map(esc).join("<br>")}</div>` : ""}
+      <div class="rule-lab-section">
+        <div class="rule-lab-section-head"><h4>分流路径</h4><small>规则 → 策略组 → 最终出口</small></div>
+        <div class="rule-path">${pathRows}</div>
+      </div>
+      <details class="rule-list">
+        <summary><span>全部 ${result.rules.length} 条规则</span><span class="badge ${skipped ? "warn" : ""}">${skipped} 条无法离线判定</span></summary>
+        <div class="rule-list-body">${ruleRows}</div>
+      </details>`;
+  }
+
+  async function runRuleLab() {
+    const request = state.preview;
+    if (!request || !request.data || request.lab.loading) return;
+    const modal = $("#modal-root");
+    const input = $("[data-rule-input][name=target]", modal);
+    const portInput = $("[data-rule-input][name=port]", modal);
+    const networkInput = $("[data-rule-input][name=network]", modal);
+    request.lab.input = input?.value.trim() || "";
+    request.lab.port = portInput?.value.trim() || "443";
+    request.lab.network = networkInput?.value || "tcp";
+    request.lab.result = null;
+    request.lab.error = "";
+    if (!request.lab.input) {
+      request.lab.error = "请输入要模拟的域名、IP 或 URL。";
+      renderPreviewModal();
+      return;
+    }
+    const port = Number(request.lab.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      request.lab.error = "端口必须是 1 到 65535 之间的整数。";
+      renderPreviewModal();
+      return;
+    }
+    request.lab.loading = true;
+    renderPreviewModal();
+    try {
+      const result = await api(`/api/profiles/${encodeURIComponent(request.id)}/simulate`, {
+        method: "POST",
+        body: {
+          input: request.lab.input,
+          port,
+          network: request.lab.network,
+        },
+      });
+      if (state.preview !== request) return;
+      request.lab.result = result;
+    } catch (error) {
+      if (state.preview !== request) return;
+      if (error instanceof UnauthorizedError) {
+        request.lab.loading = false;
+        handleUnauthorized();
+        return;
+      }
+      request.lab.error = error.message;
+    } finally {
+      if (state.preview === request) {
+        request.lab.loading = false;
+        renderPreviewModal();
+      }
     }
   }
 
@@ -1294,6 +1475,7 @@
     const nodes = (preview.nodes || []).slice(0, 240);
     const tabs = [
       ["overview", "节点概览"],
+      ["rules", "规则实验室"],
       ["yaml", "YAML 配置"],
     ].map(([value, label]) => `<button class="${request.tab === value ? "is-active" : ""}" data-action="preview-tab" data-tab="${value}" type="button" role="tab" aria-selected="${request.tab === value}">${label}</button>`).join("");
     const overviewPanel = `
@@ -1342,14 +1524,15 @@
           <pre class="yaml-preview"><code>${esc(request.yaml)}</code></pre>
         </div>`;
     }
+    const generatedHint = request.tab === "rules" ? "离线模拟，不修改配置" : "只读预览";
     modal.innerHTML = `
       <div class="modal-head">
-        <div><h2>${title}</h2><p>生成于 ${esc(fmtDateTime(preview.generated_at))} · 只读预览</p></div>
+        <div><h2>${title}</h2><p>生成于 ${esc(fmtDateTime(preview.generated_at))} · ${generatedHint}</p></div>
         ${closeButton}
       </div>
       <div class="modal-body">
         <div class="segmented preview-tabs" role="tablist">${tabs}</div>
-        ${request.tab === "yaml" ? yamlPanel : overviewPanel}
+        ${request.tab === "yaml" ? yamlPanel : request.tab === "rules" ? ruleLabPanel(request) : overviewPanel}
       </div>
       <div class="modal-foot">
         <span class="left"><button class="btn btn-ghost" data-action="download-profile" data-id="${esc(request.id)}" type="button">${ICONS.download} 下载 YAML</button></span>
@@ -1535,6 +1718,20 @@
     }
     if (action === "preview-profile") {
       await openPreview(id);
+      return;
+    }
+    if (action === "run-rule-lab") {
+      await runRuleLab();
+      return;
+    }
+    if (action === "fill-rule-lab") {
+      const request = state.preview;
+      if (!request) return;
+      request.lab.input = target.dataset.value || "";
+      request.lab.result = null;
+      request.lab.error = "";
+      renderPreviewModal();
+      focusModal("[data-rule-input][name=target]");
       return;
     }
     if (action === "preview-tab") {

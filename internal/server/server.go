@@ -22,6 +22,7 @@ import (
 	"unicode"
 
 	"clashrev/internal/config"
+	"clashrev/internal/model"
 	"clashrev/internal/service"
 )
 
@@ -63,6 +64,7 @@ func New(cfg config.Config, svc *service.Service, logger *slog.Logger, assets fs
 	mux.HandleFunc("POST /api/profiles/{id}/rotate-token", s.handleRotateToken)
 	mux.HandleFunc("POST /api/profiles/{id}/refresh", s.handleRefreshProfile)
 	mux.HandleFunc("GET /api/profiles/{id}/preview", s.handlePreview)
+	mux.HandleFunc("POST /api/profiles/{id}/simulate", s.handleSimulate)
 	mux.HandleFunc("GET /api/profiles/{id}/config", s.handleConfig)
 	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "接口不存在")
@@ -337,6 +339,22 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, preview)
+}
+
+func (s *Server) handleSimulate(w http.ResponseWriter, r *http.Request) {
+	var query model.RuleQuery
+	if err := decodeJSON(w, r, &query); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	simulation, err := s.svc.SimulateProfile(ctx, r.PathValue("id"), query)
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, simulation)
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
