@@ -107,6 +107,14 @@ func (s *Service) load() error {
 	s.state = state
 	s.snapshots = snapshots
 	changed := false
+	if s.state.NodeHistory == nil {
+		s.state.NodeHistory = make(map[string]model.NodeRecord)
+		changed = true
+	}
+	if s.seedNodeHistoryLocked(now) {
+		changed = true
+	}
+	s.pruneNodeHistoryLocked(now)
 	existingSources := make(map[string]struct{}, len(state.Sources))
 	for _, source := range state.Sources {
 		existingSources[source.ID] = struct{}{}
@@ -229,16 +237,27 @@ func (s *Service) persistLocked() {
 }
 
 func (s *Service) pruneHealthLocked() {
+	now := s.now()
 	live := make(map[string]struct{})
 	for _, snap := range s.snapshots {
 		for _, proxy := range snap.Proxies {
 			live[builder.Fingerprint(proxy)] = struct{}{}
 		}
 	}
-	for fingerprint := range s.state.Health {
-		if _, ok := live[fingerprint]; !ok {
-			delete(s.state.Health, fingerprint)
+	for fingerprint, health := range s.state.Health {
+		if _, ok := live[fingerprint]; ok {
+			continue
 		}
+		// Keep recent history for disappeared nodes so the cemetery and
+		// churn report can still show their last latency.
+		last := health.CheckedAt
+		if health.LastSuccessAt != nil && (last == nil || health.LastSuccessAt.After(*last)) {
+			last = health.LastSuccessAt
+		}
+		if last != nil && now.Sub(*last) <= healthHistoryRetention {
+			continue
+		}
+		delete(s.state.Health, fingerprint)
 	}
 }
 
@@ -246,12 +265,16 @@ func (s *Service) snapshotState() (model.State, map[string]*model.Snapshot) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	state := model.State{
-		Version:   s.state.Version,
-		Sources:   append([]model.Source(nil), s.state.Sources...),
-		Profiles:  append([]model.Profile(nil), s.state.Profiles...),
-		Health:    make(map[string]model.Health, len(s.state.Health)),
-		Events:    append([]model.Event(nil), s.state.Events...),
-		UpdatedAt: s.state.UpdatedAt,
+		Version:     s.state.Version,
+		Sources:     append([]model.Source(nil), s.state.Sources...),
+		Profiles:    append([]model.Profile(nil), s.state.Profiles...),
+		Health:      make(map[string]model.Health, len(s.state.Health)),
+		NodeHistory: make(map[string]model.NodeRecord, len(s.state.NodeHistory)),
+		Events:      append([]model.Event(nil), s.state.Events...),
+		UpdatedAt:   s.state.UpdatedAt,
+	}
+	for fingerprint, record := range s.state.NodeHistory {
+		state.NodeHistory[fingerprint] = record
 	}
 	for fingerprint, h := range s.state.Health {
 		state.Health[fingerprint] = h
@@ -570,7 +593,15 @@ func (s *Service) probeAndStore(ctx context.Context, candidates []health.Candida
 		if result.CheckedAt == nil {
 			continue
 		}
+		previous := s.state.Health[fingerprint]
+		result.Samples = append([]model.HealthSample(nil), previous.Samples...)
+		result.Checks = previous.Checks
+		result.Successes = previous.Successes
+		result.TotalLatencyMS = previous.TotalLatencyMS
+		result.LastSuccessAt = previous.LastSuccessAt
+		result.Record()
 		s.state.Health[fingerprint] = result
+		s.recordHealthLocked(fingerprint, result)
 		switch {
 		case result.Alive:
 			alive++

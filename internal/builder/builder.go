@@ -319,7 +319,7 @@ func buildGroups(profile model.Profile, nodes []model.Node) (groupSet, error) {
 			})
 			for _, bucket := range buckets {
 				country := bucket.nodes[0].Country
-				names := nodeNames(bucket.nodes)
+				names := nodeNames(orderGroupNodes(bucket.nodes, groupType))
 				name := uniqueGroupName(bucket.label, usedNames)
 				group := applyGroupType(outputGroup{Name: name, Proxies: names}, groupType)
 				add(group, model.GroupSummary{
@@ -346,7 +346,7 @@ func buildGroups(profile model.Profile, nodes []model.Node) (groupSet, error) {
 				return key, "📦 " + label
 			})
 			for _, bucket := range buckets {
-				names := nodeNames(bucket.nodes)
+				names := nodeNames(orderGroupNodes(bucket.nodes, groupType))
 				name := uniqueGroupName(bucket.label, usedNames)
 				group := applyGroupType(outputGroup{Name: name, Proxies: names}, groupType)
 				add(group, model.GroupSummary{
@@ -366,7 +366,7 @@ func buildGroups(profile model.Profile, nodes []model.Node) (groupSet, error) {
 				return protocol, protocolGroupName(protocol)
 			})
 			for _, bucket := range buckets {
-				names := nodeNames(bucket.nodes)
+				names := nodeNames(orderGroupNodes(bucket.nodes, groupType))
 				name := uniqueGroupName(bucket.label, usedNames)
 				group := applyGroupType(outputGroup{Name: name, Proxies: names}, groupType)
 				add(group, model.GroupSummary{
@@ -411,7 +411,7 @@ func buildGroups(profile model.Profile, nodes []model.Node) (groupSet, error) {
 				set.warnings = append(set.warnings, fmt.Sprintf("自定义分组「%s」未匹配到节点，已跳过", matcher.name))
 				continue
 			}
-			names := nodeNames(matcher.nodes)
+			names := nodeNames(orderGroupNodes(matcher.nodes, groupType))
 			name := uniqueGroupName(matcher.name, usedNames)
 			group := applyGroupType(outputGroup{Name: name, Proxies: names}, groupType)
 			add(group, model.GroupSummary{
@@ -495,22 +495,39 @@ func bucketNodes(nodes []model.Node, key func(model.Node) (string, string)) []no
 
 func normalizedGroupType(value string) string {
 	switch value {
-	case model.GroupTypeURLTest, model.GroupTypeFallback, model.GroupTypeLoadBalance:
+	case model.GroupTypeURLTest, model.GroupTypeFallback, model.GroupTypeLoadBalance, model.GroupTypeSmart:
 		return value
 	default:
 		return model.GroupTypeSelect
 	}
 }
 
+// orderGroupNodes applies the smart quality order to a dimension bucket while
+// preserving the profile's normal sort for the other group types.
+func orderGroupNodes(nodes []model.Node, groupType string) []model.Node {
+	if groupType != model.GroupTypeSmart || len(nodes) < 2 {
+		return nodes
+	}
+	ordered := append([]model.Node(nil), nodes...)
+	sortNodes(ordered, model.SortSmart)
+	return ordered
+}
+
 func applyGroupType(group outputGroup, groupType string) outputGroup {
-	group.Type = groupType
+	if groupType == model.GroupTypeSmart {
+		// Clash has no native smart type; a fallback group with smart-ordered
+		// members gives the same "best first, next if dead" behaviour.
+		group.Type = model.GroupTypeFallback
+	} else {
+		group.Type = groupType
+	}
 	switch groupType {
 	case model.GroupTypeURLTest:
 		group.URL = testURL
 		group.Interval = 300
 		group.Tolerance = 50
 		group.Lazy = true
-	case model.GroupTypeFallback, model.GroupTypeLoadBalance:
+	case model.GroupTypeFallback, model.GroupTypeLoadBalance, model.GroupTypeSmart:
 		group.URL = testURL
 		group.Interval = 300
 		group.Lazy = true
@@ -745,6 +762,12 @@ func sortNodes(nodes []model.Node, mode string) {
 		if mode == model.SortName {
 			return nodes[i].Name < nodes[j].Name
 		}
+		if mode == model.SortSmart {
+			si, sj := nodes[i].Health.SmartScore(), nodes[j].Health.SmartScore()
+			if si != sj {
+				return si < sj
+			}
+		}
 		li, lj := latency(nodes[i]), latency(nodes[j])
 		if li == lj {
 			if nodes[i].Country.Rank == nodes[j].Country.Rank {
@@ -832,9 +855,9 @@ func ValidateProfile(profile model.Profile) error {
 	}
 	profile.NormalizeGrouping()
 	switch profile.GroupType {
-	case model.GroupTypeSelect, model.GroupTypeURLTest, model.GroupTypeFallback, model.GroupTypeLoadBalance:
+	case model.GroupTypeSelect, model.GroupTypeURLTest, model.GroupTypeFallback, model.GroupTypeLoadBalance, model.GroupTypeSmart:
 	default:
-		return errors.New("组内策略必须是 select、url-test、fallback 或 load-balance")
+		return errors.New("组内策略必须是 select、url-test、fallback、load-balance 或 smart")
 	}
 	for _, dimension := range profile.GroupBy {
 		switch dimension {
@@ -874,9 +897,9 @@ func ValidateProfile(profile model.Profile) error {
 		}
 	}
 	switch profile.Sort {
-	case "", model.SortLatency, model.SortName:
+	case "", model.SortLatency, model.SortName, model.SortSmart:
 	default:
-		return errors.New("排序方式必须是 latency 或 name")
+		return errors.New("排序方式必须是 latency、name 或 smart")
 	}
 	if profile.ClientUpdateHours < 0 || profile.ClientUpdateHours > 24*30 {
 		return errors.New("客户端更新间隔必须在 0 到 720 小时之间")

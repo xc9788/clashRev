@@ -44,9 +44,19 @@ const (
 	GroupTypeURLTest     = "url-test"
 	GroupTypeFallback    = "fallback"
 	GroupTypeLoadBalance = "load-balance"
+	// GroupTypeSmart is a builder-level group type. It renders as a Clash
+	// fallback group but orders members by the health quality score so the
+	// first (default) member is the most stable one.
+	GroupTypeSmart = "smart"
 
 	SortLatency = "latency"
 	SortName    = "name"
+	// SortSmart orders nodes by recent stability/latency quality instead of a
+	// single latency sample.
+	SortSmart = "smart"
+
+	// HealthSampleLimit is the number of recent probe samples kept per node.
+	HealthSampleLimit = 24
 )
 
 // Source is one upstream subscription. The URL may contain a private token and
@@ -218,18 +228,159 @@ type Snapshot struct {
 	Proxies   []map[string]any `json:"proxies"`
 }
 
-// Health is the cached result of a node liveness probe. Fingerprints are
-// stable across source refreshes because they exclude the display name.
+// HealthSample is one compact probe result kept for quality trends.
+type HealthSample struct {
+	At        time.Time `json:"at"`
+	Alive     bool      `json:"alive"`
+	LatencyMS int64     `json:"latency_ms,omitempty"`
+}
+
+// Health is the cached result of a node liveness probe plus a small recent
+// history used for stability ranking. Fingerprints are stable across source
+// refreshes because they exclude the display name.
 type Health struct {
 	Alive      bool       `json:"alive"`
 	Unverified bool       `json:"unverified,omitempty"`
 	LatencyMS  int64      `json:"latency_ms,omitempty"`
 	CheckedAt  *time.Time `json:"checked_at,omitempty"`
 	Error      string     `json:"error,omitempty"`
+
+	Samples        []HealthSample `json:"samples,omitempty"`
+	Checks         int            `json:"checks,omitempty"`
+	Successes      int            `json:"successes,omitempty"`
+	TotalLatencyMS int64          `json:"total_latency_ms,omitempty"`
+	LastSuccessAt  *time.Time     `json:"last_success_at,omitempty"`
 }
 
 // Checked reports whether this health record contains a probe result.
 func (h Health) Checked() bool { return h.CheckedAt != nil }
+
+// Record appends the current result to the history ring and updates counters.
+// UDP-only results are unverified rather than failed, so they are not counted.
+func (h *Health) Record() {
+	if h.CheckedAt == nil || h.Unverified {
+		return
+	}
+	h.Checks++
+	if h.Alive {
+		h.Successes++
+		h.TotalLatencyMS += h.LatencyMS
+		at := *h.CheckedAt
+		h.LastSuccessAt = &at
+	}
+	h.Samples = append(h.Samples[:len(h.Samples):len(h.Samples)], HealthSample{
+		At:        *h.CheckedAt,
+		Alive:     h.Alive,
+		LatencyMS: h.LatencyMS,
+	})
+	if len(h.Samples) > HealthSampleLimit {
+		h.Samples = append([]HealthSample(nil), h.Samples[len(h.Samples)-HealthSampleLimit:]...)
+	}
+}
+
+// SuccessRate is the lifetime TCP probe success rate.
+func (h Health) SuccessRate() float64 {
+	if h.Checks > 0 {
+		return float64(h.Successes) / float64(h.Checks)
+	}
+	if h.Checked() && h.Alive {
+		return 1
+	}
+	return 0
+}
+
+// RecentSuccessRate is the success rate of the most recent samples.
+func (h Health) RecentSuccessRate() float64 {
+	if len(h.Samples) == 0 {
+		return h.SuccessRate()
+	}
+	start := len(h.Samples) - 12
+	if start < 0 {
+		start = 0
+	}
+	alive := 0
+	for _, sample := range h.Samples[start:] {
+		if sample.Alive {
+			alive++
+		}
+	}
+	return float64(alive) / float64(len(h.Samples)-start)
+}
+
+// LatencyPercentile returns a latency percentile in milliseconds.
+func (h Health) LatencyPercentile(percentile float64) int64 {
+	values := make([]int64, 0, len(h.Samples)+1)
+	for _, sample := range h.Samples {
+		if sample.Alive && sample.LatencyMS > 0 {
+			values = append(values, sample.LatencyMS)
+		}
+	}
+	if len(values) == 0 && h.Alive && h.LatencyMS > 0 {
+		values = append(values, h.LatencyMS)
+	}
+	if len(values) == 0 {
+		return 0
+	}
+	slices.Sort(values)
+	if percentile < 0 {
+		percentile = 0
+	}
+	if percentile > 1 {
+		percentile = 1
+	}
+	index := int(percentile * float64(len(values)))
+	if index >= len(values) {
+		index = len(values) - 1
+	}
+	return values[index]
+}
+
+// P50LatencyMS is the median observed latency.
+func (h Health) P50LatencyMS() int64 { return h.LatencyPercentile(0.5) }
+
+// P95LatencyMS is the tail latency.
+func (h Health) P95LatencyMS() int64 { return h.LatencyPercentile(0.95) }
+
+// ConsecutiveFailures counts the latest uninterrupted failure samples.
+func (h Health) ConsecutiveFailures() int {
+	failures := 0
+	for index := len(h.Samples) - 1; index >= 0; index-- {
+		if h.Samples[index].Alive {
+			break
+		}
+		failures++
+	}
+	return failures
+}
+
+// SmartScore estimates node quality. Lower is better: a stable node with a low
+// median latency and low jitter ranks before a fast but flapping node.
+func (h Health) SmartScore() int64 {
+	if h.Unverified {
+		return 1 << 40
+	}
+	if !h.Checked() {
+		return (1 << 40) - 1
+	}
+	base := h.P50LatencyMS()
+	if base <= 0 {
+		base = h.LatencyMS
+	}
+	if base <= 0 {
+		base = 5000
+	}
+	score := base
+	score += int64((1 - h.RecentSuccessRate()) * 4000)
+	score += int64((1 - h.SuccessRate()) * 1500)
+	if p95 := h.P95LatencyMS(); p95 > base {
+		score += (p95 - base) / 2
+	}
+	if !h.Alive {
+		score += 8000
+	}
+	score += int64(h.ConsecutiveFailures()) * 500
+	return score
+}
 
 // Event is a human-readable operation log entry shown in the UI.
 type Event struct {
@@ -240,14 +391,49 @@ type Event struct {
 	ProfileID string    `json:"profile_id,omitempty"`
 }
 
+// NodeRecord tracks a node across snapshots so the UI can show churn and a
+// graveyard of nodes that disappeared from their provider.
+type NodeRecord struct {
+	Fingerprint   string     `json:"fingerprint"`
+	Name          string     `json:"name"`
+	SourceID      string     `json:"source_id"`
+	SourceName    string     `json:"source_name"`
+	Type          string     `json:"type"`
+	Server        string     `json:"server"`
+	Port          int        `json:"port"`
+	Country       Country    `json:"country"`
+	FirstSeen     time.Time  `json:"first_seen"`
+	LastSeen      time.Time  `json:"last_seen"`
+	LastAliveAt   *time.Time `json:"last_alive_at,omitempty"`
+	LastLatencyMS int64      `json:"last_latency_ms,omitempty"`
+	DisappearedAt *time.Time `json:"disappeared_at,omitempty"`
+}
+
+// AliveDays is the observed lifespan in days. Live nodes run to now;
+// disappeared nodes end at their last successful probe (or disappearance).
+func (r NodeRecord) AliveDays(now time.Time) int {
+	end := now
+	if r.DisappearedAt != nil {
+		end = *r.DisappearedAt
+		if r.LastAliveAt != nil {
+			end = *r.LastAliveAt
+		}
+	}
+	if end.Before(r.FirstSeen) {
+		return 0
+	}
+	return int(end.Sub(r.FirstSeen).Hours() / 24)
+}
+
 // State is the complete persisted application state except snapshots.
 type State struct {
-	Version   int               `json:"version"`
-	Sources   []Source          `json:"sources"`
-	Profiles  []Profile         `json:"profiles"`
-	Health    map[string]Health `json:"health"`
-	Events    []Event           `json:"events"`
-	UpdatedAt time.Time         `json:"updated_at"`
+	Version     int                   `json:"version"`
+	Sources     []Source              `json:"sources"`
+	Profiles    []Profile             `json:"profiles"`
+	Health      map[string]Health     `json:"health"`
+	NodeHistory map[string]NodeRecord `json:"node_history,omitempty"`
+	Events      []Event               `json:"events"`
+	UpdatedAt   time.Time             `json:"updated_at"`
 }
 
 // Country is a normalized region detected from a proxy display name.
@@ -271,18 +457,23 @@ type Node struct {
 
 // NodeSummary is the API-safe projection of a node.
 type NodeSummary struct {
-	Name       string     `json:"name"`
-	SourceID   string     `json:"source_id"`
-	SourceName string     `json:"source_name"`
-	Type       string     `json:"type"`
-	Server     string     `json:"server"`
-	Port       int        `json:"port"`
-	Country    Country    `json:"country"`
-	Alive      bool       `json:"alive"`
-	Unverified bool       `json:"unverified"`
-	LatencyMS  int64      `json:"latency_ms,omitempty"`
-	CheckedAt  *time.Time `json:"checked_at,omitempty"`
-	Error      string     `json:"error,omitempty"`
+	Name        string     `json:"name"`
+	SourceID    string     `json:"source_id"`
+	SourceName  string     `json:"source_name"`
+	Type        string     `json:"type"`
+	Server      string     `json:"server"`
+	Port        int        `json:"port"`
+	Country     Country    `json:"country"`
+	Alive       bool       `json:"alive"`
+	Unverified  bool       `json:"unverified"`
+	LatencyMS   int64      `json:"latency_ms,omitempty"`
+	CheckedAt   *time.Time `json:"checked_at,omitempty"`
+	Error       string     `json:"error,omitempty"`
+	SuccessRate float64    `json:"success_rate,omitempty"`
+	P50MS       int64      `json:"p50_ms,omitempty"`
+	P95MS       int64      `json:"p95_ms,omitempty"`
+	Checks      int        `json:"checks,omitempty"`
+	Spark       []int64    `json:"spark,omitempty"`
 }
 
 // GroupSummary describes a generated proxy group for previews.

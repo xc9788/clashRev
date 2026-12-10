@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"clashrev/internal/config"
+	"clashrev/internal/doctor"
 	"clashrev/internal/dotenv"
 	"clashrev/internal/server"
 	"clashrev/internal/service"
@@ -42,6 +43,12 @@ func run() int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "配置错误:", err)
 		return 1
+	}
+
+	// `doctor` is a one-shot, read-only report command. It must not start the
+	// HTTP server or the background scheduler.
+	if len(os.Args) > 1 && os.Args[1] == "doctor" {
+		return doctor.Run(os.Args[2:], cfg, version, os.Stdout, os.Stderr)
 	}
 
 	showVersion := flag.Bool("version", false, "print version and exit")

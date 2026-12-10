@@ -24,7 +24,14 @@ ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换�
 - **按地区分组**：按节点名称中的国旗、ISO 代码、中文/英文国家与城市名识别地区。
 - **地区组默认最快节点**：每个国家/地区内按延迟排序，组内第一个节点即客户端默认节点。
 - **节点筛选**：包含/排除正则、跨源去重、名称冲突自动重命名。
-- **可组合分组维度**：按国家/地区、订阅来源、节点协议任意组合，每个维度独立生成策略组；组内可选 `select` / `url-test` / `fallback` / `load-balance`。
+- **节点质量历史**：每个节点保留最近 24 次探测样本，计算成功率、P50/P95 延迟和抖动，节点矩阵会用迷你曲线展示趋势。
+- **智能选路**：支持 `sort: smart` 和 `group_type: smart`，按稳定性与延迟综合评分排序；智能组底层使用 fallback，第一项优先、失效后自动落到下一项。
+- **体检报告 / 机场排行榜**：按存活率、稳定性、中位延迟、新鲜度和失败次数给每个订阅源打分，生成综合评分、地区分布和可行动提醒。
+- **节点墓地与换血追踪**：记录从订阅中消失的节点、首次/最后出现时间、最后延迟和存活天数，并统计近 7 天新增/消失数量。
+- **世界地图雷达**：节点健康页按国家/地区在 SVG 世界地图上打点，颜色表示平均延迟，点击地区可筛选节点，纯前端无外部依赖。
+- **今日幸运节点**：每天按本地时区从可用节点中确定性抽取一个，生成独立的 `/sub/<token>/lucky` 临时订阅。
+- **终端体检**：`clashrev doctor` 不需要启动 HTTP 服务，输出彩色体检报告；支持 `-json` 和 `-strict`，适合放进 crontab。
+- **可组合分组维度**：按国家/地区、订阅来源、节点协议任意组合，每个维度独立生成策略组；组内可选 `select` / `url-test` / `fallback` / `load-balance` / `smart`。
 - **自定义正则分组**：按 `名称, 正则` 顺序匹配节点名，生成流媒体、AI 等叠加组，无法覆盖的长尾需求不必再改代码。
 - **规则实验室**：输入域名、IP 或 URL 与端口，离线模拟命中哪条规则、落到哪个策略组、最终走哪个节点；依赖 DNS、GeoIP、GeoSite、规则集或进程信息的规则会明确标记为“无法离线判定”。
 - **单节点池**：不选择任何维度时只生成全局自动选择与故障转移组。
@@ -75,6 +82,9 @@ go build -mod=vendor -o bin/clashrev ./cmd/clashrev
 ```bash
 ./bin/clashrev -addr 0.0.0.0:8787 -data-dir /var/lib/clashrev
 ./bin/clashrev -version
+./bin/clashrev doctor            # 一次性终端体检
+./bin/clashrev doctor -strict    # 有严重问题时返回非零退出码
+./bin/clashrev doctor -json      # 机器可读报告
 ```
 
 ### Docker
@@ -103,6 +113,19 @@ Compose 默认使用名为 `clashrev-data` 的数据卷，并把面板端口发�
 # 推荐至少设置一个管理令牌
 CLASHREV_ADMIN_TOKEN='change-me' docker compose up -d
 ```
+
+## 终端体检
+
+`doctor` 不启动 HTTP 服务，直接读取当前 `CLASHREV_DATA_DIR` 的 state 和快照，输出机场排行榜、地区延迟、节点墓地和提醒：
+
+```bash
+./bin/clashrev doctor
+./bin/clashrev doctor -no-color
+./bin/clashrev doctor -json
+./bin/clashrev doctor -strict   # 评分低于 60 或没有可用节点时退出码为 1
+```
+
+适合放进 crontab 做每日巡检；`-json` 便于接入自己的告警脚本。`-json` 报告包含订阅 token 与节点定位信息，请按敏感文件处理。
 
 ## 它是怎么工作的
 
@@ -196,7 +219,7 @@ ClashRev 使用 **TCP 握手** 判断节点端点是否可达，测量连接延�
 - `订阅来源`：按机场/文件源分组，组名前缀 `📦`。
 - `节点协议`：按 `ss` / `vmess` / `trojan` / `hysteria2` 等协议分组，组名前缀 `🧩`。
 
-每个维度都会生成一组子组，`组内策略` 决定这些子组的类型：`select`（手动选择）、`url-test`（自动测速）、`fallback`（故障转移）或 `load-balance`（负载均衡）。不选择任何维度时等价于原来的单节点池。
+每个维度都会生成一组子组，`组内策略` 决定这些子组的类型：`select`（手动选择）、`url-test`（自动测速）、`fallback`（故障转移）、`load-balance`（负载均衡）或 `smart`（按稳定性排序的 fallback）。`smart` 评分综合 P50/P95 延迟、近期/历史成功率、抖动和连续失败次数；不选择任何维度时等价于原来的单节点池。
 
 默认（仅选择「国家/地区」维度）会生成：
 
@@ -323,7 +346,8 @@ CLASHREV_PUBLIC_BASE_URL='https://sub.example.com'
 | --- | --- | --- |
 | `GET` | `/healthz` | 健康检查 |
 | `GET` | `/api/bootstrap` | 控制台一次性聚合数据 |
-| `GET` | `/api/nodes` | 节点矩阵，支持 `q/status/country/source_id/limit` |
+| `GET` | `/api/nodes` | 节点矩阵，支持 `q/status/country/source_id/limit`，含质量历史 |
+| `GET` | `/api/report` | 体检报告、机场排行榜、节点墓地与提醒 |
 | `POST` | `/api/sources` | 添加订阅源（URL） |
 | `GET` | `/api/sources/export` | 导出全部订阅源备份 |
 | `POST` | `/api/sources/import-bundle` | 导入订阅源备份 |
@@ -342,9 +366,11 @@ CLASHREV_PUBLIC_BASE_URL='https://sub.example.com'
 | `POST` | `/api/profiles/{id}/refresh` | 刷新该配置引用的源并检测 |
 | `GET` | `/api/profiles/{id}/preview` | 预览策略组与节点 |
 | `POST` | `/api/profiles/{id}/simulate` | 规则实验室：模拟域名/IP 的分流路径 |
+| `GET` | `/api/profiles/{id}/lucky` | 今日幸运节点与临时订阅路径 |
 | `GET` | `/api/profiles/{id}/config` | 下载 YAML（需管理权限） |
 | `GET` | `/sub/{token}` | **公开订阅地址** |
 | `GET` | `/sub/{token}/meta` | 订阅摘要 JSON |
+| `GET` | `/sub/{token}/lucky` | 今日幸运节点临时订阅 |
 
 订阅响应包含：
 
@@ -369,6 +395,7 @@ make fmt        # gofmt
 - 多源去重、筛选、命名冲突、地区识别。
 - 健康节点筛选、地区组、自动组、自定义规则、空配置兜底。
 - 规则实验室的域名/IP 匹配、端口规则、策略组递归解析与无法判定规则标注。
+- 健康历史、智能排序、节点墓地、体检报告、幸运节点抽取和 doctor 输出。
 - 条件请求、订阅过期头解析、响应体限制。
 - 源调度、持久化重载、token 轮换。
 - 管理 API 鉴权、静态页、公开订阅和下载响应头。
@@ -384,6 +411,7 @@ internal/fetch/        带条件请求的订阅拉取
 internal/parser/       Clash YAML 解析
 internal/region/       国旗/国家/城市识别
 internal/health/       并发 TCP 探测
+internal/doctor/       终端体检报告与 cron 入口
 internal/builder/      去重、筛选、分组、YAML 渲染
 internal/service/      调度、CRUD、订阅生成
 internal/server/       HTTP API、鉴权、静态资源
@@ -400,6 +428,7 @@ docs/                  架构与 API 文档
 - 没有多用户、权限隔离或配额。
 - 无法自动续期机场 token。
 - 健康检测依赖服务端能直连节点；如果节点只能通过特定网络访问，检测结果会偏悲观。
+- 健康历史保留最近 24 次样本；节点墓地保留 180 天，最多 5000 条记录；消失节点的健康详情保留 7 天。
 
 ## 参考与致谢
 

@@ -122,6 +122,7 @@ func (s *Service) DeleteSource(id string) error {
 	}
 	s.state.Sources = append(s.state.Sources[:idx], s.state.Sources[idx+1:]...)
 	delete(s.snapshots, id)
+	s.markSourceNodesGoneLocked(id, s.now())
 	s.eventLocked("info", fmt.Sprintf("已删除订阅源「%s」", name), "", "")
 	s.persistLocked()
 	s.mu.Unlock()

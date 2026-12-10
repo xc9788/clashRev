@@ -47,6 +47,7 @@ func New(cfg config.Config, svc *service.Service, logger *slog.Logger, assets fs
 	mux.HandleFunc("GET /api/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("GET /api/nodes", s.handleNodes)
+	mux.HandleFunc("GET /api/report", s.handleReport)
 	mux.HandleFunc("POST /api/sources", s.handleCreateSource)
 	mux.HandleFunc("GET /api/sources/export", s.handleExportSources)
 	mux.HandleFunc("POST /api/sources/import", s.handleImportSource)
@@ -65,12 +66,14 @@ func New(cfg config.Config, svc *service.Service, logger *slog.Logger, assets fs
 	mux.HandleFunc("POST /api/profiles/{id}/refresh", s.handleRefreshProfile)
 	mux.HandleFunc("GET /api/profiles/{id}/preview", s.handlePreview)
 	mux.HandleFunc("POST /api/profiles/{id}/simulate", s.handleSimulate)
+	mux.HandleFunc("GET /api/profiles/{id}/lucky", s.handleLucky)
 	mux.HandleFunc("GET /api/profiles/{id}/config", s.handleConfig)
 	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "接口不存在")
 	})
 	mux.HandleFunc("GET /sub/{token}", s.handleSubscription)
 	mux.HandleFunc("GET /sub/{token}/meta", s.handleSubscriptionMeta)
+	mux.HandleFunc("GET /sub/{token}/lucky", s.handleLuckySubscription)
 	mux.HandleFunc("GET /sub/", func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "subscription not found", http.StatusNotFound)
 	})
@@ -103,6 +106,10 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		limit = 200
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": s.svc.Events(limit)})
+}
+
+func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.svc.Report())
 }
 
 func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
@@ -357,6 +364,17 @@ func (s *Server) handleSimulate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, simulation)
 }
 
+func (s *Server) handleLucky(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	lucky, err := s.svc.LuckyNodeForProfile(ctx, r.PathValue("id"))
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, lucky)
+}
+
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
@@ -398,6 +416,38 @@ func (s *Server) handleSubscription(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Profile-Update-Interval", strconv.Itoa(profile.ClientUpdateHours))
 	w.Header().Set("X-ClashRev-Nodes", strconv.Itoa(len(result.Nodes)))
 	w.Header().Set("X-ClashRev-Regions", strconv.Itoa(result.Regions))
+	if info := service.FormatUserInfo(subscription.UserInfo); info != "" {
+		w.Header().Set("Subscription-Userinfo", info)
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(subscription.Body)
+}
+
+func (s *Server) handleLuckySubscription(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	subscription, lucky, err := s.svc.LuckySubscriptionByToken(ctx, r.PathValue("token"))
+	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrNotFound):
+			http.Error(w, "subscription not found", http.StatusNotFound)
+		case errors.Is(err, service.ErrInvalid):
+			http.Error(w, "no healthy node available for lucky subscription", http.StatusServiceUnavailable)
+		default:
+			s.log.Error("生成幸运订阅失败", "error", err)
+			http.Error(w, "subscription temporarily unavailable", http.StatusServiceUnavailable)
+		}
+		return
+	}
+	profile := subscription.Profile
+	result := subscription.Result
+	w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
+	w.Header().Set("Content-Disposition", contentDisposition("attachment", safeFilename(profile.Name)+"-lucky.yaml"))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Profile-Update-Interval", strconv.Itoa(profile.ClientUpdateHours))
+	w.Header().Set("X-ClashRev-Nodes", strconv.Itoa(len(result.Nodes)))
+	w.Header().Set("X-ClashRev-Regions", strconv.Itoa(result.Regions))
+	w.Header().Set("X-ClashRev-Lucky-Date", lucky.Date)
 	if info := service.FormatUserInfo(subscription.UserInfo); info != "" {
 		w.Header().Set("Subscription-Userinfo", info)
 	}

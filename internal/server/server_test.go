@@ -341,6 +341,38 @@ func TestHTTPAuthStaticAndSubscription(t *testing.T) {
 		t.Fatalf("empty simulate status=%d", response.StatusCode)
 	}
 
+	// Lucky-node API and the temporary public subscription.
+	request, _ = http.NewRequest(http.MethodGet, httpServer.URL+"/api/profiles/"+createdProfile.Profile.ID+"/lucky", nil)
+	request.Header.Set("X-Admin-Token", "top-secret")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(response.Body)
+		t.Fatalf("lucky status=%d body=%s", response.StatusCode, data)
+	}
+	var lucky service.LuckyNode
+	if err := json.NewDecoder(response.Body).Decode(&lucky); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if lucky.Node.Name == "" || lucky.Candidates == 0 || lucky.LuckyPath != "/sub/"+createdProfile.Profile.Token+"/lucky" {
+		t.Fatalf("lucky=%#v", lucky)
+	}
+	response, err = http.Get(httpServer.URL + lucky.LuckyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	luckyBody, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || !bytes.Contains(luckyBody, []byte(lucky.Node.Name)) {
+		t.Fatalf("lucky subscription status=%d body=%s", response.StatusCode, luckyBody)
+	}
+	if response.Header.Get("X-ClashRev-Lucky-Date") != lucky.Date {
+		t.Fatalf("lucky date header=%q", response.Header.Get("X-ClashRev-Lucky-Date"))
+	}
+
 	// Public subscription needs no admin token.
 	response, err = http.Get(httpServer.URL + "/sub/" + createdProfile.Profile.Token)
 	if err != nil {
@@ -390,6 +422,26 @@ func TestHTTPAuthStaticAndSubscription(t *testing.T) {
 	disposition := response.Header.Get("Content-Disposition")
 	if response.StatusCode != 200 || !strings.Contains(disposition, "filename*=UTF-8''") || !strings.Contains(disposition, `filename="clashrev.yaml"`) {
 		t.Fatalf("config download status=%d disposition=%q", response.StatusCode, disposition)
+	}
+
+	// The report endpoint is authenticated and summarizes sources.
+	request, _ = http.NewRequest(http.MethodGet, httpServer.URL+"/api/report", nil)
+	request.Header.Set("Authorization", "Bearer top-secret")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(response.Body)
+		t.Fatalf("report status=%d body=%s", response.StatusCode, data)
+	}
+	var report service.Report
+	if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if len(report.Sources) != 2 || report.GeneratedAt.IsZero() || report.Grade == "" {
+		t.Fatalf("report=%#v", report)
 	}
 
 	// Unknown API route remains JSON.

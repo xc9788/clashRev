@@ -76,6 +76,7 @@ func (s *Service) ImportSource(input FileSourceInput) (model.Source, error) {
 	s.mu.Lock()
 	s.state.Sources = append(s.state.Sources, source)
 	s.snapshots[source.ID] = &snapshot
+	s.recordSnapshotLocked(source, parsed.Proxies, now)
 	s.eventLocked("success", fmt.Sprintf("已导入订阅文件「%s」：%d 个节点", source.Name, len(parsed.Proxies)), source.ID, "")
 	s.persistLocked()
 	s.mu.Unlock()
@@ -155,6 +156,7 @@ func (s *Service) ReplaceSourceFile(id string, input FileSourceInput) (model.Sou
 	current.NextRefreshAt = nil
 	current.UpdatedAt = now
 	s.snapshots[id] = &snapshot
+	s.recordSnapshotLocked(*current, parsed.Proxies, now)
 	s.pruneHealthLocked()
 	s.eventLocked("success", fmt.Sprintf("已重新导入订阅文件「%s」：%d 个节点", current.Name, len(parsed.Proxies)), id, "")
 	if parsed.Skipped > 0 {

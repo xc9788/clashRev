@@ -162,7 +162,7 @@ func SummarizeNode(node model.Node) model.NodeSummary {
 	typ, _ := node.Proxy["type"].(string)
 	server, _ := node.Proxy["server"].(string)
 	port, _ := node.Proxy["port"].(int)
-	return model.NodeSummary{
+	summary := model.NodeSummary{
 		Name:       node.Name,
 		SourceID:   node.SourceID,
 		SourceName: node.SourceName,
@@ -176,6 +176,8 @@ func SummarizeNode(node model.Node) model.NodeSummary {
 		CheckedAt:  node.Health.CheckedAt,
 		Error:      node.Health.Error,
 	}
+	applyNodeQuality(&summary, node.Health)
+	return summary
 }
 
 // RefreshProfile refreshes every upstream source used by a profile, then runs

@@ -146,6 +146,8 @@ GET /api/nodes?q=香港&status=alive&country=HK&source_id=...&limit=500
 
 响应包含全局统计、匹配数量、地区聚合和节点摘要。不会返回节点密码/UUID。
 
+节点摘要新增质量字段：`success_rate`（0–1 历史成功率）、`p50_ms` / `p95_ms`（历史延迟分位）、`checks`（有效探测次数）和 `spark`（最近延迟序列，失败为 `-1`）；`countries` 增加 `avg_latency_ms`。
+
 ### 链接明细的边界
 
 `/api/nodes` 返回的是节点定位信息（协议、服务器、端口、地区、延迟），可用于核对“后台能看到哪些网络链接”，但不返回密码、UUID、订阅 URL 等凭据。
@@ -172,7 +174,12 @@ ClashRev 不接管客户端流量，也不运行 Clash 内核，因此后台没�
       "alive": true,
       "unverified": false,
       "latency_ms": 1,
-      "checked_at": "2026-01-01T00:00:00Z"
+      "checked_at": "2026-01-01T00:00:00Z",
+      "success_rate": 0.95,
+      "p50_ms": 42,
+      "p95_ms": 88,
+      "checks": 20,
+      "spark": [45, 41, 43, -1, 40]
     }
   ],
   "total": 1,
@@ -182,11 +189,31 @@ ClashRev 不接管客户端流量，也不运行 Clash 内核，因此后台没�
   "pending": 0,
   "matching": 1,
   "countries": [
-    {"code":"HK","name":"香港","flag":"🇭🇰","total":1,"alive":1}
+    {"code":"HK","name":"香港","flag":"🇭🇰","total":1,"alive":1,"avg_latency_ms":42}
   ],
   "generated_at": "2026-01-01T00:00:00Z"
 }
 ```
+
+## 体检报告
+
+```http
+GET /api/report
+```
+
+需要管理权限。返回一份只读体检快照：
+
+| 字段 | 说明 |
+| --- | --- |
+| `score` / `grade` | 综合评分与 A–E 等级 |
+| `overview` | 与控制台总览一致的源、节点、地区统计 |
+| `sources` | 按评分排序的机场排行榜，含存活率、稳定性、P50/P95、7 日新增/消失、到期与流量 |
+| `profiles` | 输出订阅的就绪状态、节点数与地区数 |
+| `regions` | 地区覆盖和平均延迟 |
+| `cemetery` | 节点墓地总数、近 7 天消失数和最近 30 条记录 |
+| `warnings` | 过期、失败、存活率过低、即将到期、换血过多等提醒 |
+
+评分口径：存活率 45%、历史稳定性 25%、中位延迟 20%、最近成功新鲜度 10%，再按失败次数和过期状态扣分。报告不发起网络请求。
 
 ## 订阅源
 
@@ -416,15 +443,17 @@ curl -X POST http://127.0.0.1:8787/api/profiles \
 | --- | --- | --- |
 | `source_ids` | 必填 | 至少一个源 ID |
 | `group_by` | `["region"]` | 分类维度，可多选且按顺序生成：`region` / `source` / `protocol`；传 `[]` 表示单节点池 |
-| `group_type` | `select` | 子组类型：`select` / `url-test` / `fallback` / `load-balance` |
+| `group_type` | `select` | 子组类型：`select` / `url-test` / `fallback` / `load-balance` / `smart` |
 | `custom_groups` | `[]` | 自定义覆盖组，最多 20 个。每项 `{"name":"组名","pattern":"Go RE2 正则"}`，按顺序匹配节点名，只有第一个命中的组生效；没有命中的组会跳过 |
 | `group_mode` | — | 兼容旧客户端的旧字段：`region` / `region_auto` / `global`。与 `group_by` 同时出现时以 `group_by` 为准 |
 | `only_alive` | 创建时 `true` | 只输出存活节点 |
 | `allow_unverified` | `false` | 允许 UDP 未验证节点 |
-| `sort` | `latency` | `latency` / `name` |
+| `sort` | `latency` | `latency` / `name` / `smart` |
 | `client_update_hours` | `6` | 写入 `Profile-Update-Interval` |
 | `include` / `exclude` | 空 | Go RE2 正则，匹配节点名 |
 | `rules` | `[]` | 留空使用内置规则；MATCH 自动放末尾 |
+
+`group_type=smart` 会生成 Clash 的 `fallback` 组，但节点按健康质量评分排序；`sort=smart` 对普通组也使用同一评分。
 
 响应：
 
@@ -542,6 +571,35 @@ POST /api/profiles/{id}/simulate
 - `IP-CIDR` 在域名输入且带 `no-resolve` 时按“不匹配”处理；不带 `no-resolve` 时标记为需要 DNS 解析。
 - `select` 组按默认第一项解析，`url-test` 按当前健康缓存中延迟最低的存活节点估算，`fallback` 选择第一个可用成员；客户端手动切换或重新测速后结果可能不同。
 - `load-balance` 组不会给出单一节点，`result.kind` 为 `group` 并返回 `members`。
+
+### 今日幸运节点
+
+```http
+GET /api/profiles/{id}/lucky
+```
+
+从该输出配置当前可用的节点中，按「本地日期 + 输出配置 token」确定性抽取一个节点，返回：
+
+```json
+{
+  "date": "2026-12-10",
+  "profile_id": "99d9bc46282999f2",
+  "profile_name": "日常使用",
+  "node": {"name": "🇯🇵 日本 01", "latency_ms": 42, "country": {"code": "JP"}},
+  "candidates": 12,
+  "lucky_path": "/sub/luWzzdAL3ewRVHjsVbf4zMKUvYifvWrF/lucky"
+}
+```
+
+同一天重复调用结果不变，第二天自动换一个节点。没有可用节点时返回 `400 invalid`。
+
+对应的公开临时订阅：
+
+```http
+GET /sub/{token}/lucky
+```
+
+返回只包含该节点的 Clash YAML，响应头额外包含 `X-ClashRev-Lucky-Date`。该地址不影响普通 `/sub/{token}`。
 
 ### 下载 YAML
 

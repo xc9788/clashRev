@@ -273,11 +273,14 @@ type NodeInventory struct {
 
 // CountryCount is a region facet for the health table.
 type CountryCount struct {
-	Code  string `json:"code"`
-	Name  string `json:"name"`
-	Flag  string `json:"flag"`
-	Total int    `json:"total"`
-	Alive int    `json:"alive"`
+	Code         string `json:"code"`
+	Name         string `json:"name"`
+	Flag         string `json:"flag"`
+	Total        int    `json:"total"`
+	Alive        int    `json:"alive"`
+	AvgLatencyMS int64  `json:"avg_latency_ms,omitempty"`
+	latencySum   int64
+	latencyCount int
 }
 
 // NodeFilter narrows the node inventory.
@@ -337,6 +340,7 @@ func (s *Service) Nodes(filter NodeFilter) NodeInventory {
 				CheckedAt:  h.CheckedAt,
 				Error:      h.Error,
 			}
+			applyNodeQuality(&summary, h)
 			inventory.Total++
 			switch {
 			case !h.Checked():
@@ -356,6 +360,10 @@ func (s *Service) Nodes(filter NodeFilter) NodeInventory {
 			cc.Total++
 			if h.Alive {
 				cc.Alive++
+				if h.LatencyMS > 0 {
+					cc.latencySum += h.LatencyMS
+					cc.latencyCount++
+				}
 			}
 			all = append(all, summary)
 		}
@@ -413,6 +421,9 @@ func (s *Service) Nodes(filter NodeFilter) NodeInventory {
 	}
 	inventory.Countries = make([]CountryCount, 0, len(countryMap))
 	for _, country := range countryMap {
+		if country.latencyCount > 0 {
+			country.AvgLatencyMS = country.latencySum / int64(country.latencyCount)
+		}
 		inventory.Countries = append(inventory.Countries, *country)
 	}
 	sort.SliceStable(inventory.Countries, func(i, j int) bool {
@@ -448,4 +459,23 @@ func nodeStatusRank(node model.NodeSummary) int {
 	default:
 		return 3
 	}
+}
+
+func applyNodeQuality(summary *model.NodeSummary, health model.Health) {
+	summary.SuccessRate = health.SuccessRate()
+	summary.P50MS = health.P50LatencyMS()
+	summary.P95MS = health.P95LatencyMS()
+	summary.Checks = health.Checks
+	if len(health.Samples) == 0 {
+		return
+	}
+	spark := make([]int64, 0, len(health.Samples))
+	for _, sample := range health.Samples {
+		if sample.Alive {
+			spark = append(spark, sample.LatencyMS)
+		} else {
+			spark = append(spark, -1)
+		}
+	}
+	summary.Spark = spark
 }

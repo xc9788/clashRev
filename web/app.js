@@ -5,13 +5,37 @@
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
   const STORAGE_KEY = "clashrev_admin_token";
-  const TABS = ["dashboard", "sources", "profiles", "health"];
+  const TABS = ["dashboard", "sources", "profiles", "health", "report"];
   const PAGE_META = {
     dashboard: ["CONTROL ROOM", "总览"],
     sources: ["UPSTREAM SOURCES", "订阅源"],
     profiles: ["STABLE ENDPOINTS", "输出订阅"],
     health: ["LIVENESS MATRIX", "节点健康"],
+    report: ["HEALTH REPORT", "体检报告"],
   };
+  // Approximate country centroids for the dependency-free SVG world map.
+  const COUNTRY_COORDS = {
+    HK: [22.3, 114.2], TW: [23.7, 121.0], MO: [22.2, 113.5], JP: [36.2, 138.2],
+    SG: [1.35, 103.8], US: [39.8, -98.6], KR: [35.9, 127.8], GB: [55.4, -3.4],
+    DE: [51.2, 10.4], FR: [46.2, 2.2], CA: [56.1, -106.3], AU: [-25.3, 133.8],
+    NL: [52.1, 5.3], BY: [53.7, 27.9], RU: [61.5, 105.3], TR: [38.9, 35.2],
+    ID: [-0.8, 113.9], IN: [20.6, 79.0], MY: [4.2, 101.9], TH: [15.9, 100.9],
+    PH: [12.9, 121.8], VN: [14.1, 108.3], AE: [23.4, 53.8], CN: [35.9, 104.2],
+    CH: [46.8, 8.2], SE: [60.1, 18.6], NO: [60.5, 8.5], FI: [61.9, 25.7],
+    DK: [56.3, 9.5], PL: [51.9, 19.1], ES: [40.5, -3.7], IT: [41.9, 12.6],
+    IE: [53.1, -8.2], BE: [50.5, 4.5], AT: [47.5, 14.6], CZ: [49.8, 15.5],
+    HU: [47.2, 19.5], RO: [45.9, 25.0], UA: [48.4, 31.2], IL: [31.0, 34.9],
+    SA: [23.9, 45.1], ZA: [-30.6, 22.9], BR: [-14.2, -51.9], MX: [23.6, -102.6],
+    AR: [-38.4, -63.6], CL: [-35.7, -71.5], NZ: [-40.9, 174.9], PT: [39.4, -8.2],
+    GR: [39.1, 21.8], EG: [26.8, 30.8], PK: [30.4, 69.3], BD: [23.7, 90.4],
+    KH: [12.6, 104.9], MM: [21.9, 95.9], MN: [46.9, 103.8], NP: [28.4, 84.1],
+    LK: [7.9, 80.8], KZ: [48.0, 66.9], IR: [32.4, 53.7], IQ: [33.2, 43.7],
+    QA: [25.4, 51.2], KW: [29.3, 47.5], OM: [21.5, 55.9], JO: [30.6, 36.2],
+    CO: [4.6, -74.3], PE: [-9.2, -75.0], VE: [6.4, -66.6], EC: [-1.8, -78.2],
+    UY: [-32.5, -55.8], PY: [-23.4, -58.4], BO: [-16.3, -63.6], CR: [9.7, -83.8],
+    PA: [8.5, -80.8], PR: [18.2, -66.6],
+  };
+
   const GROUP_LABELS = {
     region: "按国家/地区分组",
     region_auto: "地区自动测速组",
@@ -29,6 +53,7 @@
     "url-test": "自动测速",
     fallback: "故障转移",
     "load-balance": "负载均衡",
+    smart: "智能选择",
   };
   const POLICY_LABELS = {
     interval: "固定间隔",
@@ -77,6 +102,7 @@
     close: `<svg class="icon" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>`,
     play: `<svg class="icon" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></svg>`,
     shield: `<svg class="icon" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 3 8.4 7 10 4-1.6 7-5.4 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg>`,
+    sparkles: `<svg class="icon" viewBox="0 0 24 24"><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="m18 14 .8 2.2L21 17l-2.2.8L18 20l-.8-2.2L15 17l2.2-.8z"/></svg>`,
   };
 
   const state = {
@@ -96,6 +122,9 @@
     pollTimer: null,
     refreshingAll: false,
     preview: null,
+    report: null,
+    reportLoading: false,
+    reportError: "",
   };
 
   class UnauthorizedError extends Error {}
@@ -139,6 +168,9 @@
     }
     if (state.tab === "health" && !state.nodeInventory && !state.nodesLoading) {
       loadNodes();
+    }
+    if (state.tab === "report" && !state.report && !state.reportLoading) {
+      loadReport();
     }
   }
 
@@ -236,6 +268,9 @@
     if (tab === "health") {
       loadNodes();
     }
+    if (tab === "report") {
+      loadReport();
+    }
   }
 
   function updateNav() {
@@ -277,6 +312,7 @@
     if (state.tab === "dashboard") content.innerHTML = dashboardTemplate();
     else if (state.tab === "sources") content.innerHTML = sourcesTemplate();
     else if (state.tab === "profiles") content.innerHTML = profilesTemplate();
+    else if (state.tab === "report") content.innerHTML = reportTemplate();
     else {
       content.innerHTML = healthTemplate();
       renderHealthDynamic();
@@ -324,6 +360,7 @@
           <button class="btn btn-primary" data-action="add-source" type="button"><span>添加订阅源</span>${ICONS.plus}</button>
           <button class="btn" data-action="add-profile" type="button"><span>创建输出订阅</span>${ICONS.stack}</button>
           <button class="btn btn-ghost" data-action="open-health" type="button"><span>查看节点矩阵</span>${ICONS.pulse}</button>
+          <button class="btn btn-ghost" data-action="open-report" type="button"><span>体检报告</span>${ICONS.shield}</button>
         </div>
       </section>
 
@@ -566,12 +603,210 @@
         <div class="card-foot">
           <span class="meta">${profile.last_served_at ? `最近读取 ${relTime(profile.last_served_at)}` : "尚未被客户端读取"}</span>
           <div class="chip-row">
+            <button class="btn btn-small btn-ghost" data-action="lucky-profile" data-id="${esc(profile.id)}" type="button">${ICONS.sparkles} 幸运</button>
             <button class="btn btn-small btn-ghost" data-action="preview-profile" data-id="${esc(profile.id)}" type="button">${ICONS.play} 预览</button>
             <button class="btn btn-small btn-soft" data-action="refresh-profile" data-id="${esc(profile.id)}" type="button">${ICONS.refresh} 刷新</button>
             <button class="btn btn-small" data-action="rotate-profile" data-id="${esc(profile.id)}" type="button">轮换 token</button>
           </div>
         </div>
       </article>`;
+  }
+
+  async function openLucky(profileID) {
+    const profile = state.data.profiles.find((item) => item.id === profileID);
+    try {
+      const lucky = await api(`/api/profiles/${encodeURIComponent(profileID)}/lucky`);
+      const base = (state.data?.settings?.public_base_url || window.location.origin).replace(/\/$/, "");
+      const url = base + lucky.lucky_path;
+      const node = lucky.node || {};
+      const latency = node.latency_ms ? `${node.latency_ms} ms` : "未记录";
+      openModal(`
+        <div class="modal-head">
+          <div><h2>今日幸运节点</h2><p>每天 0 点按当地时区自动换一个可用节点</p></div>
+          <button class="icon-btn modal-close" data-action="close-modal" type="button" aria-label="关闭">${ICONS.close}</button>
+        </div>
+        <div class="modal-body">
+          <div class="lucky-hero">
+            <span class="lucky-spark">${ICONS.sparkles}</span>
+            <div>
+              <small>${esc(lucky.date)} · ${profile ? esc(profile.name) : "输出订阅"}</small>
+              <h3>${esc(node.name || "未知节点")}</h3>
+              <p>${esc(node.type || "")} · ${esc(node.source_name || "")} · ${esc(latency)}</p>
+            </div>
+            ${statusBadge(node.alive ? "alive" : "pending", STATUS_LABELS)}
+          </div>
+          <div class="preview-stats">
+            <div><small>候选节点</small><b>${lucky.candidates || 0}</b></div>
+            <div><small>抽取日期</small><b class="lucky-date">${esc(lucky.date)}</b></div>
+            <div><small>地区</small><b>${esc(node.country?.name || "未知")}</b></div>
+            <div><small>延迟</small><b>${node.latency_ms ? `${node.latency_ms}ms` : "—"}</b></div>
+          </div>
+          <p class="form-note">这是一条独立的临时订阅地址，只包含今天抽中的节点；明天会自动换成另一个节点，普通订阅地址不受影响。</p>
+          <div class="sub-box">
+            <code title="${esc(url)}">${esc(url)}</code>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <span class="left"><button class="btn btn-ghost" data-action="open-lucky" data-url="${escAttr(url)}" type="button">${ICONS.external} 打开</button></span>
+          <button class="btn" data-action="close-modal" type="button">关闭</button>
+          <button class="btn btn-primary" data-action="copy-lucky" data-url="${escAttr(url)}" type="button">${ICONS.copy} 复制幸运订阅</button>
+        </div>`, { small: true });
+    } catch (error) {
+      if (error instanceof UnauthorizedError) {
+        handleUnauthorized();
+        return;
+      }
+      toast(error.message, "warn");
+    }
+  }
+
+  async function loadReport({ silent = false } = {}) {
+    if (state.reportLoading) return;
+    state.reportLoading = true;
+    if (!silent) state.reportError = "";
+    if (state.tab === "report") renderApp();
+    try {
+      const report = await api("/api/report");
+      state.report = report;
+      state.reportError = "";
+    } catch (error) {
+      if (error instanceof UnauthorizedError) {
+        handleUnauthorized();
+        return;
+      }
+      state.reportError = error.message;
+    } finally {
+      state.reportLoading = false;
+      if (state.tab === "report") renderApp();
+    }
+  }
+
+  function scoreClass(score) {
+    if (score >= 75) return "is-good";
+    if (score >= 60) return "is-mid";
+    return "is-bad";
+  }
+
+  function reportTemplate() {
+    if (!state.report && state.reportLoading) {
+      return `<div class="loading-panel" style="min-height:320px"><span class="spinner"></span><p>正在整理订阅、节点质量和机场排行榜…</p></div>`;
+    }
+    if (!state.report) {
+      return `
+        <div class="empty-state" style="min-height:320px">
+          <span class="empty-icon">${ICONS.shield}</span>
+          <h3>体检报告暂时不可用</h3>
+          <p>${esc(state.reportError || "请稍后重试。")}</p>
+          <button class="btn btn-primary" data-action="refresh-report" type="button">重新体检</button>
+        </div>`;
+    }
+    const report = state.report;
+    const sources = report.sources || [];
+    const profiles = report.profiles || [];
+    const regions = report.regions || [];
+    const cemetery = report.cemetery || { total: 0, recent_7d: 0, records: [] };
+    const warnings = report.warnings || [];
+    const score = Number(report.score || 0);
+    const grade = report.grade || "E";
+    const gradeClass = `grade-${grade.toLowerCase()}`;
+    const overview = report.overview || {};
+    const maxRegionAlive = Math.max(1, ...regions.map((region) => region.alive || 0));
+
+    const sourceRows = sources.map((source) => {
+      const expiry = !source.expires_at ? "—" : source.expire_days < 0 ? "已过期" : `${source.expire_days} 天后`;
+      return `<tr>
+        <td class="mono">${source.rank}</td>
+        <td><strong>${esc(source.name)}</strong><small>${source.kind === "file" ? "本地文件" : esc(source.status)}${source.used_by ? ` · ${source.used_by} 个输出引用` : ""}</small></td>
+        <td><span class="score-pill ${scoreClass(source.score)}">${source.score} · ${esc(source.grade)}</span></td>
+        <td class="mono">${source.alive}/${source.nodes}</td>
+        <td class="mono">${source.median_latency_ms ? `${source.median_latency_ms}ms` : "—"}</td>
+        <td class="mono">${Math.round((source.stability || 0) * 100)}%</td>
+        <td class="mono">+${source.added_7d} / −${source.removed_7d}</td>
+        <td>${esc(expiry)}</td>
+      </tr>`;
+    }).join("");
+
+    const profileRows = profiles.map((profile) => {
+      const good = profile.enabled && profile.ready;
+      return `<div class="report-profile">
+        ${statusBadge(good ? "ok" : profile.enabled ? "warn" : "disabled", { ok: "就绪", warn: "待处理", disabled: "已停用" })}
+        <strong>${esc(profile.name)}</strong>
+        <span class="report-profile-meta">${profile.included_count || 0} 节点 · ${profile.region_count || 0} 地区</span>
+        <small>${esc(profile.warning || "")}</small>
+      </div>`;
+    }).join("");
+
+    const regionRows = regions.slice(0, 12).map((region) => `
+      <div class="report-region-row">
+        <span>${esc(region.flag || "🌐")} ${esc(region.name)}</span>
+        <div class="report-region-track"><i style="width:${Math.max(6, Math.round((region.alive / maxRegionAlive) * 100))}%"></i></div>
+        <small>${region.alive}/${region.total}${region.avg_latency_ms ? ` · ${region.avg_latency_ms}ms` : ""}</small>
+      </div>`).join("");
+
+    const cemeteryRows = (cemetery.records || []).map((record) => `
+      <tr>
+        <td><strong>${esc(record.name)}</strong><small>${esc(record.type || "")} · ${esc(record.country?.name || "未知地区")}</small></td>
+        <td>${esc(record.source_name || "已删除来源")}</td>
+        <td class="mono">${record.alive_days} 天</td>
+        <td class="mono">${record.last_latency_ms ? `${record.last_latency_ms}ms` : "—"}</td>
+        <td>${esc(relTime(record.disappeared_at))}</td>
+      </tr>`).join("");
+
+    return `
+      <div class="section-head">
+        <div><h2>体检报告</h2><p>把订阅、节点质量、机场稳定性和最近换血整理成一张可行动的体检卡。</p></div>
+        <button class="btn btn-primary" data-action="refresh-report" type="button" ${state.reportLoading ? "disabled" : ""}>${ICONS.refresh} ${state.reportLoading ? "整理中…" : "重新体检"}</button>
+      </div>
+
+      <div class="report-hero">
+        <div class="report-score ${gradeClass}">
+          <div class="score-ring" style="--score:${score}"><span><b>${score}</b><small>/100</small></span></div>
+          <div>
+            <span class="badge ${score >= 75 ? "ok" : score >= 60 ? "warn" : "error"}">${esc(grade)} 级</span>
+            <h3>${score >= 75 ? "网络状态良好" : score >= 60 ? "有几项值得关注" : "建议尽快处理"}</h3>
+            <p>生成于 ${esc(fmtDateTime(report.generated_at))} · 只读取本地快照与健康缓存，不发起网络请求。</p>
+          </div>
+        </div>
+        <div class="report-stats">
+          <div><small>订阅源</small><strong>${overview.sources || 0}</strong><span>${overview.sources_enabled || 0} 个启用</span></div>
+          <div><small>节点</small><strong>${overview.nodes || 0}</strong><span>${overview.alive || 0} 可用</span></div>
+          <div><small>覆盖地区</small><strong>${overview.regions || 0}</strong><span>${overview.dead || 0} 不可用</span></div>
+          <div><small>节点墓地</small><strong>${cemetery.total || 0}</strong><span>近 7 天 ${cemetery.recent_7d || 0} 个</span></div>
+        </div>
+      </div>
+
+      ${warnings.length ? `<div class="report-warnings">${warnings.map((warning) => `<div>${ICONS.alert}<span>${esc(warning)}</span></div>`).join("")}</div>` : `<div class="report-ok">${ICONS.check}<span>没有发现需要处理的问题，继续享受稳定的订阅吧。</span></div>`}
+
+      <section class="panel report-panel">
+        <div class="panel-head"><div><h3>机场排行榜</h3><p>综合存活率、稳定性、延迟、新鲜度和失败次数</p></div><span class="badge blue">${sources.length} 个来源</span></div>
+        <div class="panel-body">
+          ${sources.length ? `<div class="report-table-wrap"><table class="report-table">
+            <thead><tr><th>#</th><th>来源</th><th>评分</th><th>可用</th><th>中位延迟</th><th>稳定性</th><th>7日 +/−</th><th>到期</th></tr></thead>
+            <tbody>${sourceRows}</tbody>
+          </table></div>` : emptyInline("还没有订阅源", "先添加一个 Clash 订阅地址或导入订阅文件，体检报告才有数据。", "add-source", "添加订阅源")}
+        </div>
+      </section>
+
+      <div class="layout-2">
+        <section class="panel report-panel">
+          <div class="panel-head"><div><h3>输出订阅</h3><p>客户端实际能拿到多少节点和地区</p></div></div>
+          <div class="panel-body">${profileRows || `<p class="form-note">还没有输出订阅。</p>`}</div>
+        </section>
+        <section class="panel report-panel">
+          <div class="panel-head"><div><h3>地区分布</h3><p>按可用节点数量和平均延迟排序</p></div></div>
+          <div class="panel-body">${regionRows || `<p class="form-note">暂无地区数据。</p>`}</div>
+        </section>
+      </div>
+
+      <section class="panel report-panel">
+        <div class="panel-head"><div><h3>节点墓地</h3><p>从机场消失的节点、存活天数和最后延迟</p></div><span class="badge ${cemetery.recent_7d ? "warn" : ""}">近 7 天 ${cemetery.recent_7d || 0} 个</span></div>
+        <div class="panel-body">
+          ${cemeteryRows ? `<div class="report-table-wrap"><table class="report-table">
+            <thead><tr><th>节点</th><th>来源</th><th>存活</th><th>最后延迟</th><th>消失</th></tr></thead>
+            <tbody>${cemeteryRows}</tbody>
+          </table></div>` : `<div class="report-empty">${ICONS.shield}<div><strong>墓地空空如也</strong><p>还没有节点从订阅中消失。等机场换血后，这里会自动留下记录。</p></div></div>`}
+        </div>
+      </section>`;
   }
 
   function healthTemplate() {
@@ -604,6 +839,72 @@
     if (target) target.innerHTML = healthDynamicTemplate();
   }
 
+  function worldMapTemplate(countries) {
+    const points = (countries || [])
+      .filter((country) => COUNTRY_COORDS[country.code] && country.alive > 0)
+      .map((country) => {
+        const [lat, lon] = COUNTRY_COORDS[country.code];
+        const x = ((lon + 180) / 360) * 1000;
+        const y = ((90 - lat) / 180) * 500;
+        const latency = Number(country.avg_latency_ms || 0);
+        const color = latency > 0
+          ? latency <= 120 ? "#46e3b1" : latency <= 300 ? "#7fa8ff" : latency <= 600 ? "#f5b95f" : "#ff7285"
+          : "#8798ad";
+        const radius = Math.min(16, 4.5 + Math.sqrt(country.alive) * 3);
+        return `<circle class="world-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${radius.toFixed(1)}" fill="${color}" data-action="filter-country" data-code="${esc(country.code)}">
+          <title>${esc(country.flag || "🌐")} ${esc(country.name)} · ${country.alive}/${country.total} 可用${latency ? ` · ${latency}ms` : ""}</title>
+        </circle>`;
+      }).join("");
+    if (!points) {
+      return "";
+    }
+    return `
+      <div class="world-map-card">
+        <div class="world-map-head">
+          <div><h3>世界地图雷达</h3><p>示意地图：按地区打点，颜色表示平均延迟；点一下可以筛选节点。</p></div>
+          <span class="badge blue">${(countries || []).filter((country) => country.alive > 0).length} 个地区</span>
+        </div>
+        <div class="world-map-stage">
+          <svg class="world-map" viewBox="0 0 1000 500" role="img" aria-label="节点地区与延迟分布">
+            <defs>
+              <radialGradient id="world-glow" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#46e3b1" stop-opacity=".18"/>
+                <stop offset="100%" stop-color="#46e3b1" stop-opacity="0"/>
+              </radialGradient>
+              <pattern id="world-dots" width="7" height="7" patternUnits="userSpaceOnUse">
+                <circle cx="1.2" cy="1.2" r=".75" fill="rgba(127,168,255,.22)"/>
+              </pattern>
+            </defs>
+            <rect width="1000" height="500" fill="url(#world-glow)"/>
+            <g class="world-grid">
+              ${Array.from({ length: 9 }, (_, index) => `<line x1="${(index + 1) * 100}" y1="0" x2="${(index + 1) * 100}" y2="500"/>`).join("")}
+              ${Array.from({ length: 4 }, (_, index) => `<line x1="0" y1="${(index + 1) * 100}" x2="1000" y2="${(index + 1) * 100}"/>`).join("")}
+            </g>
+            <g class="world-land" fill="url(#world-dots)">
+              <path d="M120 105 L165 78 L235 82 L275 105 L300 150 L285 195 L250 220 L235 260 L200 245 L175 210 L150 165 Z"/>
+              <path d="M230 270 L280 278 L305 320 L315 360 L295 420 L270 455 L250 430 L235 370 L215 325 Z"/>
+              <path d="M300 55 L350 48 L370 80 L350 110 L315 105 Z"/>
+              <path d="M450 95 L500 78 L545 88 L560 120 L540 155 L505 170 L470 155 L445 130 Z"/>
+              <path d="M465 180 L530 175 L565 210 L570 260 L545 325 L510 385 L485 360 L470 300 L450 245 Z"/>
+              <path d="M565 175 L625 170 L650 205 L635 255 L610 270 L585 235 L570 205 Z"/>
+              <path d="M560 95 L650 65 L760 72 L835 105 L840 150 L805 190 L735 210 L680 195 L620 175 L580 145 Z"/>
+              <path d="M710 215 L770 220 L810 255 L800 290 L750 300 L710 270 Z"/>
+              <path d="M835 160 L848 150 L860 175 L850 195 L838 185 Z"/>
+              <path d="M790 340 L850 325 L895 350 L900 390 L860 420 L810 405 L785 375 Z"/>
+              <path d="M930 410 L945 400 L955 420 L940 435 Z"/>
+            </g>
+            <g class="world-points">${points}</g>
+          </svg>
+          <div class="world-map-legend">
+            <span><i style="background:#46e3b1"></i>≤120ms</span>
+            <span><i style="background:#7fa8ff"></i>≤300ms</span>
+            <span><i style="background:#f5b95f"></i>≤600ms</span>
+            <span><i style="background:#ff7285"></i>&gt;600ms</span>
+          </div>
+        </div>
+      </div>`;
+  }
+
   function healthDynamicTemplate() {
     if (state.nodesLoading && !state.nodeInventory) {
       return `<div class="loading-panel" style="min-height:280px"><span class="spinner"></span><p>正在读取节点矩阵…</p></div>`;
@@ -618,6 +919,7 @@
         ${esc(country.flag || "🌐")} ${esc(country.name)} <b>${country.alive}/${country.total}</b>
       </button>`).join("");
     return `
+      ${worldMapTemplate(countries)}
       <div class="health-summary">
         <div><small>全部节点</small><b>${inventory.total}</b></div>
         <div class="good"><small>可用</small><b>${inventory.alive}</b></div>
@@ -640,18 +942,34 @@
       </div>`;
   }
 
+  function sparkline(values) {
+    if (!Array.isArray(values) || values.length < 2) return "";
+    const width = 72;
+    const height = 17;
+    const max = Math.max(1, ...values.filter((value) => value >= 0));
+    const step = (width - 4) / (values.length - 1);
+    const points = values.map((value, index) => {
+      const x = 2 + index * step;
+      const y = value < 0 ? height - 2 : height - 2 - (Math.min(value, max) / max) * (height - 4);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(" ");
+    return `<svg class="sparkline" viewBox="0 0 ${width} ${height}" aria-hidden="true"><polyline points="${points}"/></svg>`;
+  }
+
   function nodeTable(inventory) {
     if (!inventory.nodes.length) {
       return `<div class="table-empty">没有匹配的节点。尝试清空搜索或切换筛选条件。</div>`;
     }
     return `
       <table class="node-table">
-        <thead><tr><th>状态</th><th>节点</th><th>地区</th><th>来源</th><th>协议</th><th>服务器</th><th>延迟</th><th>检测时间</th></tr></thead>
+        <thead><tr><th>状态</th><th>节点</th><th>地区</th><th>来源</th><th>协议</th><th>服务器</th><th>延迟</th><th>质量</th><th>检测时间</th></tr></thead>
         <tbody>
           ${inventory.nodes.map((node) => {
             const status = node.alive ? "alive" : node.unverified ? "unverified" : node.checked_at ? "dead" : "pending";
             const latency = node.latency_ms ? `${node.latency_ms} ms` : "—";
             const latencyClass = node.latency_ms && node.latency_ms < 200 ? "good" : node.latency_ms < 600 ? "mid" : "bad";
+            const success = node.checked_at ? `${Math.round((node.success_rate ?? (node.alive ? 1 : 0)) * 100)}%` : "—";
+            const qualityTitle = node.checks ? `${node.checks} 次探测 · P50 ${node.p50_ms || "—"}ms · P95 ${node.p95_ms || "—"}ms` : "暂无历史样本";
             return `<tr>
               <td>${statusBadge(status, STATUS_LABELS)}</td>
               <td><span class="node-name"><span>${esc(node.name)}</span></span>${node.error ? `<span class="node-sub" title="${esc(node.error)}">${esc(truncate(node.error, 36))}</span>` : ""}</td>
@@ -660,6 +978,11 @@
               <td class="mono">${esc(node.type)}</td>
               <td class="mono">${esc(node.server)}:${node.port}</td>
               <td class="latency ${node.alive ? latencyClass : ""}">${latency}</td>
+              <td class="node-quality" title="${esc(qualityTitle)}">
+                <span>${success}</span>
+                ${node.p50_ms ? `<small>P50 ${node.p50_ms}ms · P95 ${node.p95_ms || "—"}ms</small>` : ""}
+                ${sparkline(node.spark)}
+              </td>
               <td>${node.checked_at ? esc(relTime(node.checked_at)) : "—"}</td>
             </tr>`;
           }).join("")}
@@ -1117,13 +1440,15 @@
                 <option value="url-test" ${groupType === "url-test" ? "selected" : ""}>自动测速（url-test）</option>
                 <option value="fallback" ${groupType === "fallback" ? "selected" : ""}>故障转移（fallback）</option>
                 <option value="load-balance" ${groupType === "load-balance" ? "selected" : ""}>负载均衡（load-balance）</option>
+                <option value="smart" ${groupType === "smart" ? "selected" : ""}>智能选择（按稳定性排序的 fallback）</option>
               </select>
-              <small>手动组适合固定出口；其余策略由客户端动态选择，部分客户端可能不支持 load-balance。</small>
+              <small>手动组适合固定出口；智能选择会按近 24 次探测的成功率、P50/P95 延迟和抖动排序，第一项优先，失效后自动落到下一项。</small>
             </label>
             <label class="field"><span>节点排序</span>
               <select name="sort">
                 <option value="latency" ${(profile?.sort || "latency") === "latency" ? "selected" : ""}>延迟从低到高</option>
                 <option value="name" ${profile?.sort === "name" ? "selected" : ""}>按节点名称</option>
+                <option value="smart" ${profile?.sort === "smart" ? "selected" : ""}>智能质量排序（稳定性优先）</option>
               </select>
             </label>
             <div class="form-note span-2">组内按节点排序结果排列，第一项会成为客户端的默认节点。主选择组默认指向「🏠 本地网络」；需要走代理时，在客户端切换到「♻️ 自动选择」或任一子组。</div>
@@ -1678,6 +2003,14 @@
       switchTab("health");
       return;
     }
+    if (action === "open-report") {
+      switchTab("report");
+      return;
+    }
+    if (action === "refresh-report") {
+      await loadReport();
+      return;
+    }
     if (action === "retry") {
       boot();
       return;
@@ -1718,6 +2051,21 @@
     }
     if (action === "preview-profile") {
       await openPreview(id);
+      return;
+    }
+    if (action === "lucky-profile") {
+      await openLucky(id);
+      return;
+    }
+    if (action === "copy-lucky") {
+      await copyText(target.dataset.url || "", {
+        success: "今日幸运订阅地址已复制",
+        failure: "复制失败，请手动选择地址",
+      });
+      return;
+    }
+    if (action === "open-lucky") {
+      if (target.dataset.url) window.open(target.dataset.url, "_blank", "noopener");
       return;
     }
     if (action === "run-rule-lab") {
@@ -2099,6 +2447,8 @@
   function handleUnauthorized() {
     state.adminToken = "";
     state.data = null;
+    state.report = null;
+    state.reportError = "";
     sessionStorage.removeItem(STORAGE_KEY);
     closeModal();
     showLogin("登录状态已失效，请重新输入管理令牌。");
@@ -2109,6 +2459,8 @@
     state.data = null;
     state.nodeInventory = null;
     state.countrySnapshot = null;
+    state.report = null;
+    state.reportError = "";
     sessionStorage.removeItem(STORAGE_KEY);
     showLogin("");
   }

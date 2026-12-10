@@ -107,6 +107,7 @@ func (s *Service) RefreshSource(ctx context.Context, id string, force bool) (mod
 	}
 	current.NextRefreshAt = s.computeNext(*current, fetchedAt, true)
 	s.snapshots[id] = &snapshot
+	s.recordSnapshotLocked(*current, parsed.Proxies, fetchedAt)
 	s.pruneHealthLocked()
 	s.eventLocked("success", fmt.Sprintf("已刷新「%s」：%d 个节点", current.Name, len(parsed.Proxies)), id, "")
 	if parsed.Skipped > 0 {

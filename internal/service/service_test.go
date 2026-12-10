@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"clashrev/internal/config"
+	"clashrev/internal/health"
 	"clashrev/internal/model"
 	"clashrev/internal/store"
 )
@@ -860,5 +861,238 @@ proxies:
 	}
 	if _, err := env.svc.SimulateProfile(ctx, "missing", model.RuleQuery{Input: "example.com"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing profile error=%v", err)
+	}
+}
+
+func TestNodeHistoryTracksDisappearingNodes(t *testing.T) {
+	env := newTestEnv(t, "")
+	first := `proxies:
+  - name: "🇭🇰 香港 01"
+    type: socks5
+    server: 127.0.0.1
+    port: 443
+  - name: "🇯🇵 日本 01"
+    type: socks5
+    server: 127.0.0.1
+    port: 8443
+`
+	source, err := env.svc.ImportSource(FileSourceInput{Name: "main", FileName: "nodes.yaml", Content: first})
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := func() map[string]model.NodeRecord {
+		env.svc.mu.RLock()
+		defer env.svc.mu.RUnlock()
+		out := make(map[string]model.NodeRecord, len(env.svc.state.NodeHistory))
+		for fingerprint, record := range env.svc.state.NodeHistory {
+			out[fingerprint] = record
+		}
+		return out
+	}
+	records := history()
+	if len(records) != 2 {
+		t.Fatalf("history size=%d", len(records))
+	}
+	for _, record := range records {
+		if record.DisappearedAt != nil || record.Country.Code == "" || record.SourceName != "main" {
+			t.Fatalf("record=%#v", record)
+		}
+	}
+
+	second := `proxies:
+  - name: "🇭🇰 香港 01"
+    type: socks5
+    server: 127.0.0.1
+    port: 443
+`
+	if _, err := env.svc.ReplaceSourceFile(source.ID, FileSourceInput{Content: second}); err != nil {
+		t.Fatal(err)
+	}
+	records = history()
+	if len(records) != 2 {
+		t.Fatalf("history size after replace=%d", len(records))
+	}
+	disappeared := 0
+	for _, record := range records {
+		if record.DisappearedAt != nil {
+			disappeared++
+			if record.Name != "🇯🇵 日本 01" {
+				t.Fatalf("disappeared record=%#v", record)
+			}
+		}
+	}
+	if disappeared != 1 {
+		t.Fatalf("disappeared=%d records=%#v", disappeared, records)
+	}
+
+	if err := env.svc.DeleteSource(source.ID); err != nil {
+		t.Fatal(err)
+	}
+	records = history()
+	disappeared = 0
+	for _, record := range records {
+		if record.DisappearedAt != nil {
+			disappeared++
+		}
+	}
+	if disappeared != 2 {
+		t.Fatalf("after delete disappeared=%d records=%#v", disappeared, records)
+	}
+}
+
+func TestHealthHistoryIsRecorded(t *testing.T) {
+	env := newTestEnv(t, "")
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	port := listener.Addr().(*net.TCPAddr).Port
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	candidate := health.Candidate{Fingerprint: "test-node", Type: "socks5", Server: "127.0.0.1", Port: port}
+	env.svc.probeAndStore(ctx, []health.Candidate{candidate}, false)
+	env.svc.probeAndStore(ctx, []health.Candidate{candidate}, false)
+
+	env.svc.mu.RLock()
+	record := env.svc.state.Health["test-node"]
+	env.svc.mu.RUnlock()
+	if record.Checks != 2 || record.Successes != 2 || len(record.Samples) != 2 {
+		t.Fatalf("health=%#v", record)
+	}
+	if record.SuccessRate() != 1 || record.P50LatencyMS() <= 0 {
+		t.Fatalf("quality health=%#v", record)
+	}
+}
+
+func TestReportIncludesLeaderboardAndCemetery(t *testing.T) {
+	env := newTestEnv(t, "")
+	content := `proxies:
+  - name: "🇭🇰 香港 01"
+    type: socks5
+    server: 127.0.0.1
+    port: 443
+  - name: "🇯🇵 日本 01"
+    type: socks5
+    server: 127.0.0.1
+    port: 8443
+`
+	source, err := env.svc.ImportSource(FileSourceInput{Name: "main", FileName: "report.yaml", Content: content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.svc.CreateProfile(ProfileInput{Name: "daily", SourceIDs: []string{source.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.svc.ReplaceSourceFile(source.ID, FileSourceInput{Content: `proxies:
+  - name: "🇭🇰 香港 01"
+    type: socks5
+    server: 127.0.0.1
+    port: 443
+`}); err != nil {
+		t.Fatal(err)
+	}
+	report := env.svc.Report()
+	if len(report.Sources) != 1 || report.Sources[0].Rank != 1 {
+		t.Fatalf("sources=%#v", report.Sources)
+	}
+	if report.Sources[0].Removed7d != 1 || report.Sources[0].Nodes != 1 {
+		t.Fatalf("source report=%#v", report.Sources[0])
+	}
+	if report.Cemetery.Total != 1 || report.Cemetery.Recent7d != 1 || len(report.Cemetery.Records) != 1 {
+		t.Fatalf("cemetery=%#v", report.Cemetery)
+	}
+	if report.Cemetery.Records[0].Name != "🇯🇵 日本 01" || report.Cemetery.Records[0].AliveDays < 0 {
+		t.Fatalf("cemetery record=%#v", report.Cemetery.Records[0])
+	}
+	if report.Score < 0 || report.Score > 100 || report.Grade == "" {
+		t.Fatalf("score=%d grade=%q", report.Score, report.Grade)
+	}
+	if len(report.Profiles) != 1 || report.Profiles[0].Name != "daily" {
+		t.Fatalf("profiles=%#v", report.Profiles)
+	}
+}
+
+func TestLuckyNodeIsStablePerDay(t *testing.T) {
+	env := newTestEnv(t, "")
+	hk := env.liveProxy(t)
+	jp := env.liveProxy(t)
+	content := fmt.Sprintf(`proxies:
+  - name: "🇭🇰 香港 01"
+    type: socks5
+    server: 127.0.0.1
+    port: %d
+  - name: "🇯🇵 日本 01"
+    type: socks5
+    server: 127.0.0.1
+    port: %d
+`, hk, jp)
+	source, err := env.svc.ImportSource(FileSourceInput{Name: "lucky", FileName: "lucky.yaml", Content: content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := env.svc.CreateProfile(ProfileInput{Name: "lucky", SourceIDs: []string{source.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	first, err := env.svc.LuckyNodeForProfile(ctx, profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := env.svc.LuckyNodeForProfile(ctx, profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Node.Name != second.Node.Name || first.Date != second.Date {
+		t.Fatalf("lucky node changed within a day: %#v / %#v", first, second)
+	}
+	if first.Candidates != 2 || first.LuckyPath != "/sub/"+profile.Token+"/lucky" {
+		t.Fatalf("lucky metadata=%#v", first)
+	}
+	subscription, meta, err := env.svc.LuckySubscriptionByToken(ctx, profile.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Node.Name != first.Node.Name {
+		t.Fatalf("subscription node=%q, want %q", meta.Node.Name, first.Node.Name)
+	}
+	if !strings.Contains(string(subscription.Body), first.Node.Name) {
+		t.Fatalf("lucky YAML missing node %q:\n%s", first.Node.Name, subscription.Body)
+	}
+}
+
+func TestProfileSmartOptionsPersist(t *testing.T) {
+	env := newTestEnv(t, "")
+	source, err := env.svc.ImportSource(FileSourceInput{Name: "smart", FileName: "smart.yaml", Content: `proxies:
+  - name: "🇭🇰 香港 01"
+    type: socks5
+    server: 127.0.0.1
+    port: 443
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := env.svc.CreateProfile(ProfileInput{
+		Name:      "smart",
+		SourceIDs: []string{source.ID},
+		GroupType: model.GroupTypeSmart,
+		Sort:      model.SortSmart,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profile.GroupType != model.GroupTypeSmart || profile.Sort != model.SortSmart {
+		t.Fatalf("profile=%#v", profile)
 	}
 }
