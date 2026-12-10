@@ -1,0 +1,28 @@
+services:
+  clashrev:
+    build:
+      context: .
+      args:
+        VERSION: ${CLASHREV_VERSION:-dev}
+    image: clashrev:${CLASHREV_VERSION:-dev}
+    container_name: clashrev
+    restart: unless-stopped
+    ports:
+      # Keep the control panel private by default. Put a reverse proxy in
+      # front if remote clients need the /sub/... endpoints.
+      - "127.0.0.1:8787:8787"
+    environment:
+      CLASHREV_ADMIN_TOKEN: ${CLASHREV_ADMIN_TOKEN:-}
+      CLASHREV_PUBLIC_BASE_URL: ${CLASHREV_PUBLIC_BASE_URL:-}
+      CLASHREV_TIMEZONE: ${CLASHREV_TIMEZONE:-Asia/Shanghai}
+      CLASHREV_PROBE_CONCURRENCY: ${CLASHREV_PROBE_CONCURRENCY:-64}
+    volumes:
+      - clashrev-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  clashrev-data:

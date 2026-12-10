@@ -1,0 +1,189 @@
+// Package model contains the persisted domain model shared by the service,
+// HTTP API and configuration builder.
+package model
+
+import "time"
+
+const (
+	// StateVersion is the on-disk schema version. Bump it whenever a breaking
+	// migration is required.
+	StateVersion = 1
+
+	RefreshInterval = "interval"
+	RefreshDaily    = "daily"
+	RefreshOnDemand = "on_demand"
+	RefreshManual   = "manual"
+
+	GroupRegion     = "region"
+	GroupRegionAuto = "region_auto"
+	GroupGlobal     = "global"
+
+	SortLatency = "latency"
+	SortName    = "name"
+)
+
+// Source is one upstream subscription. The URL may contain a private token and
+// is therefore persisted with file mode 0600 and never written to the logs.
+type Source struct {
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	URL             string            `json:"url"`
+	Enabled         bool              `json:"enabled"`
+	RefreshPolicy   string            `json:"refresh_policy"`
+	IntervalMinutes int               `json:"interval_minutes"`
+	DailyAt         string            `json:"daily_at"`
+	Headers         map[string]string `json:"headers,omitempty"`
+
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+
+	LastFetchAt   *time.Time `json:"last_fetch_at,omitempty"`
+	LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
+	NextRefreshAt *time.Time `json:"next_refresh_at,omitempty"`
+	LastError     string     `json:"last_error,omitempty"`
+	Failures      int        `json:"failures,omitempty"`
+
+	ETag         string                `json:"etag,omitempty"`
+	LastModified string                `json:"last_modified,omitempty"`
+	ExpiresAt    *time.Time            `json:"expires_at,omitempty"`
+	UserInfo     *SubscriptionUserInfo `json:"user_info,omitempty"`
+	ProxyCount   int                   `json:"proxy_count"`
+	UpdateHours  int                   `json:"update_hours,omitempty"`
+
+	// ExpiryNotified prevents repeating the "subscription expired" event.
+	ExpiryNotified bool `json:"expiry_notified,omitempty"`
+}
+
+// SubscriptionUserInfo mirrors the de-facto standard subscription-userinfo
+// response header used by Clash-compatible providers.
+type SubscriptionUserInfo struct {
+	Upload   int64 `json:"upload"`
+	Download int64 `json:"download"`
+	Total    int64 `json:"total"`
+	Expire   int64 `json:"expire"`
+}
+
+// Expired reports whether the provider-declared expiry has passed.
+func (s Source) Expired(now time.Time) bool {
+	return s.ExpiresAt != nil && !s.ExpiresAt.After(now)
+}
+
+// Profile is a generated, stable subscription endpoint.
+type Profile struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Token     string   `json:"token"`
+	Enabled   bool     `json:"enabled"`
+	SourceIDs []string `json:"source_ids"`
+
+	Include string `json:"include,omitempty"`
+	Exclude string `json:"exclude,omitempty"`
+
+	GroupMode       string `json:"group_mode"`
+	OnlyAlive       bool   `json:"only_alive"`
+	AllowUnverified bool   `json:"allow_unverified"`
+	Sort            string `json:"sort"`
+
+	ClientUpdateHours int      `json:"client_update_hours"`
+	Rules             []string `json:"rules,omitempty"`
+
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Snapshot is the last successfully fetched payload of a source. It is stored
+// separately from state.json so that changing a subscription never rewrites
+// the (potentially large) proxy arrays.
+type Snapshot struct {
+	SourceID  string           `json:"source_id"`
+	FetchedAt time.Time        `json:"fetched_at"`
+	Proxies   []map[string]any `json:"proxies"`
+}
+
+// Health is the cached result of a node liveness probe. Fingerprints are
+// stable across source refreshes because they exclude the display name.
+type Health struct {
+	Alive      bool       `json:"alive"`
+	Unverified bool       `json:"unverified,omitempty"`
+	LatencyMS  int64      `json:"latency_ms,omitempty"`
+	CheckedAt  *time.Time `json:"checked_at,omitempty"`
+	Error      string     `json:"error,omitempty"`
+}
+
+// Checked reports whether this health record contains a probe result.
+func (h Health) Checked() bool { return h.CheckedAt != nil }
+
+// Event is a human-readable operation log entry shown in the UI.
+type Event struct {
+	At        time.Time `json:"at"`
+	Level     string    `json:"level"`
+	Message   string    `json:"message"`
+	SourceID  string    `json:"source_id,omitempty"`
+	ProfileID string    `json:"profile_id,omitempty"`
+}
+
+// State is the complete persisted application state except snapshots.
+type State struct {
+	Version   int               `json:"version"`
+	Sources   []Source          `json:"sources"`
+	Profiles  []Profile         `json:"profiles"`
+	Health    map[string]Health `json:"health"`
+	Events    []Event           `json:"events"`
+	UpdatedAt time.Time         `json:"updated_at"`
+}
+
+// Country is a normalized region detected from a proxy display name.
+type Country struct {
+	Code string `json:"code"`
+	Name string `json:"name"`
+	Flag string `json:"flag"`
+	Rank int    `json:"-"`
+}
+
+// Node is a proxy enriched with source and region metadata.
+type Node struct {
+	Name        string         `json:"name"`
+	SourceID    string         `json:"source_id"`
+	SourceName  string         `json:"source_name"`
+	Fingerprint string         `json:"fingerprint"`
+	Country     Country        `json:"country"`
+	Health      Health         `json:"health"`
+	Proxy       map[string]any `json:"-"`
+}
+
+// NodeSummary is the API-safe projection of a node.
+type NodeSummary struct {
+	Name       string     `json:"name"`
+	SourceID   string     `json:"source_id"`
+	SourceName string     `json:"source_name"`
+	Type       string     `json:"type"`
+	Server     string     `json:"server"`
+	Port       int        `json:"port"`
+	Country    Country    `json:"country"`
+	Alive      bool       `json:"alive"`
+	Unverified bool       `json:"unverified"`
+	LatencyMS  int64      `json:"latency_ms,omitempty"`
+	CheckedAt  *time.Time `json:"checked_at,omitempty"`
+	Error      string     `json:"error,omitempty"`
+}
+
+// GroupSummary describes a generated proxy group for previews.
+type GroupSummary struct {
+	Name    string   `json:"name"`
+	Type    string   `json:"type"`
+	Country Country  `json:"country,omitempty"`
+	Nodes   []string `json:"nodes"`
+}
+
+// BuildResult is the output of the configuration builder.
+type BuildResult struct {
+	YAML      []byte
+	Nodes     []Node
+	NodeCount int
+	Alive     int
+	Regions   int
+	Groups    []GroupSummary
+	Warnings  []string
+	Sources   []string
+	UserInfo  *SubscriptionUserInfo
+}

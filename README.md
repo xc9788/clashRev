@@ -1,0 +1,343 @@
+# ClashRev
+
+> 本地优先的 Clash 订阅编排器。把多个带 token 的 Clash 订阅聚合成一条稳定地址，只输出存活节点，并按国家/地区自动分组。
+
+ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换前后端。它不依赖 Clash 内核、Node.js、数据库或外部转换服务。你给 ClashRev 一个或多个 Clash YAML 订阅地址，它负责拉取、缓存、存活检测、去重、筛选和分组，最后提供一个可以长期导入 Clash / Mihomo / Stash 的固定订阅地址。
+
+界面、刷新策略、过期提醒、节点矩阵和 API 均为本项目原生实现。地区别名与分组命名参考了 [cutethotw/ClashRule](https://github.com/cutethotw/ClashRule) 与 [liandu2024/clash](https://github.com/liandu2024/clash) 的使用习惯。
+
+![ClashRev dashboard](docs/screenshot.png)
+
+## 功能
+
+- **多订阅聚合**：一个输出配置可选择一个或多个上游订阅。
+- **稳定输出地址**：每个输出配置拥有独立的 `/sub/<token>`，token 可随时轮换，客户端地址不变（除非主动轮换）。
+- **拉取策略**：固定间隔、每日定时、按需刷新、仅手动。
+- **订阅过期跟踪**：解析 `Subscription-Userinfo` 的 `expire` 与流量信息；过期后暂停自动拉取，并允许手动强制刷新。
+- **断点续传式缓存**：使用 `ETag` / `If-Modified-Since` 条件请求；上游临时故障时保留最近一次成功快照。
+- **存活检测**：并发 TCP 可达性探测，带延迟、TTL 与后台巡检；订阅生成时只写入通过检测的节点。
+- **UDP 协议显式标记**：Hysteria2、TUIC、WireGuard 等无法用 TCP 判断，默认标记为“未验证”并排除；可在配置中手动允许。
+- **按地区分组**：按节点名称中的国旗、ISO 代码、中文/英文国家与城市名识别地区。
+- **地区组默认最快节点**：每个国家/地区内按延迟排序，组内第一个节点即客户端默认节点。
+- **节点筛选**：包含/排除正则、跨源去重、名称冲突自动重命名。
+- **三种分组模式**：地区手动组、地区自动测速组、全局单池。
+- **规则输出**：内置局域网直连 + 中国 GEOIP 直连 + MATCH 兜底；支持自定义规则。
+- **本地管理界面**：中文暗色控制台，无需前端构建工具。
+- **安全默认值**：默认只监听 `127.0.0.1`，数据文件权限 `0600`，订阅 URL 不写入日志。
+
+## 快速开始
+
+要求：Go 1.22+（依赖已 vendor，可离线构建）。
+
+```bash
+git clone <this-repo> clashRev
+cd clashRev
+make build
+./bin/clashrev
+```
+
+打开 <http://127.0.0.1:8787>，然后：
+
+1. 添加订阅源，粘贴机场提供的 **Clash / Mihomo YAML** 地址。
+2. 等待首次拉取和健康检测完成（页面自动刷新）。
+3. 创建输出订阅，选择源与分组方式。
+4. 复制 `/sub/<token>` 地址，导入 Clash Verge / Mihomo / Stash / OpenClash。
+
+也可以直接运行：
+
+```bash
+go run -mod=vendor ./cmd/clashrev
+```
+
+命令行参数可覆盖监听地址和数据目录：
+
+```bash
+./bin/clashrev -addr 0.0.0.0:8787 -data-dir /var/lib/clashrev
+./bin/clashrev -version
+```
+
+### Docker
+
+```bash
+docker compose up -d --build
+# 打开 http://127.0.0.1:8787
+```
+
+Compose 默认使用名为 `clashrev-data` 的数据卷，并把端口绑定在回环地址。需要给远程客户端提供订阅时，建议只通过反向代理暴露 `/sub/`，不要直接公开控制台。
+
+```bash
+# 推荐至少设置一个管理令牌
+CLASHREV_ADMIN_TOKEN='change-me' docker compose up -d
+```
+
+## 它是怎么工作的
+
+```text
+                          ┌────────────────────────────┐
+   Clash 客户端 ──GET────▶ │  /sub/<token>              │
+                          │  （公开、只读、稳定）       │
+                          └─────────────┬──────────────┘
+                                        │
+                     ┌──────────────────▼───────────────────┐
+                     │            Profile Builder           │
+                     │  过滤 → 去重 → 健康筛选 → 地区分组   │
+                     └───────▲──────────────────────▲───────┘
+                             │                      │
+              ┌──────────────┴────────┐   ┌─────────┴──────────┐
+              │  Source Snapshots    │   │  Health Cache      │
+              │  data/snapshots/*.json│  │  state.json        │
+              └──────────────▲────────┘   └─────────▲──────────┘
+                             │                      │
+   定时/按需 ┌───────────────┴────────┐    ┌────────┴────────────┐
+            │ Scheduler + Fetcher    │    │ TCP Probe Pool      │
+            │ ETag / retry / expiry  │    │ bounded concurrency │
+            └───────────────▲────────┘    └─────────────────────┘
+                            │
+                 一个或多个 Clash 订阅 URL
+```
+
+- `data/state.json` 保存源、输出配置、健康缓存和事件；权限 `0600`。
+- `data/snapshots/<source-id>.json` 保存每个源最近一次成功拉取的节点；权限 `0600`。
+- 上游拉取失败不会清空输出；客户端仍然拿到上一次成功快照中存活的节点。
+- 生成订阅时会检查健康缓存是否过期，必要时在等待预算内做一次增量探测。
+
+更详细的设计说明见 [docs/architecture.md](docs/architecture.md)。
+
+## 刷新策略
+
+| 策略 | 行为 |
+| --- | --- |
+| `interval` 固定间隔 | 每 N 分钟拉取一次。失败后按 2/4/8/16/30 分钟退避，成功后恢复间隔。 |
+| `daily` 每日定时 | 在服务端时区的 `HH:MM` 拉取；失败后 10 分钟重试。 |
+| `on_demand` 按需 | 客户端读取订阅时，如果数据已超过 `interval_minutes` 则尝试刷新（受 10 秒等待预算限制）。 |
+| `manual` 仅手动 | 不自动拉取，由控制台或 API 手动刷新。 |
+
+所有自动策略都会：
+
+- 使用 `ETag`/`Last-Modified` 条件请求，304 时保留快照。
+- 在订阅已过期后暂停自动刷新，避免无效请求。
+- 保留 `last_error`、 `last_success_at`、`next_refresh_at` 和失败次数。
+- 只保存成功解析且至少包含一个有效 `proxies` 节点的结果。
+
+### 关于订阅 token 过期
+
+大多数机场把 token 放在订阅 URL 中。ClashRev **无法凭空续期机场 token**：token 的签发和续期由机场账户体系决定。
+
+ClashRev 能做的是：
+
+- 通过 `Subscription-Userinfo` 响应头解析订阅到期时间和剩余流量。
+- 在界面中显示到期状态、流量和最近成功时间。
+- 过期后暂停自动刷新，避免无意义请求。
+- 支持“强制刷新”以便你更新 token 后立即恢复。
+- 修改 URL 时会清除旧的 ETag/过期信息，并立即后台拉取。
+
+如果机场更换了 token，请在订阅源编辑页更新 URL。
+
+## 存活检测说明
+
+ClashRev 使用 **TCP 握手** 判断节点端点是否可达，测量连接延迟，并缓存结果。它不启动 Clash/Mihomo 内核，也不对节点发起真实代理请求。
+
+| 协议 | 检测方式 | 结果 |
+| --- | --- | --- |
+| Shadowsocks / VMess / VLESS / Trojan / SOCKS5 / HTTP 等 TCP 协议 | TCP connect | 可用 / 不可用 |
+| Hysteria / Hysteria2 / TUIC / WireGuard / Juicity | UDP-only，无法 TCP 检测 | 未验证，默认不输出 |
+| 域名节点 | DNS + TCP | 包含 DNS 解析时间 |
+
+这是“端点存活”检测，不是“协议一定可用”检测。TCP 端口开放但账号失效、TLS 配置错误、流量耗尽等情况仍可能被判定为可达。
+
+默认行为：
+
+- 输出配置启用了“仅输出存活节点”时，只写入 `alive=true` 的节点。
+- 未验证节点可通过“包含未验证的 UDP 节点”选项强制包含，但界面会明确标注风险。
+- 健康结果默认 TTL 为 10 分钟；配置过期时，生成订阅最多等待 `CLASHREV_PROBE_WAIT` 做增量探测。
+- 后台每 `CLASHREV_HEALTH_INTERVAL` 巡检一次。
+
+## 分组规则
+
+默认 `region` 模式会生成：
+
+```text
+🚀 节点选择   select   [♻️ 自动选择, 各地区组..., DIRECT]
+♻️ 自动选择   url-test [全部存活节点]
+🔯 故障转移   fallback [全部存活节点]
+🇭🇰 香港      select   [香港节点按延迟排序]
+🇯🇵 日本      select   [日本节点按延迟排序]
+...
+```
+
+- 每个地区组内的节点按延迟从低到高排序，所以客户端默认选中的是组内延迟最低的节点。
+- 国家/地区识别优先使用国旗 emoji，其次使用 ISO 代码、中文名、英文名和常见城市名。
+- 同一节点在不同订阅中重复出现时，按协议/服务器/端口/凭据的规范化指纹去重。
+- 节点名称冲突、与策略组同名、与 `DIRECT` 等内置名称冲突时自动重命名。
+
+可选模式：
+
+- `region_auto`：每个地区生成 `url-test` 自动测速组。
+- `global`：不生成地区组，仅保留全局选择、自动选择、故障转移。
+
+自定义规则留空时使用内置规则；填写时由服务自动把 `MATCH` 放到最后。
+
+## 配置
+
+所有配置通过环境变量提供。带默认值的项目可以直接省略。
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `CLASHREV_ADDR` | `127.0.0.1:8787` | HTTP 监听地址 |
+| `CLASHREV_DATA_DIR` | `./data` | 数据目录 |
+| `CLASHREV_ADMIN_TOKEN` | 空 | 设置后 API 需要 `X-Admin-Token` 或 Bearer token |
+| `CLASHREV_PUBLIC_BASE_URL` | 空 | 生成订阅地址时使用的公开前缀，如 `https://sub.example.com` |
+| `CLASHREV_TIMEZONE` | `Local` | 每日刷新与时间显示使用的时区 |
+| `CLASHREV_FETCH_TIMEOUT` | `20s` | 单次上游拉取总超时 |
+| `CLASHREV_PROBE_TIMEOUT` | `3s` | 单节点 TCP 探测超时 |
+| `CLASHREV_PROBE_CONCURRENCY` | `64` | 健康探测并发，1–512 |
+| `CLASHREV_PROBE_TTL` | `10m` | 健康缓存有效期 |
+| `CLASHREV_PROBE_WAIT` | `8s` | 生成订阅时等待增量探测的上限 |
+| `CLASHREV_HEALTH_INTERVAL` | `5m` | 后台健康巡检间隔 |
+| `CLASHREV_SCHEDULER_INTERVAL` | `15s` | 刷新调度器 tick |
+| `CLASHREV_REFRESH_CONCURRENCY` | `3` | 后台同时拉取的源数量 |
+| `CLASHREV_MAX_BODY_MB` | `20` | 上游响应体上限（MiB） |
+| `CLASHREV_ON_DEMAND_TIMEOUT` | `10s` | 按需刷新的等待预算 |
+| `CLASHREV_SHUTDOWN_TIMEOUT` | `10s` | 优雅停机超时 |
+| `CLASHREV_TRUST_PROXY` | `false` | 信任 `X-Forwarded-Proto` 推断公开 URL |
+| `CLASHREV_USER_AGENT` | `clashrev/1.0` | 拉取上游时使用的默认 UA |
+
+非法的时间、整数或布尔值会阻止启动，而不是静默回退。
+
+## 反向代理
+
+控制台和订阅共享同一个端口。公开部署时建议按路径拆分权限：
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name sub.example.com;
+
+    # 只公开订阅端点
+    location /sub/ {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+    }
+
+    # 控制台建议加 Basic Auth / VPN / IP allowlist
+    location / {
+        auth_basic "ClashRev";
+        auth_basic_user_file /etc/nginx/clashrev.htpasswd;
+        proxy_pass http://127.0.0.1:8787;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+设置：
+
+```bash
+CLASHREV_ADMIN_TOKEN='long-random-token'
+CLASHREV_PUBLIC_BASE_URL='https://sub.example.com'
+```
+
+`CLASHREV_PUBLIC_BASE_URL` 只影响界面复制的链接；`/sub/<token>` 路径本身不变。
+
+## 数据与安全
+
+- 默认只监听回环地址；如果绑定到 `0.0.0.0` 且没有 `CLASHREV_ADMIN_TOKEN`，启动日志会给出警告。
+- `data/` 权限 `0700`，`state.json` 和快照权限 `0600`。但订阅 URL 和节点凭据仍是明文存储，请像保护 SSH 私钥一样保护数据目录。
+- 管理 API 使用 `X-Admin-Token` 或 `Authorization: Bearer ...`；token 使用常量时间比较。
+- 订阅端点是公开的 capability URL：知道 `/sub/<token>` 的人即可读取配置。token 为 24 字节随机值；泄露后可在界面一键轮换。
+- HTTP 访问日志会隐藏 `/sub/<token>`，且不记录查询参数。
+- 前端不引用任何 CDN，CSP 默认为同源脚本。
+- 不要将 `data/` 提交到 Git；`.gitignore` 已默认排除。
+
+## API
+
+完整接口、请求示例与错误格式见 [docs/API.md](docs/API.md)。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/healthz` | 健康检查 |
+| `GET` | `/api/bootstrap` | 控制台一次性聚合数据 |
+| `GET` | `/api/nodes` | 节点矩阵，支持 `q/status/country/source_id/limit` |
+| `POST` | `/api/sources` | 添加订阅源 |
+| `PUT` | `/api/sources/{id}` | 修改订阅源 |
+| `DELETE` | `/api/sources/{id}` | 删除订阅源（被引用时 409） |
+| `POST` | `/api/sources/{id}/refresh` | 强制拉取一个源 |
+| `POST` | `/api/sources/{id}/check` | 检测一个源的节点 |
+| `POST` | `/api/sources/refresh-all` | 后台刷新全部源 |
+| `POST` | `/api/health/check` | 后台检测全部节点 |
+| `POST` | `/api/profiles` | 创建输出订阅 |
+| `PUT` | `/api/profiles/{id}` | 修改输出订阅 |
+| `DELETE` | `/api/profiles/{id}` | 删除输出订阅 |
+| `POST` | `/api/profiles/{id}/rotate-token` | 轮换订阅 token |
+| `POST` | `/api/profiles/{id}/refresh` | 刷新该配置引用的源并检测 |
+| `GET` | `/api/profiles/{id}/preview` | 预览策略组与节点 |
+| `GET` | `/api/profiles/{id}/config` | 下载 YAML（需管理权限） |
+| `GET` | `/sub/{token}` | **公开订阅地址** |
+| `GET` | `/sub/{token}/meta` | 订阅摘要 JSON |
+
+订阅响应包含：
+
+- `Content-Type: text/yaml; charset=utf-8`
+- `Profile-Update-Interval`
+- `Subscription-Userinfo`
+- `X-ClashRev-Nodes`
+- `X-ClashRev-Regions`
+
+## 开发与测试
+
+```bash
+make test       # go test ./...
+make vet        # go vet ./...
+make build      # bin/clashrev
+make fmt        # gofmt
+```
+
+测试覆盖：
+
+- Clash YAML / base64-wrapped YAML 解析、错误页与 URI 列表识别。
+- 多源去重、筛选、命名冲突、地区识别。
+- 健康节点筛选、地区组、自动组、自定义规则、空配置兜底。
+- 条件请求、订阅过期头解析、响应体限制。
+- 源调度、持久化重载、token 轮换。
+- 管理 API 鉴权、静态页、公开订阅和下载响应头。
+
+项目结构：
+
+```text
+cmd/clashrev/          入口、优雅停机
+internal/config/       环境变量
+internal/model/        持久化与 API 模型
+internal/store/        原子 JSON 持久化
+internal/fetch/        带条件请求的订阅拉取
+internal/parser/       Clash YAML 解析
+internal/region/       国旗/国家/城市识别
+internal/health/       并发 TCP 探测
+internal/builder/      去重、筛选、分组、YAML 渲染
+internal/service/      调度、CRUD、订阅生成
+internal/server/       HTTP API、鉴权、静态资源
+web/                   嵌入式前端（无构建步骤）
+docs/                  架构与 API 文档
+```
+
+## 已知限制
+
+- 只接受 Clash / Mihomo YAML（含 base64 包裹的 YAML）。暂不解析 base64 节点链接列表或 `proxy-providers`。
+- 存活检测是 TCP 端点可达性，不代表协议、账号或流量一定可用。
+- 不内置 TLS。公网部署请使用反向代理。
+- 没有多用户、权限隔离或配额。
+- 无法自动续期机场 token。
+- 健康检测依赖服务端能直连节点；如果节点只能通过特定网络访问，检测结果会偏悲观。
+
+## 参考与致谢
+
+- [cutethotw/ClashRule](https://github.com/cutethotw/ClashRule)：分流规则与策略组使用方式参考。
+- [liandu2024/clash](https://github.com/liandu2024/clash)：地区命名、自动组与配置组织方式参考。
+- [gopkg.in/yaml.v3](https://gopkg.in/yaml.v3)：YAML 解析与渲染。
+
+本项目为独立实现，未复制上述仓库的代码。
+
+## License
+
+MIT

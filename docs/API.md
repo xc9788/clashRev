@@ -1,0 +1,415 @@
+# HTTP API
+
+默认地址：`http://127.0.0.1:8787`。
+
+## 鉴权
+
+如果设置了 `CLASHREV_ADMIN_TOKEN`，除 `/healthz`、`/sub/*` 和静态页面外，所有 `/api/*` 请求都需要管理令牌：
+
+```http
+X-Admin-Token: your-token
+```
+
+或：
+
+```http
+Authorization: Bearer your-token
+```
+
+未通过时返回 `401`：
+
+```json
+{
+  "error": {
+    "code": "unauthorized",
+    "message": "需要管理令牌"
+  }
+}
+```
+
+`/sub/*` 是公开订阅，使用 Profile 自身的 token，不需要管理令牌。
+
+所有带请求体的写接口都必须使用 `Content-Type: application/json`。这不是单纯的格式要求，也能阻止普通 HTML 表单跨站提交管理操作。
+
+## 错误格式
+
+```json
+{
+  "error": {
+    "code": "invalid",
+    "message": "订阅地址必须是有效的 http/https URL"
+  }
+}
+```
+
+| HTTP | `code` | 含义 |
+| --- | --- | --- |
+| 400 | `invalid` / `bad_json` | 参数或 JSON 无效 |
+| 415 | `unsupported_media_type` | 请求头不是 `application/json` |
+| 401 | `unauthorized` | 管理令牌缺失/错误 |
+| 404 | `not_found` | 资源或订阅不存在 |
+| 409 | `conflict` | 源被输出配置引用，不能删除 |
+| 500 | `internal` | 服务端错误 |
+| 504 | `timeout` | 操作超时 |
+
+---
+
+## 健康检查
+
+```bash
+curl http://127.0.0.1:8787/healthz
+```
+
+```json
+{"status":"ok","version":"1.0.0"}
+```
+
+## 控制台聚合数据
+
+```bash
+curl -H "X-Admin-Token: $TOKEN" \
+  http://127.0.0.1:8787/api/bootstrap
+```
+
+返回：
+
+```json
+{
+  "sources": [],
+  "profiles": [],
+  "overview": {
+    "sources": 0,
+    "sources_enabled": 0,
+    "sources_error": 0,
+    "sources_expired": 0,
+    "profiles": 0,
+    "profiles_enabled": 0,
+    "nodes": 0,
+    "alive": 0,
+    "dead": 0,
+    "unverified": 0,
+    "pending": 0,
+    "regions": 0,
+    "generated_at": "2026-01-01T00:00:00Z"
+  },
+  "events": [],
+  "settings": {
+    "admin_required": true,
+    "version": "1.0.0",
+    "timezone": "Asia/Shanghai",
+    "probe_ttl_seconds": 600,
+    "probe_timeout_seconds": 3,
+    "probe_wait_seconds": 8,
+    "max_body_mb": 20,
+    "default_rules": ["..."]
+  }
+}
+```
+
+`SourceView` 在 Source 字段之外附加：
+
+| 字段 | 说明 |
+| --- | --- |
+| `status` | `ok/pending/error/expired/disabled/stale` |
+| `alive_count` | 当前存活节点数 |
+| `health_total` | 去重后的节点数 |
+| `used_by` | 引用它的输出配置数 |
+
+`ProfileView` 在 Profile 字段之外附加：
+
+| 字段 | 说明 |
+| --- | --- |
+| `subscription_path` | `/sub/<token>` |
+| `node_count` | 通过筛选的节点总数 |
+| `alive_count` | 其中 TCP 存活数 |
+| `included_count` | 最终会写入输出的节点数 |
+| `region_count` | 实际输出的地区数 |
+| `ready` | 是否有可输出节点 |
+| `warning` | 面向用户的提示 |
+| `last_served_at` | 当前进程内最近一次订阅读取时间 |
+
+## 节点矩阵
+
+```http
+GET /api/nodes?q=香港&status=alive&country=HK&source_id=...&limit=500
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `q` | 匹配节点名、服务器、来源、协议 |
+| `status` | `alive/dead/unverified/pending` |
+| `country` | ISO 国家/地区码 |
+| `source_id` | 来源 ID |
+| `limit` | 默认 500，最大 2000 |
+
+响应包含全局统计、匹配数量、地区聚合和节点摘要。不会返回节点密码/UUID。
+
+```json
+{
+  "nodes": [
+    {
+      "name": "🇭🇰 香港 01",
+      "source_id": "5157c2dd9202a54c",
+      "source_name": "主用机场",
+      "type": "socks5",
+      "server": "127.0.0.1",
+      "port": 1080,
+      "country": {"code": "HK", "name": "香港", "flag": "🇭🇰"},
+      "alive": true,
+      "unverified": false,
+      "latency_ms": 1,
+      "checked_at": "2026-01-01T00:00:00Z"
+    }
+  ],
+  "total": 1,
+  "alive": 1,
+  "dead": 0,
+  "unverified": 0,
+  "pending": 0,
+  "matching": 1,
+  "countries": [
+    {"code":"HK","name":"香港","flag":"🇭🇰","total":1,"alive":1}
+  ],
+  "generated_at": "2026-01-01T00:00:00Z"
+}
+```
+
+## 订阅源
+
+### 创建
+
+```bash
+curl -X POST http://127.0.0.1:8787/api/sources \
+  -H "X-Admin-Token: $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "主用机场",
+    "url": "https://example.com/api/v1/client/subscribe?token=...",
+    "enabled": true,
+    "refresh_policy": "interval",
+    "interval_minutes": 60,
+    "daily_at": "04:00",
+    "headers": {
+      "User-Agent": "ClashforWindows/0.20.39"
+    }
+  }'
+```
+
+`refresh_policy`：
+
+- `interval`：需要 `interval_minutes`。
+- `daily`：需要 `daily_at`，格式 `HH:MM`。
+- `on_demand`：订阅被读取且数据超过 `interval_minutes` 时刷新。
+- `manual`：不自动刷新。
+
+创建成功后立即在后台开始首次拉取；`201` 响应中的 `proxy_count` 可能还是 0，稍后通过 `bootstrap` 查看。
+
+### 修改
+
+```http
+PUT /api/sources/{id}
+```
+
+请求体字段与创建相同，属于完整替换。`enabled` 省略时保留原值。
+
+### 删除
+
+```http
+DELETE /api/sources/{id}
+```
+
+如果仍有输出配置引用该源，返回 `409`。先修改或删除相关输出配置。
+
+### 立即刷新
+
+```http
+POST /api/sources/{id}/refresh
+```
+
+同步执行一次强制拉取，返回更新后的 Source。过期源也可通过此接口强制尝试。
+
+### 检测源节点
+
+```http
+POST /api/sources/{id}/check
+```
+
+立即返回，后台执行：
+
+```json
+{"queued": 42}
+```
+
+### 刷新全部
+
+```http
+POST /api/sources/refresh-all
+```
+
+```json
+{"queued": 3}
+```
+
+后台并发执行，受 `CLASHREV_REFRESH_CONCURRENCY` 限制。
+
+## 输出配置
+
+### 创建
+
+```bash
+curl -X POST http://127.0.0.1:8787/api/profiles \
+  -H "X-Admin-Token: $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "日常使用",
+    "enabled": true,
+    "source_ids": ["5157c2dd9202a54c"],
+    "include": "",
+    "exclude": "(官网|流量|到期)",
+    "group_mode": "region",
+    "only_alive": true,
+    "allow_unverified": false,
+    "sort": "latency",
+    "client_update_hours": 6,
+    "rules": []
+  }'
+```
+
+字段：
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `source_ids` | 必填 | 至少一个源 ID |
+| `group_mode` | `region` | `region` / `region_auto` / `global` |
+| `only_alive` | 创建时 `true` | 只输出存活节点 |
+| `allow_unverified` | `false` | 允许 UDP 未验证节点 |
+| `sort` | `latency` | `latency` / `name` |
+| `client_update_hours` | `6` | 写入 `Profile-Update-Interval` |
+| `include` / `exclude` | 空 | Go RE2 正则，匹配节点名 |
+| `rules` | `[]` | 留空使用内置规则；MATCH 自动放末尾 |
+
+响应：
+
+```json
+{
+  "profile": {
+    "id": "99d9bc46282999f2",
+    "token": "luWzzdAL3ewRVHjsVbf4zMKUvYifvWrF",
+    "subscription_path": "/sub/luWzzdAL3ewRVHjsVbf4zMKUvYifvWrF"
+  }
+}
+```
+
+实际响应还会包含完整 Profile 字段。
+
+### 修改 / 删除
+
+```http
+PUT /api/profiles/{id}
+DELETE /api/profiles/{id}
+```
+
+删除后旧 `/sub/<token>` 立即返回 404。
+
+### 轮换 token
+
+```http
+POST /api/profiles/{id}/rotate-token
+```
+
+旧地址立即失效。客户端需要更新为新地址。
+
+### 刷新该配置引用的源
+
+```http
+POST /api/profiles/{id}/refresh
+```
+
+依次强制刷新引用的源并检测候选节点，返回刷新成功的源数量。可能耗时较长。
+
+### 预览
+
+```http
+GET /api/profiles/{id}/preview
+```
+
+返回策略组、节点摘要、警告和统计。不会返回完整 YAML；完整内容用 `/config`。
+
+### 下载 YAML
+
+```http
+GET /api/profiles/{id}/config
+```
+
+需要管理权限。响应：
+
+```http
+Content-Type: text/yaml; charset=utf-8
+Content-Disposition: inline; filename="..."; filename*=UTF-8''...
+```
+
+## 公开订阅
+
+```http
+GET /sub/{token}
+GET /sub/{token}?target=clash
+GET /sub/{token}?target=mihomo
+```
+
+- `target` 为空、`clash` 或 `mihomo` 均返回 Clash YAML。
+- 其他 target 返回 400。
+- 不存在的 token 返回 404。
+- 禁用的输出配置返回 404。
+
+响应头：
+
+```http
+Content-Type: text/yaml; charset=utf-8
+Cache-Control: no-store
+Profile-Update-Interval: 6
+Subscription-Userinfo: upload=1; download=2; total=100; expire=1893456000
+X-ClashRev-Nodes: 12
+X-ClashRev-Regions: 4
+```
+
+`Subscription-Userinfo` 按输出配置引用的源聚合：流量求和，`expire` 取最早的非零值。
+
+### 摘要
+
+```http
+GET /sub/{token}/meta
+```
+
+```json
+{
+  "name": "日常使用",
+  "nodes": 12,
+  "regions": 4,
+  "warnings": [],
+  "groups": [
+    {"name": "🚀 节点选择", "type": "select", "nodes": ["..."]}
+  ]
+}
+```
+
+## 事件
+
+```http
+GET /api/events?limit=50
+```
+
+返回最近的刷新、检测、配置变更记录，按时间倒序。最多 200 条。
+
+## 健康检测全部
+
+```http
+POST /api/health/check
+```
+
+可传空 body，或：
+
+```json
+{"source_id": "..."}
+```
+
+立即返回 `{"queued": N}`，后台执行强制检测。

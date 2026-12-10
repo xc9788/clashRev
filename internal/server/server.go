@@ -1,0 +1,592 @@
+// Package server exposes the authenticated control API, stable subscription
+// endpoints and the embedded web UI.
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"clashrev/internal/config"
+	"clashrev/internal/service"
+)
+
+// Server is the HTTP front end.
+type Server struct {
+	cfg     config.Config
+	svc     *service.Service
+	log     *slog.Logger
+	assets  fs.FS
+	handler http.Handler
+}
+
+// New builds the HTTP handler. assets must contain index.html, app.js and
+// styles.css.
+func New(cfg config.Config, svc *service.Service, logger *slog.Logger, assets fs.FS) *Server {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	s := &Server{cfg: cfg, svc: svc, log: logger, assets: assets}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("GET /api/bootstrap", s.handleBootstrap)
+	mux.HandleFunc("GET /api/events", s.handleEvents)
+	mux.HandleFunc("GET /api/nodes", s.handleNodes)
+	mux.HandleFunc("POST /api/sources", s.handleCreateSource)
+	mux.HandleFunc("PUT /api/sources/{id}", s.handleUpdateSource)
+	mux.HandleFunc("DELETE /api/sources/{id}", s.handleDeleteSource)
+	mux.HandleFunc("POST /api/sources/{id}/refresh", s.handleRefreshSource)
+	mux.HandleFunc("POST /api/sources/{id}/check", s.handleCheckSource)
+	mux.HandleFunc("POST /api/sources/refresh-all", s.handleRefreshAll)
+	mux.HandleFunc("POST /api/health/check", s.handleCheckAll)
+	mux.HandleFunc("POST /api/profiles", s.handleCreateProfile)
+	mux.HandleFunc("PUT /api/profiles/{id}", s.handleUpdateProfile)
+	mux.HandleFunc("DELETE /api/profiles/{id}", s.handleDeleteProfile)
+	mux.HandleFunc("POST /api/profiles/{id}/rotate-token", s.handleRotateToken)
+	mux.HandleFunc("POST /api/profiles/{id}/refresh", s.handleRefreshProfile)
+	mux.HandleFunc("GET /api/profiles/{id}/preview", s.handlePreview)
+	mux.HandleFunc("GET /api/profiles/{id}/config", s.handleConfig)
+	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "not_found", "接口不存在")
+	})
+	mux.HandleFunc("GET /sub/{token}", s.handleSubscription)
+	mux.HandleFunc("GET /sub/{token}/meta", s.handleSubscriptionMeta)
+	mux.HandleFunc("GET /sub/", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "subscription not found", http.StatusNotFound)
+	})
+	mux.HandleFunc("GET /", s.handleStatic)
+
+	s.handler = s.securityHeaders(s.recoverer(s.logging(s.auth(mux))))
+	return s
+}
+
+// Handler returns the complete middleware-wrapped handler.
+func (s *Server) Handler() http.Handler { return s.handler }
+
+func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": s.svc.Version()})
+}
+
+func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
+	data := s.svc.BootstrapData()
+	if data.Settings.PublicBaseURL == "" && s.cfg.TrustProxy {
+		if proto := firstHeader(r, "X-Forwarded-Proto"); proto == "http" || proto == "https" {
+			data.Settings.PublicBaseURL = proto + "://" + r.Host
+		}
+	}
+	writeJSON(w, http.StatusOK, data)
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	limit := queryInt(r, "limit", 50)
+	if limit > 200 {
+		limit = 200
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": s.svc.Events(limit)})
+}
+
+func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
+	filter := service.NodeFilter{
+		SourceID: strings.TrimSpace(r.URL.Query().Get("source_id")),
+		Country:  strings.TrimSpace(r.URL.Query().Get("country")),
+		Status:   strings.TrimSpace(r.URL.Query().Get("status")),
+		Query:    strings.TrimSpace(r.URL.Query().Get("q")),
+		Limit:    queryInt(r, "limit", 500),
+	}
+	writeJSON(w, http.StatusOK, s.svc.Nodes(filter))
+}
+
+func (s *Server) handleCreateSource(w http.ResponseWriter, r *http.Request) {
+	var input service.SourceInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	source, err := s.svc.CreateSource(input)
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"source": source})
+}
+
+func (s *Server) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
+	var input service.SourceInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	source, err := s.svc.UpdateSource(r.PathValue("id"), input)
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"source": source})
+}
+
+func (s *Server) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.DeleteSource(r.PathValue("id")); err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleRefreshSource(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.FetchTimeout+10*time.Second)
+	defer cancel()
+	source, err := s.svc.RefreshSource(ctx, r.PathValue("id"), true)
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"source": source})
+}
+
+func (s *Server) handleCheckSource(w http.ResponseWriter, r *http.Request) {
+	count, err := s.svc.CheckSource(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"queued": count})
+}
+
+func (s *Server) handleRefreshAll(w http.ResponseWriter, r *http.Request) {
+	count := s.svc.TriggerRefreshAll(context.Background())
+	writeJSON(w, http.StatusAccepted, map[string]any{"queued": count})
+}
+
+func (s *Server) handleCheckAll(w http.ResponseWriter, r *http.Request) {
+	type checkRequest struct {
+		SourceID string `json:"source_id"`
+	}
+	var request checkRequest
+	if r.ContentLength != 0 {
+		if err := decodeJSON(w, r, &request); err != nil {
+			writeDecodeError(w, err)
+			return
+		}
+	}
+	if request.SourceID != "" {
+		count, err := s.svc.CheckSource(r.Context(), request.SourceID)
+		if err != nil {
+			s.writeServiceError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"queued": count})
+		return
+	}
+	count := s.svc.CheckAll(context.Background())
+	writeJSON(w, http.StatusAccepted, map[string]any{"queued": count})
+}
+
+func (s *Server) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
+	var input service.ProfileInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	profile, err := s.svc.CreateProfile(input)
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"profile": profile})
+}
+
+func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
+	var input service.ProfileInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	profile, err := s.svc.UpdateProfile(r.PathValue("id"), input)
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"profile": profile})
+}
+
+func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.DeleteProfile(r.PathValue("id")); err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request) {
+	profile, err := s.svc.RotateToken(r.PathValue("id"))
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"profile": profile})
+}
+
+func (s *Server) handleRefreshProfile(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	count, err := s.svc.RefreshProfile(ctx, r.PathValue("id"))
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"refreshed": count})
+}
+
+func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	preview, err := s.svc.PreviewProfile(ctx, r.PathValue("id"))
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, preview)
+}
+
+func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	body, profile, err := s.svc.ConfigYAML(ctx, r.PathValue("id"))
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	filename := safeFilename(profile.Name) + ".yaml"
+	w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
+	w.Header().Set("Content-Disposition", contentDisposition("inline", filename))
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(body)
+}
+
+func (s *Server) handleSubscription(w http.ResponseWriter, r *http.Request) {
+	target := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("target")))
+	if target != "" && target != "clash" && target != "mihomo" {
+		http.Error(w, "unsupported target, only clash/mihomo YAML is available", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	subscription, err := s.svc.SubscriptionByToken(ctx, r.PathValue("token"))
+	if err != nil {
+		if errors.Is(err, service.ErrNotFound) {
+			http.Error(w, "subscription not found", http.StatusNotFound)
+			return
+		}
+		s.log.Error("生成订阅失败", "error", err)
+		http.Error(w, "subscription temporarily unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	profile := subscription.Profile
+	result := subscription.Result
+	w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
+	w.Header().Set("Content-Disposition", contentDisposition("attachment", safeFilename(profile.Name)+".yaml"))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Profile-Update-Interval", strconv.Itoa(profile.ClientUpdateHours))
+	w.Header().Set("X-ClashRev-Nodes", strconv.Itoa(len(result.Nodes)))
+	w.Header().Set("X-ClashRev-Regions", strconv.Itoa(result.Regions))
+	if info := service.FormatUserInfo(subscription.UserInfo); info != "" {
+		w.Header().Set("Subscription-Userinfo", info)
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(subscription.Body)
+}
+
+func (s *Server) handleSubscriptionMeta(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	subscription, err := s.svc.SubscriptionByToken(ctx, r.PathValue("token"))
+	if err != nil {
+		if errors.Is(err, service.ErrNotFound) {
+			http.Error(w, "subscription not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "subscription temporarily unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name":     subscription.Profile.Name,
+		"nodes":    len(subscription.Result.Nodes),
+		"regions":  subscription.Result.Regions,
+		"warnings": subscription.Result.Warnings,
+		"groups":   subscription.Result.Groups,
+	})
+}
+
+func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		writeError(w, http.StatusNotFound, "not_found", "接口不存在")
+		return
+	}
+	requestPath := path.Clean("/" + r.URL.Path)
+	if requestPath == "/" {
+		requestPath = "/index.html"
+	}
+	name := strings.TrimPrefix(requestPath, "/")
+	if name == "" || strings.Contains(name, "..") || !fs.ValidPath(name) {
+		http.NotFound(w, r)
+		return
+	}
+	raw, err := fs.ReadFile(s.assets, name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	switch {
+	case strings.HasSuffix(name, ".html"):
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	case strings.HasSuffix(name, ".js"):
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	case strings.HasSuffix(name, ".css"):
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	case strings.HasSuffix(name, ".svg"):
+		w.Header().Set("Content-Type", "image/svg+xml")
+	case strings.HasSuffix(name, ".png"):
+		w.Header().Set("Content-Type", "image/png")
+	default:
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(raw))
+}
+
+func (s *Server) auth(next http.Handler) http.Handler {
+	if s.cfg.AdminToken == "" {
+		return next
+	}
+	expected := sha256.Sum256([]byte(s.cfg.AdminToken))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		token := strings.TrimSpace(r.Header.Get("X-Admin-Token"))
+		if token == "" {
+			authHeader := r.Header.Get("Authorization")
+			if strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
+				token = strings.TrimSpace(authHeader[7:])
+			}
+		}
+		actual := sha256.Sum256([]byte(token))
+		if token == "" || subtle.ConstantTimeCompare(actual[:], expected[:]) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="ClashRev"`)
+			writeError(w, http.StatusUnauthorized, "unauthorized", "需要管理令牌")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) logging(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(recorder, r)
+		if r.URL.Path == "/healthz" {
+			return
+		}
+		s.log.Info("http",
+			"method", r.Method,
+			"path", redactPath(r.URL.Path),
+			"status", recorder.status,
+			"bytes", recorder.bytes,
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
+	})
+}
+
+func (s *Server) recoverer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				s.log.Error("HTTP panic", "panic", recovered, "path", redactPath(r.URL.Path))
+				writeError(w, http.StatusInternalServerError, "internal", "服务器内部错误")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+	bytes  int
+}
+
+func (r *statusRecorder) WriteHeader(status int) {
+	r.status = status
+	r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *statusRecorder) Write(data []byte) (int, error) {
+	n, err := r.ResponseWriter.Write(data)
+	r.bytes += n
+	return n, err
+}
+
+func (s *Server) writeServiceError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, service.ErrInvalid):
+		writeError(w, http.StatusBadRequest, "invalid", err.Error())
+	case errors.Is(err, service.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, service.ErrConflict):
+		writeError(w, http.StatusConflict, "conflict", err.Error())
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		writeError(w, http.StatusGatewayTimeout, "timeout", "操作超时，请稍后重试")
+	default:
+		s.log.Error("API 失败", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "服务器内部错误")
+	}
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, destination any) error {
+	contentType := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if !strings.HasPrefix(contentType, "application/json") {
+		return fmt.Errorf("%w: Content-Type 必须是 application/json", errUnsupportedMediaType)
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	defer r.Body.Close()
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(destination); err != nil {
+		if errors.Is(err, io.EOF) {
+			return errors.New("请求体不能为空")
+		}
+		return fmt.Errorf("请求 JSON 无效: %w", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errors.New("请求体只能包含一个 JSON 对象")
+	}
+	return nil
+}
+
+var errUnsupportedMediaType = errors.New("unsupported media type")
+
+func writeDecodeError(w http.ResponseWriter, err error) {
+	status := http.StatusBadRequest
+	code := "bad_json"
+	message := err.Error()
+	if errors.Is(err, errUnsupportedMediaType) {
+		status = http.StatusUnsupportedMediaType
+		code = "unsupported_media_type"
+		message = "Content-Type 必须是 application/json"
+	}
+	writeError(w, status, code, message)
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	encoder := json.NewEncoder(w)
+	encoder.SetEscapeHTML(true)
+	_ = encoder.Encode(value)
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, map[string]any{
+		"error": map[string]string{
+			"code":    code,
+			"message": message,
+		},
+	})
+}
+
+func redactPath(input string) string {
+	parts := strings.Split(strings.TrimPrefix(input, "/"), "/")
+	if len(parts) >= 2 && parts[0] == "sub" {
+		parts[1] = "[redacted]"
+		return "/" + strings.Join(parts, "/")
+	}
+	return input
+}
+
+func queryInt(r *http.Request, key string, fallback int) int {
+	raw := strings.TrimSpace(r.URL.Query().Get(key))
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 0 {
+		return fallback
+	}
+	return value
+}
+
+func safeFilename(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || strings.ContainsRune(`/\\:*?"<>|`, r) {
+			return '-'
+		}
+		return r
+	}, name)
+	name = strings.Trim(name, "-_ .")
+	if name == "" {
+		return "clashrev"
+	}
+	if len([]rune(name)) > 60 {
+		name = string([]rune(name)[:60])
+	}
+	return name
+}
+
+func contentDisposition(disposition, filename string) string {
+	ext := path.Ext(filename)
+	base := strings.TrimSuffix(filename, ext)
+	asciiBase := strings.Map(func(r rune) rune {
+		if r < 0x20 || r > 0x7e || r == '"' || r == '\\' {
+			return '-'
+		}
+		return r
+	}, base)
+	if strings.Trim(asciiBase, "-_ .") == "" {
+		asciiBase = "clashrev"
+	}
+	asciiExt := strings.Map(func(r rune) rune {
+		if r < 0x20 || r > 0x7e || r == '"' || r == '\\' {
+			return '-'
+		}
+		return r
+	}, ext)
+	ascii := asciiBase + asciiExt
+	return fmt.Sprintf("%s; filename=%q; filename*=UTF-8''%s", disposition, ascii, url.PathEscape(filename))
+}
+
+func firstHeader(r *http.Request, key string) string {
+	values := r.Header.Values(key)
+	if len(values) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(strings.Split(values[0], ",")[0])
+}

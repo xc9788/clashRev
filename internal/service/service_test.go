@@ -1,0 +1,400 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"clashrev/internal/config"
+	"clashrev/internal/model"
+	"clashrev/internal/store"
+)
+
+type testEnv struct {
+	svc     *Service
+	cfg     config.Config
+	dir     string
+	logger  *slog.Logger
+	server  *httptest.Server
+	proxies []net.Listener
+}
+
+func newTestEnv(t *testing.T, upstream string) *testEnv {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := config.Config{
+		Addr:              "127.0.0.1:0",
+		DataDir:           dir,
+		UserAgent:         "clashrev-test",
+		FetchTimeout:      3 * time.Second,
+		ProbeTimeout:      500 * time.Millisecond,
+		ProbeConcurrency:  8,
+		ProbeTTL:          time.Minute,
+		ProbeWait:         3 * time.Second,
+		HealthInterval:    time.Minute,
+		SchedulerInterval: 15 * time.Second,
+		MaxBodyBytes:      4 << 20,
+		Timezone:          "Local",
+		Location:          time.Local,
+		ShutdownTimeout:   time.Second,
+		OnDemandTimeout:   2 * time.Second,
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := New(cfg, st, logger, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := &testEnv{svc: svc, cfg: cfg, dir: dir, logger: logger}
+	if upstream != "" {
+		env.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/yaml")
+			w.Header().Set("Subscription-Userinfo", "upload=100; download=200; total=1000; expire=1893456000")
+			_, _ = io.WriteString(w, upstream)
+		}))
+		t.Cleanup(env.server.Close)
+	}
+	t.Cleanup(func() {
+		for _, listener := range env.proxies {
+			_ = listener.Close()
+		}
+	})
+	return env
+}
+
+func (e *testEnv) liveProxy(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.proxies = append(e.proxies, listener)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	return listener.Addr().(*net.TCPAddr).Port
+}
+
+func deadPort(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	_ = listener.Close()
+	return port
+}
+
+func (e *testEnv) waitSource(t *testing.T, id string) model.Source {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		source, err := e.svc.FindSource(id)
+		if err == nil && source.LastSuccessAt != nil && source.ProxyCount > 0 {
+			return source
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	source, _ := e.svc.FindSource(id)
+	t.Fatalf("source did not refresh: %#v", source)
+	return model.Source{}
+}
+
+func TestEndToEndSubscriptionAndPersistence(t *testing.T) {
+	env := newTestEnv(t, "")
+	hk := env.liveProxy(t)
+	jp := env.liveProxy(t)
+	dead := deadPort(t)
+	upstream := fmt.Sprintf(`
+proxies:
+  - name: "🇭🇰 香港 01"
+    type: socks5
+    server: 127.0.0.1
+    port: %d
+  - name: "🇯🇵 日本 01"
+    type: socks5
+    server: 127.0.0.1
+    port: %d
+  - name: "🇺🇸 美国 Dead"
+    type: vmess
+    server: 127.0.0.1
+    port: %d
+    uuid: 11111111-1111-1111-1111-111111111111
+  - name: "🇸🇬 新加坡 UDP"
+    type: hysteria2
+    server: 127.0.0.1
+    port: 443
+    password: test
+`, hk, jp, dead)
+	env.svc = mustNewService(t, env.cfg, env.dir, env.logger)
+	upstreamServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/yaml")
+		w.Header().Set("Subscription-Userinfo", "upload=100; download=200; total=1000; expire=1893456000")
+		_, _ = io.WriteString(w, upstream)
+	}))
+	defer upstreamServer.Close()
+
+	source, err := env.svc.CreateSource(SourceInput{
+		Name: "main", URL: upstreamServer.URL, RefreshPolicy: model.RefreshInterval, IntervalMinutes: 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.waitSource(t, source.ID)
+
+	profile, err := env.svc.CreateProfile(ProfileInput{
+		Name: "daily", SourceIDs: []string{source.ID}, GroupMode: model.GroupRegion,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sub, err := env.svc.SubscriptionByToken(ctx, profile.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sub.Result.NodeCount != 4 {
+		t.Fatalf("NodeCount=%d", sub.Result.NodeCount)
+	}
+	if len(sub.Result.Nodes) != 2 {
+		t.Fatalf("alive output=%d, want 2\n%s", len(sub.Result.Nodes), sub.Body)
+	}
+	if sub.Result.Regions != 2 {
+		t.Fatalf("regions=%d", sub.Result.Regions)
+	}
+	if sub.UserInfo == nil || sub.UserInfo.Total != 1000 || sub.UserInfo.Expire == 0 {
+		t.Fatalf("userinfo=%#v", sub.UserInfo)
+	}
+	for _, needle := range []string{"🇭🇰 香港", "🇯🇵 日本", "香港 01", "日本 01"} {
+		if !strings.Contains(string(sub.Body), needle) {
+			t.Fatalf("subscription missing %q\n%s", needle, sub.Body)
+		}
+	}
+	for _, needle := range []string{"美国 Dead", "新加坡 UDP"} {
+		if strings.Contains(string(sub.Body), needle) {
+			t.Fatalf("subscription should not contain %q", needle)
+		}
+	}
+	var doc struct {
+		Proxies     []map[string]any `yaml:"proxies"`
+		ProxyGroups []struct {
+			Name    string   `yaml:"name"`
+			Type    string   `yaml:"type"`
+			Proxies []string `yaml:"proxies"`
+		} `yaml:"proxy-groups"`
+		Rules []string `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal(sub.Body, &doc); err != nil {
+		t.Fatalf("invalid YAML: %v", err)
+	}
+	if len(doc.Proxies) != 2 || len(doc.ProxyGroups) < 5 {
+		t.Fatalf("yaml proxies=%d groups=%d", len(doc.Proxies), len(doc.ProxyGroups))
+	}
+
+	bootstrap := env.svc.BootstrapData()
+	if bootstrap.Overview.Alive != 2 || bootstrap.Overview.Dead != 1 || bootstrap.Overview.Unverified != 1 {
+		t.Fatalf("overview=%#v", bootstrap.Overview)
+	}
+	if len(bootstrap.Profiles) != 1 || bootstrap.Profiles[0].IncludedCount != 2 || bootstrap.Profiles[0].RegionCount != 2 {
+		t.Fatalf("profile view=%#v", bootstrap.Profiles)
+	}
+	if bootstrap.Overview.Regions != 2 {
+		t.Fatalf("overview regions=%d, want 2 alive regions", bootstrap.Overview.Regions)
+	}
+
+	// A fresh service must load state and snapshots from disk.
+	reloaded := mustNewService(t, env.cfg, env.dir, env.logger)
+	loaded, err := reloaded.FindSource(source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ProxyCount != 4 || loaded.LastSuccessAt == nil {
+		t.Fatalf("reloaded source=%#v", loaded)
+	}
+	sub2, err := reloaded.SubscriptionByToken(context.Background(), profile.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sub2.Result.Nodes) != 2 {
+		t.Fatalf("reloaded subscription nodes=%d", len(sub2.Result.Nodes))
+	}
+
+	rotated, err := reloaded.RotateToken(profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.Token == profile.Token {
+		t.Fatal("token did not change")
+	}
+	if _, err := reloaded.SubscriptionByToken(context.Background(), profile.Token); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("old token error=%v", err)
+	}
+	if _, err := reloaded.SubscriptionByToken(context.Background(), rotated.Token); err != nil {
+		t.Fatalf("new token: %v", err)
+	}
+}
+
+func TestSourceValidationAndConflict(t *testing.T) {
+	env := newTestEnv(t, "proxies:\n  - name: n\n    type: ss\n    server: 1.1.1.1\n    port: 443\n")
+	env.svc = mustNewService(t, env.cfg, env.dir, env.logger)
+	if _, err := env.svc.CreateSource(SourceInput{URL: "ftp://example.com", RefreshPolicy: model.RefreshManual}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unsupported scheme error=%v", err)
+	}
+	if _, err := env.svc.CreateSource(SourceInput{URL: "https://example.com/a", RefreshPolicy: "weird"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad policy error=%v", err)
+	}
+	if _, err := env.svc.CreateSource(SourceInput{URL: "https://example.com/a", RefreshPolicy: model.RefreshDaily, DailyAt: "25:00"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad daily error=%v", err)
+	}
+	source, err := env.svc.CreateSource(SourceInput{Name: "s", URL: "https://example.com/a", RefreshPolicy: model.RefreshManual, Enabled: boolPtr(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source.NextRefreshAt != nil {
+		t.Fatal("disabled source should not have next refresh")
+	}
+	profile, err := env.svc.CreateProfile(ProfileInput{Name: "p", SourceIDs: []string{source.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.svc.DeleteSource(source.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("delete in-use source error=%v", err)
+	}
+	if err := env.svc.DeleteProfile(profile.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.svc.DeleteSource(source.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestComputeNextAndDaily(t *testing.T) {
+	env := newTestEnv(t, "")
+	env.svc.cfg.Location = time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 1, 2, 10, 30, 0, 0, env.svc.cfg.Location)
+	source := model.Source{Enabled: true, RefreshPolicy: model.RefreshInterval, IntervalMinutes: 30}
+	next := env.svc.computeNext(source, now, true)
+	if next == nil || !next.Equal(now.Add(30*time.Minute)) {
+		t.Fatalf("interval next=%v", next)
+	}
+	daily := model.Source{Enabled: true, RefreshPolicy: model.RefreshDaily, DailyAt: "04:00"}
+	next = env.svc.computeNext(daily, now, true)
+	want := time.Date(2026, 1, 3, 4, 0, 0, 0, env.svc.cfg.Location)
+	if next == nil || !next.Equal(want) {
+		t.Fatalf("daily next=%v, want %v", next, want)
+	}
+}
+
+func mustNewService(t *testing.T, cfg config.Config, dir string, logger *slog.Logger) *Service {
+	t.Helper()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := New(cfg, st, logger, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc
+}
+
+func boolPtr(value bool) *bool { return &value }
+
+func TestFailedRefreshKeepsLastKnownGood(t *testing.T) {
+	env := newTestEnv(t, "")
+	alive := env.liveProxy(t)
+	var fail atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() {
+			http.Error(w, "provider down", http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "text/yaml")
+		fmt.Fprintf(w, "proxies:\n  - name: \"🇭🇰 香港 01\"\n    type: socks5\n    server: 127.0.0.1\n    port: %d\n", alive)
+	}))
+	defer upstream.Close()
+	env.svc = mustNewService(t, env.cfg, env.dir, env.logger)
+
+	source, err := env.svc.CreateSource(SourceInput{Name: "flaky", URL: upstream.URL, RefreshPolicy: model.RefreshManual})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.waitSource(t, source.ID)
+	profile, err := env.svc.CreateProfile(ProfileInput{Name: "p", SourceIDs: []string{source.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := env.svc.SubscriptionByToken(context.Background(), profile.Token)
+	if err != nil || len(first.Result.Nodes) != 1 {
+		t.Fatalf("first subscription: n=%d err=%v", len(first.Result.Nodes), err)
+	}
+
+	fail.Store(true)
+	if _, err := env.svc.RefreshSource(context.Background(), source.ID, true); err == nil {
+		t.Fatal("expected refresh error")
+	}
+	updated, err := env.svc.FindSource(source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.LastError == "" || updated.ProxyCount != 1 || updated.LastSuccessAt == nil {
+		t.Fatalf("source after failure=%#v", updated)
+	}
+	second, err := env.svc.SubscriptionByToken(context.Background(), profile.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Result.Nodes) != 1 {
+		t.Fatalf("last known good was lost: %d nodes", len(second.Result.Nodes))
+	}
+}
+
+func TestExpiredSourcePausesAutomaticRefresh(t *testing.T) {
+	env := newTestEnv(t, "")
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Subscription-Userinfo", "upload=0; download=0; total=0; expire=1")
+		w.Header().Set("Content-Type", "text/yaml")
+		_, _ = io.WriteString(w, "proxies:\n  - name: \"🇭🇰 香港 01\"\n    type: ss\n    server: 1.1.1.1\n    port: 443\n")
+	}))
+	defer upstream.Close()
+	env.svc = mustNewService(t, env.cfg, env.dir, env.logger)
+	source, err := env.svc.CreateSource(SourceInput{Name: "expired", URL: upstream.URL, RefreshPolicy: model.RefreshInterval, IntervalMinutes: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := env.waitSource(t, source.ID)
+	if updated.ExpiresAt == nil || !updated.Expired(time.Now()) {
+		t.Fatalf("expiry not parsed: %#v", updated.ExpiresAt)
+	}
+	if updated.NextRefreshAt != nil {
+		t.Fatalf("expired source should have no next refresh: %v", updated.NextRefreshAt)
+	}
+	if _, err := env.svc.RefreshSource(context.Background(), source.ID, false); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("automatic refresh of expired source error=%v", err)
+	}
+	if _, err := env.svc.RefreshSource(context.Background(), source.ID, true); err != nil {
+		t.Fatalf("forced refresh error=%v", err)
+	}
+}

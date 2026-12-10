@@ -1,0 +1,9 @@
+.git
+.github
+.cache
+.refs
+.tmp
+data
+bin
+*.log
+coverage.out

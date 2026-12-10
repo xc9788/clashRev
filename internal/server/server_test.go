@@ -1,0 +1,258 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"clashrev/internal/config"
+	"clashrev/internal/service"
+	"clashrev/internal/store"
+	"clashrev/web"
+)
+
+func TestHTTPAuthStaticAndSubscription(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	alivePort := listener.Addr().(*net.TCPAddr).Port
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/yaml")
+		w.Header().Set("Subscription-Userinfo", "upload=1; download=2; total=100; expire=1893456000")
+		fmt.Fprintf(w, "proxies:\n  - name: \"🇭🇰 香港 01\"\n    type: socks5\n    server: 127.0.0.1\n    port: %d\n  - name: \"🇯🇵 日本 Dead\"\n    type: vmess\n    server: 127.0.0.1\n    port: 1\n    uuid: 11111111-1111-1111-1111-111111111111\n", alivePort)
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	cfg := config.Config{
+		Addr: "127.0.0.1:0", DataDir: dir, AdminToken: "top-secret", UserAgent: "test",
+		FetchTimeout: 3 * time.Second, ProbeTimeout: 400 * time.Millisecond, ProbeConcurrency: 4,
+		ProbeTTL: time.Minute, ProbeWait: 3 * time.Second, HealthInterval: time.Minute,
+		SchedulerInterval: 15 * time.Second, MaxBodyBytes: 2 << 20, Timezone: "Local",
+		Location: time.Local, ShutdownTimeout: time.Second, OnDemandTimeout: 2 * time.Second,
+	}
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := service.New(cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := New(cfg, svc, slog.New(slog.NewTextHandler(io.Discard, nil)), web.FS).Handler()
+	httpServer := httptest.NewServer(handler)
+	defer httpServer.Close()
+
+	// Static UI is public and carries hardening headers.
+	response, err := http.Get(httpServer.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != 200 || !bytes.Contains(body, []byte("ClashRev")) {
+		t.Fatalf("GET / status=%d body=%q", response.StatusCode, string(body[:min(len(body), 120)]))
+	}
+	if response.Header.Get("Content-Security-Policy") == "" || response.Header.Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("security headers missing: %#v", response.Header)
+	}
+	if response, err = http.Get(httpServer.URL + "/healthz"); err != nil || response.StatusCode != 200 {
+		t.Fatalf("healthz: %v %v", err, response)
+	} else {
+		response.Body.Close()
+	}
+
+	// API requires the admin token.
+	response, err = http.Get(httpServer.URL + "/api/bootstrap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthorized bootstrap status=%d", response.StatusCode)
+	}
+
+	// JSON endpoints reject form/text bodies, which also mitigates CSRF.
+	request, _ := http.NewRequest(http.MethodPost, httpServer.URL+"/api/sources", strings.NewReader(`{"url":"https://example.com"}`))
+	request.Header.Set("Content-Type", "text/plain")
+	request.Header.Set("Authorization", "Bearer top-secret")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("text/plain create status=%d", response.StatusCode)
+	}
+
+	// Create a source with the bearer token.
+	sourcePayload := fmt.Sprintf(`{"name":"test","url":%q,"refresh_policy":"interval","interval_minutes":60}`, upstream.URL)
+	request, _ = http.NewRequest(http.MethodPost, httpServer.URL+"/api/sources", strings.NewReader(sourcePayload))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer top-secret")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusCreated {
+		data, _ := io.ReadAll(response.Body)
+		t.Fatalf("create source status=%d body=%s", response.StatusCode, data)
+	}
+	var created struct {
+		Source struct {
+			ID string `json:"id"`
+		} `json:"source"`
+	}
+	_ = json.NewDecoder(response.Body).Decode(&created)
+	response.Body.Close()
+	if created.Source.ID == "" {
+		t.Fatal("source id empty")
+	}
+
+	// Wait for the background fetch and create a profile.
+	var bootstrap struct {
+		Sources []struct {
+			ID         string `json:"id"`
+			ProxyCount int    `json:"proxy_count"`
+			AliveCount int    `json:"alive_count"`
+		} `json:"sources"`
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		request, _ = http.NewRequest(http.MethodGet, httpServer.URL+"/api/bootstrap", nil)
+		request.Header.Set("X-Admin-Token", "top-secret")
+		response, err = http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = json.NewDecoder(response.Body).Decode(&bootstrap)
+		response.Body.Close()
+		if len(bootstrap.Sources) == 1 && bootstrap.Sources[0].ProxyCount > 0 {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if len(bootstrap.Sources) != 1 || bootstrap.Sources[0].ProxyCount != 2 {
+		t.Fatalf("source not fetched: %#v", bootstrap)
+	}
+
+	profilePayload := fmt.Sprintf(`{"name":"输出","source_ids":[%q],"group_mode":"region","only_alive":true,"client_update_hours":6}`, created.Source.ID)
+	request, _ = http.NewRequest(http.MethodPost, httpServer.URL+"/api/profiles", strings.NewReader(profilePayload))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Admin-Token", "top-secret")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusCreated {
+		data, _ := io.ReadAll(response.Body)
+		t.Fatalf("create profile status=%d body=%s", response.StatusCode, data)
+	}
+	var createdProfile struct {
+		Profile struct {
+			ID    string `json:"id"`
+			Token string `json:"token"`
+		} `json:"profile"`
+	}
+	_ = json.NewDecoder(response.Body).Decode(&createdProfile)
+	response.Body.Close()
+	if createdProfile.Profile.Token == "" {
+		t.Fatal("profile token empty")
+	}
+
+	// Public subscription needs no admin token.
+	response, err = http.Get(httpServer.URL + "/sub/" + createdProfile.Profile.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subBody, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != 200 {
+		t.Fatalf("subscription status=%d body=%s", response.StatusCode, subBody)
+	}
+	if !strings.Contains(string(subBody), "香港 01") || strings.Contains(string(subBody), "日本 Dead") {
+		t.Fatalf("unexpected subscription:\n%s", subBody)
+	}
+	if response.Header.Get("Profile-Update-Interval") != "6" {
+		t.Fatalf("profile update header=%q", response.Header.Get("Profile-Update-Interval"))
+	}
+	if !strings.Contains(response.Header.Get("Subscription-Userinfo"), "total=100") {
+		t.Fatalf("userinfo header=%q", response.Header.Get("Subscription-Userinfo"))
+	}
+	if response.Header.Get("X-ClashRev-Nodes") != "1" {
+		t.Fatalf("node header=%q", response.Header.Get("X-ClashRev-Nodes"))
+	}
+
+	// Invalid token is a 404, not an auth challenge.
+	response, err = http.Get(httpServer.URL + "/sub/not-a-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusNotFound {
+		t.Fatalf("invalid token status=%d", response.StatusCode)
+	}
+
+	// Admin config download uses a filename* header with the Chinese name.
+	request, _ = http.NewRequest(http.MethodGet, httpServer.URL+"/api/profiles/"+createdProfile.Profile.ID+"/config", nil)
+	request.Header.Set("Authorization", "Bearer top-secret")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	disposition := response.Header.Get("Content-Disposition")
+	if response.StatusCode != 200 || !strings.Contains(disposition, "filename*=UTF-8''") || !strings.Contains(disposition, `filename="clashrev.yaml"`) {
+		t.Fatalf("config download status=%d disposition=%q", response.StatusCode, disposition)
+	}
+
+	// Unknown API route remains JSON.
+	request, _ = http.NewRequest(http.MethodGet, httpServer.URL+"/api/missing", nil)
+	request.Header.Set("Authorization", "Bearer top-secret")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusNotFound || !strings.HasPrefix(response.Header.Get("Content-Type"), "application/json") {
+		t.Fatalf("unknown api status=%d type=%q", response.StatusCode, response.Header.Get("Content-Type"))
+	}
+}
+
+func TestRedactPath(t *testing.T) {
+	if got := redactPath("/sub/secret-token"); got != "/sub/[redacted]" {
+		t.Fatalf("redact=%q", got)
+	}
+	if got := redactPath("/sub/secret-token/meta"); got != "/sub/[redacted]/meta" {
+		t.Fatalf("redact=%q", got)
+	}
+	if got := redactPath("/api/bootstrap"); got != "/api/bootstrap" {
+		t.Fatalf("redact=%q", got)
+	}
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

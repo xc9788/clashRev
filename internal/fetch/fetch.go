@@ -1,0 +1,257 @@
+// Package fetch retrieves upstream subscriptions with conditional requests,
+// response limits and expiry metadata parsing.
+package fetch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"clashrev/internal/model"
+)
+
+// Result is a successful HTTP fetch (including 304 responses).
+type Result struct {
+	Body         []byte
+	Status       int
+	ETag         string
+	LastModified string
+	ContentType  string
+	NotModified  bool
+	UserInfo     *model.SubscriptionUserInfo
+	UpdateHours  int
+	ExpiresAt    *time.Time
+}
+
+// Client is a subscription HTTP client.
+type Client struct {
+	http     *http.Client
+	maxBytes int64
+	ua       string
+}
+
+// New builds a client. Redirects are limited to five hops and the transport
+// uses standard proxy environment variables.
+func New(timeout time.Duration, maxBytes int64, userAgent string) *Client {
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   minDuration(timeout, 10*time.Second),
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		ExpectContinueTimeout: time.Second,
+	}
+	return &Client{
+		http: &http.Client{
+			Transport: transport,
+			Timeout:   timeout,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return errors.New("too many redirects")
+				}
+				if len(via) > 0 && !sameHost(via[0].URL, req.URL) {
+					// Never forward credentials supplied by the user to a
+					// different host. Go already strips Authorization/Cookie,
+					// but custom API-key headers would otherwise leak.
+					for key := range req.Header {
+						switch http.CanonicalHeaderKey(key) {
+						case "User-Agent", "Accept", "Accept-Encoding":
+						default:
+							req.Header.Del(key)
+						}
+					}
+				}
+				return nil
+			},
+		},
+		maxBytes: maxBytes,
+		ua:       userAgent,
+	}
+}
+
+// Fetch downloads one subscription. etag and lastModified enable a conditional
+// GET; a 304 result has NotModified=true and no body.
+func (c *Client) Fetch(ctx context.Context, rawURL string, headers map[string]string, etag, lastModified string) (*Result, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, errors.New("订阅地址必须是有效的 http/https URL")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("构造请求失败: %w", err)
+	}
+	req.Header.Set("User-Agent", c.ua)
+	req.Header.Set("Accept", "application/yaml, text/yaml, text/plain, application/octet-stream, */*")
+	for key, value := range headers {
+		if isForbiddenHeader(key) || strings.TrimSpace(value) == "" {
+			continue
+		}
+		req.Header.Set(key, value)
+	}
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
+	if lastModified != "" {
+		req.Header.Set("If-Modified-Since", lastModified)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, friendlyHTTPError(err)
+	}
+	defer resp.Body.Close()
+
+	result := &Result{
+		Status:       resp.StatusCode,
+		ETag:         resp.Header.Get("ETag"),
+		LastModified: resp.Header.Get("Last-Modified"),
+		ContentType:  resp.Header.Get("Content-Type"),
+	}
+	result.UserInfo = ParseUserInfo(resp.Header.Get("Subscription-Userinfo"))
+	result.UpdateHours = parseUpdateInterval(resp.Header)
+	if result.UserInfo != nil && result.UserInfo.Expire > 0 {
+		t := time.Unix(result.UserInfo.Expire, 0)
+		result.ExpiresAt = &t
+	}
+
+	if resp.StatusCode == http.StatusNotModified {
+		result.NotModified = true
+		return result, nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// Never echo an arbitrary upstream body: some providers reflect the
+		// token-bearing subscription URL in their error pages.
+		if resp.StatusCode == http.StatusForbidden {
+			return nil, errors.New("上游返回 HTTP 403：机场可能按 User-Agent 限制订阅格式，请在“高级 → 自定义请求头”中尝试 mihomo/1.18.0 或 clash-verge/v2.2.3")
+		}
+		return nil, fmt.Errorf("上游返回 HTTP %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, c.maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("读取订阅内容失败: %w", err)
+	}
+	if int64(len(body)) > c.maxBytes {
+		return nil, fmt.Errorf("订阅体超过 %d MiB 限制", c.maxBytes>>20)
+	}
+	if len(body) == 0 {
+		return nil, errors.New("上游返回了空响应")
+	}
+	result.Body = body
+	return result, nil
+}
+
+// ParseUserInfo parses "upload=1; download=2; total=3; expire=4".
+func ParseUserInfo(raw string) *model.SubscriptionUserInfo {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	info := &model.SubscriptionUserInfo{}
+	found := false
+	for _, part := range strings.Split(raw, ";") {
+		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		value, err := strconv.ParseInt(strings.TrimSpace(kv[1]), 10, 64)
+		if err != nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(kv[0])) {
+		case "upload":
+			info.Upload = value
+			found = true
+		case "download":
+			info.Download = value
+			found = true
+		case "total":
+			info.Total = value
+			found = true
+		case "expire":
+			info.Expire = value
+			found = true
+		}
+	}
+	if !found {
+		return nil
+	}
+	return info
+}
+
+func parseUpdateInterval(header http.Header) int {
+	for _, key := range []string{"Profile-Update-Interval", "X-Profile-Update-Interval"} {
+		raw := strings.TrimSpace(header.Get(key))
+		if raw == "" {
+			continue
+		}
+		// The de-facto header is expressed in hours.
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 && v <= 24*30 {
+			return v
+		}
+	}
+	return 0
+}
+
+func isForbiddenHeader(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "host", "content-length", "transfer-encoding", "connection", "proxy-connection", "upgrade":
+		return true
+	}
+	return false
+}
+
+func friendlyHTTPError(err error) error {
+	// *url.Error includes the full request URL (and therefore the token) in
+	// Error(). Unwrap before constructing any user-visible message.
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		err = urlErr.Err
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return errors.New("拉取订阅超时")
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return errors.New("无法解析订阅域名")
+	}
+	if errors.Is(err, context.Canceled) {
+		return errors.New("拉取订阅已取消")
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "certificate") || strings.Contains(msg, "tls") || strings.Contains(msg, "x509") {
+		return errors.New("TLS 握手失败，请检查证书或系统时间")
+	}
+	if strings.Contains(msg, "connection refused") {
+		return errors.New("订阅服务器拒绝连接")
+	}
+	if strings.Contains(msg, "no such host") {
+		return errors.New("无法解析订阅域名")
+	}
+	return errors.New("拉取订阅失败，请检查网络与订阅地址")
+}
+
+func sameHost(a, b *url.URL) bool {
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
+}
+
+func minDuration(a, b time.Duration) time.Duration {
+	if a < b {
+		return a
+	}
+	return b
+}

@@ -1,0 +1,18 @@
+# runtime data (contains subscription tokens and node credentials)
+/data/
+/data-*/
+*.log
+.env
+
+# build output and local caches
+/bin/
+/.cache/
+/.tmp/
+/.refs/
+coverage.out
+*.test
+
+# editor / OS
+.DS_Store
+.idea/
+.vscode/

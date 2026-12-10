@@ -1,0 +1,1495 @@
+(() => {
+  "use strict";
+
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+  const STORAGE_KEY = "clashrev_admin_token";
+  const TABS = ["dashboard", "sources", "profiles", "health"];
+  const PAGE_META = {
+    dashboard: ["CONTROL ROOM", "总览"],
+    sources: ["UPSTREAM SOURCES", "订阅源"],
+    profiles: ["STABLE ENDPOINTS", "输出订阅"],
+    health: ["LIVENESS MATRIX", "节点健康"],
+  };
+  const GROUP_LABELS = {
+    region: "按国家/地区分组",
+    region_auto: "地区自动测速组",
+    global: "不按地区分组",
+  };
+  const POLICY_LABELS = {
+    interval: "固定间隔",
+    daily: "每日定时",
+    on_demand: "按需刷新",
+    manual: "仅手动",
+  };
+  const SOURCE_STATUS_LABELS = {
+    ok: "正常",
+    pending: "待拉取",
+    error: "异常",
+    expired: "已过期",
+    disabled: "已停用",
+    stale: "待刷新",
+  };
+  const STATUS_LABELS = {
+    alive: "可用",
+    dead: "不可用",
+    unverified: "未验证",
+    pending: "待检测",
+    ok: "正常",
+    success: "成功",
+    warn: "注意",
+    error: "异常",
+  };
+
+  const ICONS = {
+    plus: `<svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>`,
+    refresh: `<svg class="icon" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.7"/><path d="M20 4v7h-7"/></svg>`,
+    pulse: `<svg class="icon" viewBox="0 0 24 24"><path d="M3 12h4l2.2-6 4.4 12L16.2 12H21"/></svg>`,
+    copy: `<svg class="icon" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>`,
+    external: `<svg class="icon" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>`,
+    edit: `<svg class="icon" viewBox="0 0 24 24"><path d="m4 16-.7 4.7L8 20l11-11a2.8 2.8 0 0 0-4-4z"/><path d="m13.5 6.5 4 4"/></svg>`,
+    trash: `<svg class="icon" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/><path d="M10 11v5M14 11v5"/></svg>`,
+    download: `<svg class="icon" viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 19h16"/></svg>`,
+    alert: `<svg class="icon" viewBox="0 0 24 24"><path d="M12 3 2.8 20h18.4z"/><path d="M12 9v5M12 17.2v.1"/></svg>`,
+    search: `<svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>`,
+    database: `<svg class="icon" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/><path d="M4 11.5v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>`,
+    stack: `<svg class="icon" viewBox="0 0 24 24"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4H17l3 3v10.5a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5z"/><path d="M8 9h7M8 13h7M8 17h4"/></svg>`,
+    globe: `<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>`,
+    check: `<svg class="icon" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg>`,
+    close: `<svg class="icon" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>`,
+    play: `<svg class="icon" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></svg>`,
+    shield: `<svg class="icon" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 3 8.4 7 10 4-1.6 7-5.4 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg>`,
+  };
+
+  const state = {
+    data: null,
+    tab: "dashboard",
+    adminToken: sessionStorage.getItem(STORAGE_KEY) || "",
+    modalOpen: false,
+    modalOnClose: null,
+    confirmResolve: null,
+    nodeInventory: null,
+    countrySnapshot: null,
+    nodesLoading: false,
+    countryLoading: false,
+    nodesSeq: 0,
+    nodeFilter: { q: "", source_id: "", country: "", status: "", limit: 500 },
+    searchTimer: null,
+    pollTimer: null,
+    refreshingAll: false,
+  };
+
+  class UnauthorizedError extends Error {}
+
+  document.addEventListener("DOMContentLoaded", init);
+
+  async function init() {
+    bindEvents();
+    const hash = location.hash.replace(/^#/, "");
+    if (TABS.includes(hash)) state.tab = hash;
+    await boot();
+    state.pollTimer = window.setInterval(() => {
+      if (!document.hidden && !state.modalOpen && !$("#login-screen:not([hidden])")) {
+        loadData({ silent: true });
+      }
+    }, 20000);
+  }
+
+  async function boot() {
+    try {
+      await loadData({ silent: false });
+      hideLogin();
+    } catch (error) {
+      if (error instanceof UnauthorizedError) {
+        showLogin(state.adminToken ? "管理令牌无效或已变更，请重新输入。" : "");
+        return;
+      }
+      renderFatal(error);
+    }
+  }
+
+  async function loadData({ silent }) {
+    const data = await api("/api/bootstrap");
+    state.data = data;
+    updateChrome();
+    if (!silent || (!state.modalOpen && !document.activeElement?.matches("input, textarea, select"))) {
+      renderApp();
+    }
+    if (!state.modalOpen) {
+      loadCountrySnapshot();
+    }
+    if (state.tab === "health" && !state.nodeInventory && !state.nodesLoading) {
+      loadNodes();
+    }
+  }
+
+  async function api(path, options = {}) {
+    const headers = new Headers(options.headers || {});
+    headers.set("Accept", "application/json");
+    if (options.body && typeof options.body !== "string") {
+      headers.set("Content-Type", "application/json");
+      options.body = JSON.stringify(options.body);
+    }
+    if (state.adminToken) headers.set("X-Admin-Token", state.adminToken);
+    let response;
+    try {
+      response = await fetch(path, { ...options, headers });
+    } catch (error) {
+      throw new Error("无法连接本地服务，请确认 ClashRev 正在运行。");
+    }
+    const text = await response.text();
+    let payload = null;
+    if (text) {
+      try {
+        payload = JSON.parse(text);
+      } catch {
+        payload = null;
+      }
+    }
+    if (response.status === 401) {
+      throw new UnauthorizedError("unauthorized");
+    }
+    if (!response.ok) {
+      const message = payload?.error?.message || `请求失败（HTTP ${response.status}）`;
+      throw new Error(message);
+    }
+    return payload;
+  }
+
+  function bindEvents() {
+    $$(".nav-item").forEach((button) => {
+      button.addEventListener("click", () => switchTab(button.dataset.tab));
+    });
+    document.addEventListener("click", handleActionClick);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && state.modalOpen) closeModal();
+    });
+    $("#login-form").addEventListener("submit", handleLogin);
+    $("#logout-btn").addEventListener("click", logout);
+    document.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-health-status]");
+      if (!button) return;
+      state.nodeFilter.status = button.dataset.healthStatus || "";
+      $$("[data-health-status]").forEach((item) => item.classList.toggle("is-active", item === button));
+      loadNodes();
+    });
+    window.addEventListener("hashchange", () => {
+      const tab = location.hash.replace(/^#/, "");
+      if (TABS.includes(tab) && tab !== state.tab) {
+        state.tab = tab;
+        renderApp();
+        updateNav();
+        if (tab === "health") loadNodes();
+      }
+    });
+    document.addEventListener("input", (event) => {
+      if (event.target.matches("[data-health-search]")) {
+        state.nodeFilter.q = event.target.value;
+        clearTimeout(state.searchTimer);
+        state.searchTimer = window.setTimeout(loadNodes, 280);
+      }
+      if (event.target.matches("[data-health-status]")) {
+        state.nodeFilter.status = event.target.value;
+        loadNodes();
+      }
+    });
+    document.addEventListener("change", (event) => {
+    });
+  }
+
+  function switchTab(tab) {
+    if (!TABS.includes(tab) || state.tab === tab) return;
+    state.tab = tab;
+    history.replaceState(null, "", `#${tab}`);
+    updateNav();
+    updatePageTitle();
+    renderApp();
+    if (tab === "health") {
+      loadNodes();
+    }
+  }
+
+  function updateNav() {
+    $$(".nav-item").forEach((button) => {
+      button.classList.toggle("is-active", button.dataset.tab === state.tab);
+    });
+  }
+
+  function updatePageTitle() {
+    const [eyebrow, title] = PAGE_META[state.tab] || PAGE_META.dashboard;
+    $("#page-eyebrow").textContent = eyebrow;
+    $("#page-title").textContent = title;
+  }
+
+  function updateChrome() {
+    const data = state.data;
+    if (!data) return;
+    $("#nav-source-count").textContent = data.overview.sources;
+    $("#nav-profile-count").textContent = data.overview.profiles;
+    $("#sidebar-version").textContent = `v${data.settings.version || "dev"}`;
+    $("#footer-runtime").textContent = `纯 Go · ${data.settings.timezone} · v${data.settings.version || "dev"}`;
+    $("#logout-btn").hidden = !data.settings.admin_required;
+    const chip = $("#live-chip");
+    if (data.overview.sources_error > 0 || data.overview.sources_expired > 0) {
+      chip.innerHTML = `<span class="status-dot is-warn"></span><span>${data.overview.sources_error + data.overview.sources_expired} 个源需关注</span>`;
+      chip.classList.add("is-warn");
+    } else {
+      chip.innerHTML = `<span class="status-dot is-live"></span><span>服务在线</span>`;
+      chip.classList.remove("is-warn");
+    }
+    updatePageTitle();
+  }
+
+  function renderApp() {
+    if (!state.data) return;
+    updateChrome();
+    updateNav();
+    const content = $("#content");
+    if (state.tab === "dashboard") content.innerHTML = dashboardTemplate();
+    else if (state.tab === "sources") content.innerHTML = sourcesTemplate();
+    else if (state.tab === "profiles") content.innerHTML = profilesTemplate();
+    else {
+      content.innerHTML = healthTemplate();
+      renderHealthDynamic();
+    }
+  }
+
+  function renderFatal(error) {
+    $("#app").hidden = false;
+    $("#login-screen").hidden = true;
+    $("#content").innerHTML = `
+      <div class="empty-state">
+        <span class="empty-icon">${ICONS.alert}</span>
+        <h3>无法加载控制台</h3>
+        <p>${esc(error?.message || "未知错误")}</p>
+        <button class="btn btn-primary" data-action="retry" type="button">重新连接</button>
+      </div>`;
+  }
+
+  /* ---------------- templates ---------------- */
+
+  function dashboardTemplate() {
+    const { overview, sources, profiles, events } = state.data;
+    const enabledSources = sources.filter((source) => source.enabled).length;
+    const readyProfiles = profiles.filter((profile) => profile.enabled && profile.ready).length;
+    const healthRate = overview.nodes ? Math.round((overview.alive / overview.nodes) * 100) : 0;
+    const lastRefresh = overview.last_refresh_at ? relTime(overview.last_refresh_at) : "尚未同步";
+    const sourceRows = sources.slice(0, 4).map(miniSourceRow).join("");
+    const eventRows = events.slice(0, 5).map(eventRow).join("");
+    const countryData = state.countrySnapshot || state.nodeInventory;
+    const countries = (countryData?.countries || []).filter((country) => country.alive > 0).slice(0, 7);
+
+    return `
+      <section class="hero">
+        <div class="hero-copy">
+          <div class="hero-status"><span class="status-dot is-live"></span> LOCAL ENGINE / READY</div>
+          <h2>把多个订阅，<br>整理成<em>一条稳定地址</em>。</h2>
+          <p>聚合你的 Clash 订阅，过滤掉不可用节点，按国家/地区自动分组。输出地址保持不变，节点、地区和策略组在后台自动更新。</p>
+          <div class="hero-meta">
+            <span>最近同步 <b>${esc(lastRefresh)}</b></span>
+            <span>存活率 <b>${healthRate}%</b></span>
+            <span>覆盖地区 <b>${overview.regions}</b></span>
+          </div>
+        </div>
+        <div class="hero-actions">
+          <button class="btn btn-primary" data-action="add-source" type="button"><span>添加订阅源</span>${ICONS.plus}</button>
+          <button class="btn" data-action="add-profile" type="button"><span>创建输出订阅</span>${ICONS.stack}</button>
+          <button class="btn btn-ghost" data-action="open-health" type="button"><span>查看节点矩阵</span>${ICONS.pulse}</button>
+        </div>
+      </section>
+
+      <div class="stats-grid">
+        ${statCard("订阅源", overview.sources, `${enabledSources} 个启用`, `${overview.sources_error} 异常 · ${overview.sources_expired} 过期`, ICONS.database, "")}
+        ${statCard("存活节点", overview.alive, `共 ${overview.nodes} 个`, `${overview.dead} 不可用 · ${overview.unverified} 未验证`, ICONS.pulse, "is-blue")}
+        ${statCard("输出订阅", overview.profiles, `${readyProfiles} 个就绪`, `${overview.profiles_enabled} 个启用中`, ICONS.stack, "is-purple")}
+        ${statCard("覆盖地区", overview.regions, "按节点名称识别", `${overview.pending} 个节点待检测`, ICONS.globe, "is-amber")}
+      </div>
+
+      <div class="layout-2">
+        <section class="panel">
+          <div class="panel-head">
+            <div><h3>订阅源状态</h3><p>最近一次拉取与节点存活概况</p></div>
+            <button class="btn btn-small" data-action="open-sources" type="button">管理</button>
+          </div>
+          <div class="panel-body">
+            ${sourceRows || emptyInline("还没有订阅源", "先添加一个 Clash 订阅地址，ClashRev 会自动拉取并检测节点。", "add-source", "添加订阅源")}
+          </div>
+        </section>
+        <section class="panel">
+          <div class="panel-head">
+            <div><h3>最近动态</h3><p>刷新、检测与配置操作</p></div>
+          </div>
+          <div class="panel-body">
+            ${eventRows || `<p class="form-note">尚无运行记录。添加订阅源后，这里会展示刷新和检测日志。</p>`}
+          </div>
+        </section>
+      </div>
+
+      <div class="layout-2">
+        <section class="panel">
+          <div class="panel-head">
+            <div><h3>地区覆盖</h3><p>存活节点的地区分布，最多展示 7 个</p></div>
+            <span class="badge blue">${overview.regions} regions</span>
+          </div>
+          <div class="panel-body">
+            ${countryBars(countries)}
+          </div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><div><h3>工作流</h3><p>从订阅地址到可导入配置</p></div></div>
+          <div class="panel-body">
+            <div class="steps">
+              <div class="step"><span class="step-num">01</span><h4>接入源</h4><p>支持一个或多个带 token 的 Clash 订阅，按策略自动刷新。</p></div>
+              <div class="step"><span class="step-num">02</span><h4>筛选存活</h4><p>TCP 探测节点，只把通过的节点写入输出配置。</p></div>
+              <div class="step"><span class="step-num">03</span><h4>稳定输出</h4><p>按国家/地区分组，复制订阅地址到 Clash 客户端。</p></div>
+            </div>
+          </div>
+        </section>
+      </div>`;
+  }
+
+  function statCard(label, value, foot, note, icon, extra) {
+    return `
+      <article class="stat ${extra}">
+        <div class="stat-label"><span>${esc(label)}</span>${icon}</div>
+        <div class="stat-value">${fmtNumber(value)}<small>${esc(label === "存活节点" ? "nodes" : label === "覆盖地区" ? "regions" : "")}</small></div>
+        <div class="stat-foot"><b>${esc(foot)}</b> · ${esc(note)}</div>
+      </article>`;
+  }
+
+  function miniSourceRow(source) {
+    const initial = (source.name || "?").trim().slice(0, 1).toUpperCase();
+    return `
+      <div class="mini-row">
+        <span class="mini-avatar">${esc(initial)}</span>
+        <div class="mini-main">
+          <strong>${esc(source.name)}</strong>
+          <small>${esc(urlHost(source.url))} · ${esc(POLICY_LABELS[source.refresh_policy] || source.refresh_policy)}</small>
+        </div>
+        <div class="mini-value"><b>${source.alive_count}</b> / ${source.health_total || source.proxy_count || 0}</div>
+        ${statusBadge(source.status, SOURCE_STATUS_LABELS)}
+      </div>`;
+  }
+
+  function eventRow(event) {
+    return `
+      <div class="event-row">
+        <span class="event-mark ${esc(event.level)}"></span>
+        <div class="event-main">
+          <p>${esc(event.message)}</p>
+          <time>${esc(relTime(event.at))}</time>
+        </div>
+      </div>`;
+  }
+
+  function countryBars(countries) {
+    if (!countries.length) {
+      return `<p class="form-note">${state.countrySnapshot ? "暂无可统计的地区数据。添加订阅源并运行健康检测后会显示。" : "正在读取地区分布…"}</p>`;
+    }
+    const max = Math.max(...countries.map((country) => country.alive || 0), 1);
+    return `<div class="country-bars">${countries.map((country) => {
+      const width = country.alive ? Math.max(4, Math.round((country.alive / max) * 100)) : 0;
+      return `
+        <div class="country-bar-row">
+          <span class="country-bar-name">${esc(country.flag || "🌐")} ${esc(country.name)}</span>
+          <span class="country-bar-track"><i style="width:${width}%"></i></span>
+          <span class="country-bar-value"><b>${country.alive}</b>/${country.total}</span>
+        </div>`;
+    }).join("")}</div>`;
+  }
+
+  function sourcesTemplate() {
+    const { sources } = state.data;
+    return `
+      <div class="section-head">
+        <div><h2>订阅源</h2><p>接入带 token 的 Clash 订阅地址，按固定间隔、每日定时或按需刷新。</p></div>
+        <button class="btn btn-primary" data-action="add-source" type="button">${ICONS.plus} 添加订阅源</button>
+      </div>
+      ${sources.length ? `<div class="card-grid">${sources.map(sourceCard).join("")}</div>` : `
+        <div class="empty-state">
+          <span class="empty-icon">${ICONS.database}</span>
+          <h3>还没有订阅源</h3>
+          <p>粘贴机场提供的 Clash 订阅地址。ClashRev 会保留最近一次成功拉取的节点，源临时不可用时不会清空输出。</p>
+          <button class="btn btn-primary" data-action="add-source" type="button">${ICONS.plus} 添加第一个订阅源</button>
+        </div>`}`;
+  }
+
+  function sourceCard(source) {
+    const status = source.status || "pending";
+    const displayURL = maskURL(source.url);
+    const policy = POLICY_LABELS[source.refresh_policy] || source.refresh_policy;
+    const expiry = expiryLabel(source.expires_at);
+    const traffic = trafficLabel(source.user_info);
+    const next = source.next_refresh_at ? relTime(source.next_refresh_at) : (source.refresh_policy === "manual" ? "仅手动" : "按需");
+    return `
+      <article class="entity-card status-${esc(status)}">
+        <div class="card-top">
+          <div class="card-title">
+            <h3 title="${esc(source.name)}">${esc(source.name)}</h3>
+            <p title="${esc(source.url)}">${esc(displayURL)}</p>
+          </div>
+          <div class="card-actions">
+            <button class="icon-btn" data-action="refresh-source" data-id="${esc(source.id)}" title="立即刷新" type="button">${ICONS.refresh}</button>
+            <button class="icon-btn" data-action="check-source" data-id="${esc(source.id)}" title="检测节点" type="button">${ICONS.pulse}</button>
+            <button class="icon-btn" data-action="edit-source" data-id="${esc(source.id)}" title="编辑" type="button">${ICONS.edit}</button>
+            <button class="icon-btn danger" data-action="delete-source" data-id="${esc(source.id)}" title="删除" type="button">${ICONS.trash}</button>
+          </div>
+        </div>
+        <div class="chip-row" style="margin-top:10px">
+          ${statusBadge(status, SOURCE_STATUS_LABELS)}
+          <span class="badge">${esc(policy)}${source.refresh_policy === "interval" ? ` · ${source.interval_minutes}m` : source.refresh_policy === "daily" ? ` · ${esc(source.daily_at)}` : ""}</span>
+          ${source.enabled ? "" : `<span class="badge">已停用</span>`}
+        </div>
+        <div class="card-metrics">
+          <div class="metric"><small>节点</small><b>${source.proxy_count || 0}</b></div>
+          <div class="metric"><small>存活</small><b>${source.alive_count}<span> / ${source.health_total || 0}</span></b></div>
+          <div class="metric"><small>被引用</small><b>${source.used_by}<span> cfg</span></b></div>
+        </div>
+        <div class="meta-list">
+          <div class="meta-item"><span>上次同步</span><b>${esc(source.last_success_at ? relTime(source.last_success_at) : "尚未成功")}</b></div>
+          <div class="meta-item"><span>下次刷新</span><b>${esc(next)}</b></div>
+          <div class="meta-item"><span>订阅到期</span><b>${esc(expiry)}</b></div>
+          ${traffic ? `<div class="meta-item"><span>流量</span><b>${esc(traffic)}</b></div>` : ""}
+        </div>
+        ${source.last_error ? `<div class="card-warning">${ICONS.alert}<span title="${esc(source.last_error)}">${esc(truncate(source.last_error, 120))}</span></div>` : ""}
+        <div class="card-foot">
+          <span class="meta">${source.enabled ? "自动刷新已启用" : "自动刷新已停用"}</span>
+          <span class="meta">${esc(source.status === "expired" ? "更新地址后可强制刷新" : source.last_fetch_at ? `拉取于 ${relTime(source.last_fetch_at)}` : "等待首次拉取")}</span>
+        </div>
+      </article>`;
+  }
+
+  function profilesTemplate() {
+    const { profiles } = state.data;
+    return `
+      <div class="section-head">
+        <div><h2>输出订阅</h2><p>每个配置都有独立的稳定 token 地址，可单独选择源、筛选节点和分组方式。</p></div>
+        <button class="btn btn-primary" data-action="add-profile" type="button">${ICONS.plus} 创建输出订阅</button>
+      </div>
+      ${profiles.length ? `<div class="card-grid">${profiles.map(profileCard).join("")}</div>` : `
+        <div class="empty-state">
+          <span class="empty-icon">${ICONS.stack}</span>
+          <h3>还没有输出配置</h3>
+          <p>选择一个或多个订阅源，ClashRev 会生成一条可以导入 Clash / Mihomo 的稳定订阅地址。</p>
+          <button class="btn btn-primary" data-action="add-profile" type="button" ${state.data.sources.length ? "" : "disabled"}>${ICONS.plus} 创建输出配置</button>
+          ${state.data.sources.length ? "" : `<p class="form-note">请先添加订阅源。</p>`}
+        </div>`}`;
+  }
+
+  function profileCard(profile) {
+    const url = subscriptionURL(profile);
+    const status = !profile.enabled ? "disabled" : profile.ready ? "ok" : "pending";
+    const warning = profile.warning;
+    const sourceNames = (profile.source_ids || []).map((id) => state.data.sources.find((source) => source.id === id)?.name).filter(Boolean);
+    return `
+      <article class="entity-card status-${esc(status)}">
+        <div class="card-top">
+          <div class="card-title">
+            <h3>${esc(profile.name)}</h3>
+            <p>${sourceNames.length ? esc(sourceNames.join(" · ")) : "订阅源已移除"}</p>
+          </div>
+          <div class="card-actions">
+            <button class="icon-btn" data-action="preview-profile" data-id="${esc(profile.id)}" title="预览配置" type="button">${ICONS.play}</button>
+            <button class="icon-btn" data-action="edit-profile" data-id="${esc(profile.id)}" title="编辑" type="button">${ICONS.edit}</button>
+            <button class="icon-btn danger" data-action="delete-profile" data-id="${esc(profile.id)}" title="删除" type="button">${ICONS.trash}</button>
+          </div>
+        </div>
+        <div class="sub-box">
+          <code title="${esc(url)}">${esc(url)}</code>
+          <button class="icon-btn" data-action="copy-profile" data-id="${esc(profile.id)}" title="复制订阅地址" type="button">${ICONS.copy}</button>
+          <button class="icon-btn" data-action="open-profile" data-id="${esc(profile.id)}" title="打开订阅" type="button">${ICONS.external}</button>
+        </div>
+        <div class="card-metrics">
+          <div class="metric"><small>可用 / 节点</small><b>${profile.included_count}<span> / ${profile.node_count}</span></b></div>
+          <div class="metric"><small>地区</small><b>${profile.region_count}</b></div>
+          <div class="metric"><small>引用源</small><b>${(profile.source_ids || []).length}</b></div>
+        </div>
+        <div class="chip-row">
+          ${statusBadge(status === "ok" ? "ok" : status, { ok: "就绪", disabled: "已停用", pending: "待检测" })}
+          <span class="badge blue">${esc(GROUP_LABELS[profile.group_mode] || profile.group_mode)}</span>
+          <span class="badge">${profile.only_alive ? "仅存活节点" : "包含全部节点"}</span>
+          <span class="badge">${profile.client_update_hours}h 更新</span>
+        </div>
+        ${warning ? `<div class="card-warning">${ICONS.alert}<span>${esc(warning)}</span></div>` : ""}
+        <div class="card-foot">
+          <span class="meta">${profile.last_served_at ? `最近读取 ${relTime(profile.last_served_at)}` : "尚未被客户端读取"}</span>
+          <div class="chip-row">
+            <button class="btn btn-small btn-soft" data-action="refresh-profile" data-id="${esc(profile.id)}" type="button">${ICONS.refresh} 刷新</button>
+            <button class="btn btn-small" data-action="rotate-profile" data-id="${esc(profile.id)}" type="button">轮换 token</button>
+          </div>
+        </div>
+      </article>`;
+  }
+
+  function healthTemplate() {
+    const sources = state.data.sources;
+    const filter = state.nodeFilter;
+    const statusButtons = [
+      ["", "全部"], ["alive", "可用"], ["dead", "不可用"], ["unverified", "未验证"], ["pending", "待检测"],
+    ].map(([value, label]) => `<button class="${filter.status === value ? "is-active" : ""}" data-health-status="${value}" type="button">${label}</button>`).join("");
+    return `
+      <div class="section-head">
+        <div><h2>节点健康</h2><p>对拉取到的所有节点执行 TCP 可达性检测。UDP-only 协议会被标记为“未验证”。</p></div>
+        <button class="btn btn-primary" data-action="check-all" type="button">${ICONS.pulse} 重新检测全部</button>
+      </div>
+      <div class="health-toolbar">
+        <label class="search">
+          ${ICONS.search}
+          <input type="text" data-health-search placeholder="搜索节点、服务器、来源或协议" value="${esc(filter.q)}" autocomplete="off">
+        </label>
+        <select data-health-source aria-label="按订阅源筛选">
+          <option value="">全部订阅源</option>
+          ${sources.map((source) => `<option value="${esc(source.id)}" ${filter.source_id === source.id ? "selected" : ""}>${esc(source.name)}</option>`).join("")}
+        </select>
+        <div class="segmented" role="group" aria-label="按状态筛选">${statusButtons}</div>
+      </div>
+      <div id="health-dynamic">${healthDynamicTemplate()}</div>`;
+  }
+
+  function renderHealthDynamic() {
+    const target = $("#health-dynamic");
+    if (target) target.innerHTML = healthDynamicTemplate();
+  }
+
+  function healthDynamicTemplate() {
+    if (state.nodesLoading && !state.nodeInventory) {
+      return `<div class="loading-panel" style="min-height:280px"><span class="spinner"></span><p>正在读取节点矩阵…</p></div>`;
+    }
+    const inventory = state.nodeInventory;
+    if (!inventory) {
+      return `<div class="empty-state" style="margin-top:12px"><span class="empty-icon">${ICONS.pulse}</span><h3>节点矩阵为空</h3><p>添加订阅源并等待首次拉取完成，或先运行一次健康检测。</p><button class="btn btn-primary" data-action="refresh-all" type="button">拉取全部订阅</button></div>`;
+    }
+    const countries = inventory.countries || [];
+    const chips = countries.map((country) => `
+      <button class="chip ${state.nodeFilter.country === country.code ? "is-active" : ""}" data-action="filter-country" data-code="${esc(country.code)}" type="button">
+        ${esc(country.flag || "🌐")} ${esc(country.name)} <b>${country.alive}/${country.total}</b>
+      </button>`).join("");
+    return `
+      <div class="health-summary">
+        <div><small>全部节点</small><b>${inventory.total}</b></div>
+        <div class="good"><small>可用</small><b>${inventory.alive}</b></div>
+        <div class="bad"><small>不可用</small><b>${inventory.dead}</b></div>
+        <div class="warn"><small>未验证</small><b>${inventory.unverified}</b></div>
+        <div><small>待检测</small><b>${inventory.pending}</b></div>
+      </div>
+      <div class="country-strip">
+        <button class="chip ${!state.nodeFilter.country ? "is-active" : ""}" data-action="filter-country" data-code="" type="button">全部地区 <b>${inventory.total}</b></button>
+        ${chips}
+      </div>
+      <div class="node-table-wrap">
+        ${nodeTable(inventory)}
+      </div>
+      <div class="table-footer">
+        <span>显示 ${inventory.nodes.length} / ${inventory.matching} 个匹配节点${inventory.matching > inventory.nodes.length ? "（受显示上限约束）" : ""}</span>
+        <span>${state.nodesLoading ? "正在更新…" : `读取于 ${relTime(inventory.generated_at)}`}
+          ${inventory.matching > inventory.nodes.length ? `<button class="text-btn" data-action="load-more-nodes" type="button">加载更多</button>` : ""}
+        </span>
+      </div>`;
+  }
+
+  function nodeTable(inventory) {
+    if (!inventory.nodes.length) {
+      return `<div class="table-empty">没有匹配的节点。尝试清空搜索或切换筛选条件。</div>`;
+    }
+    return `
+      <table class="node-table">
+        <thead><tr><th>状态</th><th>节点</th><th>地区</th><th>来源</th><th>协议</th><th>服务器</th><th>延迟</th><th>检测时间</th></tr></thead>
+        <tbody>
+          ${inventory.nodes.map((node) => {
+            const status = node.alive ? "alive" : node.unverified ? "unverified" : node.checked_at ? "dead" : "pending";
+            const latency = node.latency_ms ? `${node.latency_ms} ms` : "—";
+            const latencyClass = node.latency_ms && node.latency_ms < 200 ? "good" : node.latency_ms < 600 ? "mid" : "bad";
+            return `<tr>
+              <td>${statusBadge(status, STATUS_LABELS)}</td>
+              <td><span class="node-name"><span>${esc(node.name)}</span></span>${node.error ? `<span class="node-sub" title="${esc(node.error)}">${esc(truncate(node.error, 36))}</span>` : ""}</td>
+              <td>${esc(node.country.flag || "🌐")} ${esc(node.country.name)}</td>
+              <td title="${esc(node.source_name)}">${esc(truncate(node.source_name, 16))}</td>
+              <td class="mono">${esc(node.type)}</td>
+              <td class="mono">${esc(node.server)}:${node.port}</td>
+              <td class="latency ${node.alive ? latencyClass : ""}">${latency}</td>
+              <td>${node.checked_at ? esc(relTime(node.checked_at)) : "—"}</td>
+            </tr>`;
+          }).join("")}
+        </tbody>
+      </table>`;
+  }
+
+  function emptyInline(title, description, action, label) {
+    return `
+      <div style="padding:22px 4px;text-align:center">
+        <p style="margin:0 0 5px;color:var(--text);font-size:12px;font-weight:600">${esc(title)}</p>
+        <p style="margin:0 0 13px;color:var(--muted-2);font-size:10.5px">${esc(description)}</p>
+        <button class="btn btn-small btn-soft" data-action="${esc(action)}" type="button">${esc(label)}</button>
+      </div>`;
+  }
+
+  function statusBadge(status, labels) {
+    const label = labels[status] || STATUS_LABELS[status] || status || "未知";
+    return `<span class="badge ${esc(status)}"><span class="status-dot"></span>${esc(label)}</span>`;
+  }
+
+  /* ---------------- modal forms ---------------- */
+
+  function openSourceModal(source) {
+    const editing = Boolean(source);
+    const headers = source?.headers && Object.keys(source.headers).length ? JSON.stringify(source.headers, null, 2) : "";
+    const policy = source?.refresh_policy || "interval";
+    const enabled = source ? source.enabled : true;
+    const html = `
+      <div class="modal-head">
+        <div><h2>${editing ? "编辑订阅源" : "添加订阅源"}</h2><p>${editing ? "保存后可按需立即拉取最新节点。" : "支持 Clash / Mihomo YAML，可携带订阅 token。"}</p></div>
+        <button class="icon-btn modal-close" data-action="close-modal" type="button" aria-label="关闭">${ICONS.close}</button>
+      </div>
+      <form id="source-form">
+        <div class="modal-body">
+          <div class="form-grid">
+            <label class="field span-2"><span>订阅地址 *</span><input name="url" type="text" required spellcheck="false" placeholder="https://example.com/api/v1/client/subscribe?token=..." value="${escAttr(source?.url || "")}"><small>地址含 token 时请妥善保管；数据仅存放在本机 data 目录。</small></label>
+            <label class="field"><span>名称</span><input name="name" type="text" maxlength="80" placeholder="例如：主用机场" value="${escAttr(source?.name || "")}"><small>留空时使用域名。</small></label>
+            <label class="field"><span>刷新策略</span>
+              <select name="refresh_policy">
+                <option value="interval" ${policy === "interval" ? "selected" : ""}>固定间隔</option>
+                <option value="daily" ${policy === "daily" ? "selected" : ""}>每日定时</option>
+                <option value="on_demand" ${policy === "on_demand" ? "selected" : ""}>按需刷新（订阅被读取时）</option>
+                <option value="manual" ${policy === "manual" ? "selected" : ""}>仅手动刷新</option>
+              </select>
+            </label>
+            <label class="field" data-policy-field="interval"><span>刷新间隔（分钟）</span><input name="interval_minutes" type="number" min="1" max="10080" value="${source?.interval_minutes || 60}"><small>建议 30–360 分钟；失败后自动退避重试。</small></label>
+            <label class="field" data-policy-field="daily"><span>每日刷新时间</span><input name="daily_at" type="time" value="${escAttr(source?.daily_at || "04:00")}"><small>使用服务端配置的时区。</small></label>
+            <div class="span-2 switch-row">
+              <div class="switch-copy"><strong>启用自动刷新</strong><small>关闭后仍可手动刷新，输出地址保持有效。</small></div>
+              <label class="switch"><input name="enabled" type="checkbox" ${enabled ? "checked" : ""}><span></span></label>
+            </div>
+            <details class="advanced span-2">
+              <summary>高级：自定义请求头</summary>
+              <label class="field"><span>Headers JSON</span><textarea name="headers" spellcheck="false" placeholder='{"User-Agent": "ClashforWindows/0.20.39"}'>${esc(headers)}</textarea><small>部分机场按 User-Agent 返回不同格式：403 时可尝试 <code>mihomo/1.18.0</code> 或 <code>clash-verge/v2.2.3</code>。Host、Content-Length 等请求头会被忽略。</small></label>
+            </details>
+          </div>
+          <p class="form-error" data-form-error></p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-action="close-modal" type="button">取消</button>
+          <button class="btn btn-primary" type="submit" data-submit>${editing ? "保存修改" : "添加并拉取"}</button>
+        </div>
+      </form>`;
+    openModal(html);
+    const form = $("#source-form");
+    const syncPolicy = () => {
+      const value = form.elements.refresh_policy.value;
+      $$("[data-policy-field]", form).forEach((field) => {
+        field.style.display = field.dataset.policyField === value ? "" : "none";
+      });
+    };
+    form.elements.refresh_policy.addEventListener("change", syncPolicy);
+    syncPolicy();
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const error = $("[data-form-error]", form);
+      error.textContent = "";
+      let headersObject = {};
+      const headersText = form.elements.headers.value.trim();
+      if (headersText) {
+        try {
+          const parsed = JSON.parse(headersText);
+          if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") throw new Error("必须是 JSON 对象");
+          for (const [key, value] of Object.entries(parsed)) {
+            if (typeof value !== "string") throw new Error(`请求头 ${key} 的值必须是字符串`);
+            headersObject[key] = value;
+          }
+        } catch (parseError) {
+          error.textContent = `请求头 JSON 无效：${parseError.message}`;
+          return;
+        }
+      }
+      const payload = {
+        name: form.elements.name.value.trim(),
+        url: form.elements.url.value.trim(),
+        enabled: form.elements.enabled.checked,
+        refresh_policy: form.elements.refresh_policy.value,
+        interval_minutes: Number(form.elements.interval_minutes.value || 60),
+        daily_at: form.elements.daily_at.value || "04:00",
+        headers: headersObject,
+      };
+      if (!/^https?:\/\//i.test(payload.url)) {
+        error.textContent = "订阅地址必须以 http:// 或 https:// 开头。";
+        return;
+      }
+      const submit = $("[data-submit]", form);
+      setBusy(submit, true, editing ? "保存中…" : "添加中…");
+      try {
+        if (editing) await api(`/api/sources/${encodeURIComponent(source.id)}`, { method: "PUT", body: payload });
+        else await api("/api/sources", { method: "POST", body: payload });
+        closeModal();
+        toast(editing ? "订阅源已更新" : "订阅源已添加，正在后台拉取");
+        await loadData({ silent: false });
+        scheduleDataRefresh([1800, 6000, 14000]);
+      } catch (saveError) {
+        error.textContent = saveError.message;
+        if (saveError instanceof UnauthorizedError) handleUnauthorized();
+      } finally {
+        setBusy(submit, false);
+      }
+    });
+    focusModal("[name=url]");
+  }
+
+  function openProfileModal(profile) {
+    const editing = Boolean(profile);
+    const sources = state.data.sources;
+    const selected = new Set(profile?.source_ids || sources.filter((source) => source.enabled).map((source) => source.id));
+    const rules = (profile?.rules || []).join("\n");
+    const placeholder = (state.data.settings.default_rules || []).join("\n");
+    const groupMode = profile?.group_mode || "region";
+    const onlyAlive = profile ? profile.only_alive : true;
+    const allowUnverified = profile ? profile.allow_unverified : false;
+    const enabled = profile ? profile.enabled : true;
+    const html = `
+      <div class="modal-head">
+        <div><h2>${editing ? "编辑输出订阅" : "创建输出订阅"}</h2><p>生成一条稳定的 Clash 订阅地址，节点更新不影响客户端地址。</p></div>
+        <button class="icon-btn modal-close" data-action="close-modal" type="button" aria-label="关闭">${ICONS.close}</button>
+      </div>
+      <form id="profile-form">
+        <div class="modal-body">
+          <div class="form-grid">
+            <label class="field span-2"><span>配置名称 *</span><input name="name" type="text" maxlength="80" required placeholder="例如：日常使用 / 手机" value="${escAttr(profile?.name || "")}"></label>
+            <div class="field span-2">
+              <span>选择订阅源 *</span>
+              <div class="source-checks">
+                ${sources.length ? sources.map((source) => `
+                  <label class="check-row ${source.enabled ? "" : "is-disabled"}">
+                    <input type="checkbox" name="source_ids" value="${escAttr(source.id)}" ${selected.has(source.id) ? "checked" : ""} ${source.enabled ? "" : "disabled"}>
+                    <span class="check-main"><strong>${esc(source.name)}</strong><small>${source.proxy_count || 0} 节点 · ${esc(SOURCE_STATUS_LABELS[source.status] || source.status)}${source.enabled ? "" : " · 已停用"}</small></span>
+                    ${statusBadge(source.status, SOURCE_STATUS_LABELS)}
+                  </label>`).join("") : `<p class="form-note">还没有订阅源，请先添加。</p>`}
+              </div>
+            </div>
+            <label class="field"><span>分组方式</span>
+              <select name="group_mode">
+                <option value="region" ${groupMode === "region" ? "selected" : ""}>按国家/地区 — 每个地区一个 select 组</option>
+                <option value="region_auto" ${groupMode === "region_auto" ? "selected" : ""}>按国家/地区 — 每个地区一个 url-test 组</option>
+                <option value="global" ${groupMode === "global" ? "selected" : ""}>不按地区分组（单节点池）</option>
+              </select>
+            </label>
+            <label class="field"><span>节点排序</span>
+              <select name="sort">
+                <option value="latency" ${(profile?.sort || "latency") === "latency" ? "selected" : ""}>延迟从低到高</option>
+                <option value="name" ${profile?.sort === "name" ? "selected" : ""}>按节点名称</option>
+              </select>
+            </label>
+            <div class="form-note span-2">地区组内按延迟升序排列，组内第一项会成为客户端的默认节点。</div>
+            <label class="field"><span>包含节点正则（可选）</span><input name="include" type="text" spellcheck="false" placeholder="例如：(香港|HK|Hong Kong)" value="${escAttr(profile?.include || "")}"><small>只保留名称匹配的节点。</small></label>
+            <label class="field"><span>排除节点正则（可选）</span><input name="exclude" type="text" spellcheck="false" placeholder="例如：(官网|流量|过期)" value="${escAttr(profile?.exclude || "")}"><small>在包含规则之后再排除。</small></label>
+            <div class="span-2">
+              <div class="switch-row">
+                <div class="switch-copy"><strong>仅输出存活节点</strong><small>订阅被读取时对缓存过期的节点执行 TCP 探测，只把通过检测的节点写入配置。</small></div>
+                <label class="switch"><input name="only_alive" type="checkbox" ${onlyAlive ? "checked" : ""}><span></span></label>
+              </div>
+              <div class="switch-row" data-unverified-row>
+                <div class="switch-copy"><strong>包含未验证的 UDP 节点</strong><small>Hysteria2、TUIC、WireGuard 等 UDP 协议无法用 TCP 探测，开启后会把它们视作可用；这不能保证节点真实可用。</small></div>
+                <label class="switch"><input name="allow_unverified" type="checkbox" ${allowUnverified ? "checked" : ""}><span></span></label>
+              </div>
+              <div class="switch-row">
+                <div class="switch-copy"><strong>启用输出配置</strong><small>停用后订阅地址立即返回 404，但配置与 token 会保留。</small></div>
+                <label class="switch"><input name="enabled" type="checkbox" ${enabled ? "checked" : ""}><span></span></label>
+              </div>
+            </div>
+            <label class="field"><span>客户端更新间隔（小时）</span><input name="client_update_hours" type="number" min="1" max="720" value="${profile?.client_update_hours || 6}"><small>通过 Profile-Update-Interval 响应头告知客户端。</small></label>
+            <div class="field"><span>规则</span><div class="form-note">留空使用内置规则。自定义时每行一条，MATCH 会由服务自动放到末尾。</div></div>
+            <label class="field span-2"><span>自定义规则（可选）</span><textarea name="rules" spellcheck="false" placeholder="${escAttr(placeholder)}">${esc(rules)}</textarea><small>支持 Clash 规则语法，例如 DOMAIN-SUFFIX,google.com,🚀 节点选择。</small></label>
+          </div>
+          <p class="form-error" data-form-error></p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-action="close-modal" type="button">取消</button>
+          <button class="btn btn-primary" type="submit" data-submit>${editing ? "保存修改" : "创建输出地址"}</button>
+        </div>
+      </form>`;
+    openModal(html);
+    const form = $("#profile-form");
+    const syncUnverified = () => {
+      const row = $("[data-unverified-row]", form);
+      row.style.opacity = form.elements.only_alive.checked ? "1" : ".45";
+      form.elements.allow_unverified.disabled = !form.elements.only_alive.checked;
+    };
+    form.elements.only_alive.addEventListener("change", syncUnverified);
+    syncUnverified();
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const error = $("[data-form-error]", form);
+      error.textContent = "";
+      const sourceIDs = $$("input[name=source_ids]:checked", form).map((input) => input.value);
+      if (!sourceIDs.length) {
+        error.textContent = "请至少选择一个订阅源。";
+        return;
+      }
+      const rules = form.elements.rules.value.split("\n").map((rule) => rule.trim()).filter(Boolean);
+      const payload = {
+        name: form.elements.name.value.trim(),
+        enabled: form.elements.enabled.checked,
+        source_ids: sourceIDs,
+        include: form.elements.include.value.trim(),
+        exclude: form.elements.exclude.value.trim(),
+        group_mode: form.elements.group_mode.value,
+        only_alive: form.elements.only_alive.checked,
+        allow_unverified: form.elements.allow_unverified.checked,
+        sort: form.elements.sort.value,
+        client_update_hours: Number(form.elements.client_update_hours.value || 6),
+        rules,
+      };
+      const submit = $("[data-submit]", form);
+      setBusy(submit, true, editing ? "保存中…" : "创建中…");
+      try {
+        if (editing) await api(`/api/profiles/${encodeURIComponent(profile.id)}`, { method: "PUT", body: payload });
+        else await api("/api/profiles", { method: "POST", body: payload });
+        closeModal();
+        toast(editing ? "输出配置已更新" : "输出订阅已创建，可以复制地址导入 Clash");
+        await loadData({ silent: false });
+        if (!editing) switchTab("profiles");
+      } catch (saveError) {
+        error.textContent = saveError.message;
+        if (saveError instanceof UnauthorizedError) handleUnauthorized();
+      } finally {
+        setBusy(submit, false);
+      }
+    });
+    focusModal("[name=name]");
+  }
+
+  async function openPreview(profileID) {
+    const profile = state.data.profiles.find((item) => item.id === profileID);
+    openModal(`
+      <div class="modal-head">
+        <div><h2>${esc(profile?.name || "配置预览")}</h2><p>实时生成结果 · 只读</p></div>
+        <button class="icon-btn modal-close" data-action="close-modal" type="button" aria-label="关闭">${ICONS.close}</button>
+      </div>
+      <div class="modal-body">
+        <div class="loading-panel" style="min-height:260px"><span class="spinner"></span><p>正在生成配置并检查节点…</p></div>
+      </div>`, { wide: true });
+    try {
+      const preview = await api(`/api/profiles/${encodeURIComponent(profileID)}/preview`);
+      if (!state.modalOpen) return;
+      const groups = preview.groups || [];
+      const groupRows = groups.map((group) => `
+        <details class="group-row">
+          <summary><span class="group-name">${esc(group.name)}</span><span class="badge">${esc(group.type)}</span><span class="badge">${group.nodes.length} 节点</span></summary>
+          <div class="group-nodes">${group.nodes.map((name) => `<span>${esc(name)}</span>`).join("")}</div>
+        </details>`).join("");
+      const nodes = (preview.nodes || []).slice(0, 240);
+      $("#modal-root .modal").innerHTML = `
+        <div class="modal-head">
+          <div><h2>${esc(preview.profile.name)}</h2><p>生成于 ${esc(fmtDateTime(preview.generated_at))} · 仅展示摘要</p></div>
+          <button class="icon-btn modal-close" data-action="close-modal" type="button" aria-label="关闭">${ICONS.close}</button>
+        </div>
+        <div class="modal-body">
+          <div class="preview-stats">
+            <div><small>输出节点</small><b>${preview.nodes.length}</b></div>
+            <div><small>源内匹配</small><b>${preview.total}</b></div>
+            <div><small>地区组</small><b>${preview.regions}</b></div>
+            <div><small>策略组</small><b>${groups.length}</b></div>
+          </div>
+          ${preview.warnings?.length ? `<div class="preview-note">${preview.warnings.map(esc).join("<br>")}</div>` : ""}
+          <div class="group-list">${groupRows || `<p class="form-note">暂无策略组。</p>`}</div>
+          <div class="preview-node-list">
+            ${nodes.length ? nodes.map((node) => `
+              <div class="preview-node">
+                ${statusBadge(node.alive ? "alive" : node.unverified ? "unverified" : node.checked_at ? "dead" : "pending", STATUS_LABELS)}
+                <span>${esc(node.name)}</span>
+                <small>${esc(node.country.flag || "🌐")} ${node.latency_ms ? `${node.latency_ms}ms` : ""}</small>
+              </div>`).join("") : `<div class="table-empty">没有可输出的节点。</div>`}
+          </div>
+          ${preview.nodes.length > 240 ? `<p class="form-note" style="margin-top:10px">仅展示前 240 个节点，下载完整 YAML 可查看全部。</p>` : ""}
+        </div>
+        <div class="modal-foot">
+          <span class="left"><button class="btn btn-ghost" data-action="download-profile" data-id="${esc(profileID)}" type="button">${ICONS.download} 下载 YAML</button></span>
+          <button class="btn" data-action="close-modal" type="button">关闭</button>
+          <button class="btn btn-primary" data-action="copy-profile" data-id="${esc(profileID)}" type="button">${ICONS.copy} 复制订阅地址</button>
+        </div>`;
+    } catch (error) {
+      if (error instanceof UnauthorizedError) {
+        handleUnauthorized();
+        return;
+      }
+      if (!state.modalOpen) return;
+      $("#modal-root .modal-body").innerHTML = `<div class="empty-state" style="min-height:220px"><span class="empty-icon">${ICONS.alert}</span><h3>预览失败</h3><p>${esc(error.message)}</p><button class="btn btn-primary" data-action="preview-profile" data-id="${esc(profileID)}" type="button">重试</button></div>`;
+    }
+  }
+
+  async function confirmDialog({ title, message, confirmLabel = "确认", danger = false }) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        closeModal();
+        resolve(value);
+      };
+      openModal(`
+        <div class="modal-head">
+          <div><h2>${esc(title)}</h2><p>此操作需要确认</p></div>
+          <button class="icon-btn modal-close" data-confirm="false" type="button" aria-label="关闭">${ICONS.close}</button>
+        </div>
+        <div class="modal-body"><p class="form-note" style="font-size:11.5px;line-height:1.7">${esc(message)}</p></div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-confirm="false" type="button">取消</button>
+          <button class="btn ${danger ? "btn-danger" : "btn-primary"}" data-confirm="true" type="button">${esc(confirmLabel)}</button>
+        </div>`, { small: true, onClose: () => finish(false) });
+      $$("[data-confirm]", $("#modal-root")).forEach((button) => {
+        button.addEventListener("click", () => finish(button.dataset.confirm === "true"));
+      });
+    });
+  }
+
+  function openModal(html, { wide = false, small = false, onClose = null } = {}) {
+    state.modalOpen = true;
+    state.modalOnClose = onClose;
+    const size = wide ? "modal-wide" : small ? "modal-small" : "";
+    $("#modal-root").innerHTML = `
+      <div class="modal-backdrop" data-modal-backdrop>
+        <div class="modal ${size}" role="dialog" aria-modal="true">${html}</div>
+      </div>`;
+    document.body.style.overflow = "hidden";
+    const backdrop = $("[data-modal-backdrop]");
+    backdrop.addEventListener("click", (event) => {
+      if (event.target === backdrop) closeModal();
+    });
+  }
+
+  function closeModal() {
+    const callback = state.modalOnClose;
+    state.modalOnClose = null;
+    state.modalOpen = false;
+    $("#modal-root").innerHTML = "";
+    document.body.style.overflow = "";
+    if (callback) callback();
+  }
+
+  function focusModal(selector) {
+    requestAnimationFrame(() => {
+      const element = $(selector, $("#modal-root"));
+      if (element) element.focus();
+    });
+  }
+
+  function setBusy(button, busy, text) {
+    if (!button) return;
+    if (busy) {
+      button.dataset.originalText = button.innerHTML;
+      button.disabled = true;
+      button.textContent = text || "处理中…";
+    } else {
+      button.disabled = false;
+      if (button.dataset.originalText) button.innerHTML = button.dataset.originalText;
+    }
+  }
+
+  /* ---------------- actions ---------------- */
+
+  async function handleActionClick(event) {
+    const target = event.target.closest("[data-action]");
+    if (!target) return;
+    const action = target.dataset.action;
+    const id = target.dataset.id;
+    if (action === "close-modal") {
+      closeModal();
+      return;
+    }
+    if (action === "add-source") {
+      openSourceModal(null);
+      return;
+    }
+    if (action === "add-profile") {
+      if (!state.data.sources.length) {
+        toast("请先添加一个订阅源", "warn");
+        switchTab("sources");
+        return;
+      }
+      openProfileModal(null);
+      return;
+    }
+    if (action === "open-sources") {
+      switchTab("sources");
+      return;
+    }
+    if (action === "open-profiles") {
+      switchTab("profiles");
+      return;
+    }
+    if (action === "open-health") {
+      switchTab("health");
+      return;
+    }
+    if (action === "retry") {
+      boot();
+      return;
+    }
+    if (action === "edit-source") {
+      const source = state.data.sources.find((item) => item.id === id);
+      if (source) openSourceModal(source);
+      return;
+    }
+    if (action === "delete-source") {
+      await deleteSource(id);
+      return;
+    }
+    if (action === "refresh-source") {
+      await refreshSource(id, target);
+      return;
+    }
+    if (action === "check-source") {
+      await checkSource(id, target);
+      return;
+    }
+    if (action === "refresh-all") {
+      await refreshAll();
+      return;
+    }
+    if (action === "check-all") {
+      await checkAll();
+      return;
+    }
+    if (action === "edit-profile") {
+      const profile = state.data.profiles.find((item) => item.id === id);
+      if (profile) openProfileModal(profile);
+      return;
+    }
+    if (action === "delete-profile") {
+      await deleteProfile(id);
+      return;
+    }
+    if (action === "preview-profile") {
+      await openPreview(id);
+      return;
+    }
+    if (action === "refresh-profile") {
+      await refreshProfile(id, target);
+      return;
+    }
+    if (action === "copy-profile") {
+      const profile = state.data.profiles.find((item) => item.id === id);
+      if (profile) await copyText(subscriptionURL(profile));
+      return;
+    }
+    if (action === "open-profile") {
+      const profile = state.data.profiles.find((item) => item.id === id);
+      if (profile) window.open(subscriptionURL(profile), "_blank", "noopener");
+      return;
+    }
+    if (action === "download-profile") {
+      await downloadConfig(id);
+      return;
+    }
+    if (action === "rotate-profile") {
+      await rotateProfile(id);
+      return;
+    }
+    if (action === "filter-country") {
+      state.nodeFilter.country = target.dataset.code || "";
+      await loadNodes();
+      renderHealthDynamic();
+      return;
+    }
+    if (action === "load-more-nodes") {
+      state.nodeFilter.limit = 2000;
+      await loadNodes();
+      return;
+    }
+  }
+
+  async function deleteSource(id) {
+    const source = state.data.sources.find((item) => item.id === id);
+    if (!source) return;
+    const confirmed = await confirmDialog({
+      title: "删除订阅源？",
+      message: `将删除「${source.name}」及其最近一次节点快照。若输出配置仍引用该源，需要先解除引用。`,
+      confirmLabel: "删除订阅源",
+      danger: true,
+    });
+    if (!confirmed) return;
+    try {
+      await api(`/api/sources/${encodeURIComponent(id)}`, { method: "DELETE" });
+      toast("订阅源已删除");
+      await loadData({ silent: false });
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+
+  async function deleteProfile(id) {
+    const profile = state.data.profiles.find((item) => item.id === id);
+    if (!profile) return;
+    const confirmed = await confirmDialog({
+      title: "删除输出订阅？",
+      message: `将删除「${profile.name}」。当前订阅地址会立即失效，客户端需要重新配置。`,
+      confirmLabel: "删除输出订阅",
+      danger: true,
+    });
+    if (!confirmed) return;
+    try {
+      await api(`/api/profiles/${encodeURIComponent(id)}`, { method: "DELETE" });
+      toast("输出配置已删除，旧订阅地址已失效", "warn");
+      await loadData({ silent: false });
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+
+  async function rotateProfile(id) {
+    const profile = state.data.profiles.find((item) => item.id === id);
+    if (!profile) return;
+    const confirmed = await confirmDialog({
+      title: "轮换订阅 token？",
+      message: `「${profile.name}」的旧订阅地址会立即失效，所有客户端都需要改用新地址。`,
+      confirmLabel: "轮换 token",
+      danger: true,
+    });
+    if (!confirmed) return;
+    try {
+      await api(`/api/profiles/${encodeURIComponent(id)}/rotate-token`, { method: "POST" });
+      toast("token 已轮换，请复制新地址并更新客户端", "warn");
+      await loadData({ silent: false });
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+
+  async function refreshSource(id, button) {
+    setBusy(button, true);
+    try {
+      await api(`/api/sources/${encodeURIComponent(id)}/refresh`, { method: "POST" });
+      toast("订阅源已刷新");
+      await loadData({ silent: false });
+      scheduleDataRefresh([2500, 7000]);
+    } catch (error) {
+      if (error instanceof UnauthorizedError) handleUnauthorized();
+      else toast(error.message, "error");
+    } finally {
+      setBusy(button, false);
+    }
+  }
+
+  async function checkSource(id, button) {
+    setBusy(button, true);
+    try {
+      const result = await api(`/api/sources/${encodeURIComponent(id)}/check`, { method: "POST" });
+      toast(`已提交 ${result.queued} 个节点的检测任务`);
+      scheduleDataRefresh([3000, 9000]);
+    } catch (error) {
+      if (error instanceof UnauthorizedError) handleUnauthorized();
+      else toast(error.message, "error");
+    } finally {
+      setBusy(button, false);
+    }
+  }
+
+  async function refreshAll() {
+    if (state.refreshingAll) return;
+    state.refreshingAll = true;
+    toast("已提交全部订阅刷新任务");
+    try {
+      const result = await api("/api/sources/refresh-all", { method: "POST" });
+      await loadData({ silent: true });
+      toast(`已开始刷新 ${result.queued} 个订阅源`);
+      scheduleDataRefresh([2500, 6000, 12000]);
+    } catch (error) {
+      if (error instanceof UnauthorizedError) handleUnauthorized();
+      else toast(error.message, "error");
+    } finally {
+      state.refreshingAll = false;
+    }
+  }
+
+  async function checkAll() {
+    try {
+      const result = await api("/api/health/check", { method: "POST" });
+      toast(`已提交 ${result.queued} 个节点的健康检测`);
+      scheduleDataRefresh([3000, 9000, 18000]);
+    } catch (error) {
+      if (error instanceof UnauthorizedError) handleUnauthorized();
+      else toast(error.message, "error");
+    }
+  }
+
+  async function refreshProfile(id, button) {
+    setBusy(button, true);
+    try {
+      const result = await api(`/api/profiles/${encodeURIComponent(id)}/refresh`, { method: "POST" });
+      toast(`已刷新 ${result.refreshed} 个源并更新存活节点`);
+      await loadData({ silent: false });
+    } catch (error) {
+      if (error instanceof UnauthorizedError) handleUnauthorized();
+      else toast(error.message, "error");
+    } finally {
+      setBusy(button, false);
+    }
+  }
+
+  async function downloadConfig(id) {
+    try {
+      const headers = new Headers();
+      if (state.adminToken) headers.set("X-Admin-Token", state.adminToken);
+      const response = await fetch(`/api/profiles/${encodeURIComponent(id)}/config`, { headers });
+      if (response.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (!response.ok) throw new Error(`下载失败（HTTP ${response.status}）`);
+      const blob = await response.blob();
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+      const filename = match ? decodeURIComponent(match[1]) : "clashrev.yaml";
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      toast("YAML 已下载");
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+
+  /* ---------------- data / health ---------------- */
+
+  async function loadNodes() {
+    const seq = ++state.nodesSeq;
+    state.nodesLoading = true;
+    renderHealthDynamic();
+    const query = new URLSearchParams();
+    if (state.nodeFilter.q) query.set("q", state.nodeFilter.q);
+    if (state.nodeFilter.source_id) query.set("source_id", state.nodeFilter.source_id);
+    if (state.nodeFilter.country) query.set("country", state.nodeFilter.country);
+    if (state.nodeFilter.status) query.set("status", state.nodeFilter.status);
+    query.set("limit", String(state.nodeFilter.limit || 500));
+    try {
+      const inventory = await api(`/api/nodes?${query.toString()}`);
+      if (seq !== state.nodesSeq) return;
+      state.nodeInventory = inventory;
+      state.nodesLoading = false;
+      if (state.tab === "health") renderHealthDynamic();
+    } catch (error) {
+      if (error instanceof UnauthorizedError) {
+        handleUnauthorized();
+        return;
+      }
+      if (state.tab === "health") {
+        const target = $("#health-dynamic");
+        if (target) target.innerHTML = `<div class="empty-state" style="margin-top:12px"><span class="empty-icon">${ICONS.alert}</span><h3>读取节点失败</h3><p>${esc(error.message)}</p><button class="btn btn-primary" data-action="load-more-nodes" type="button">重试</button></div>`;
+      }
+    } finally {
+      if (seq === state.nodesSeq) state.nodesLoading = false;
+    }
+  }
+
+  async function loadCountrySnapshot() {
+    if (state.countryLoading) return;
+    state.countryLoading = true;
+    try {
+      const inventory = await api("/api/nodes?limit=1");
+      const before = JSON.stringify(state.countrySnapshot?.countries || []);
+      const after = JSON.stringify(inventory.countries || []);
+      state.countrySnapshot = inventory;
+      if (before !== after && state.tab === "dashboard" && !state.modalOpen) {
+        renderApp();
+      }
+    } catch {
+      // Dashboard falls back to an empty distribution hint.
+    } finally {
+      state.countryLoading = false;
+    }
+  }
+
+  function scheduleDataRefresh(delays) {
+    delays.forEach((delay) => window.setTimeout(() => {
+      if (!state.modalOpen && !document.hidden) {
+        loadData({ silent: true });
+        if (state.tab === "health") loadNodes();
+      }
+    }, delay));
+  }
+
+  /* ---------------- login ---------------- */
+
+  function showLogin(message) {
+    $("#app").hidden = true;
+    $("#login-screen").hidden = false;
+    const error = $("#login-error");
+    error.textContent = message || "";
+    $("#login-token").value = "";
+    requestAnimationFrame(() => $("#login-token").focus());
+  }
+
+  function hideLogin() {
+    $("#login-screen").hidden = true;
+    $("#app").hidden = false;
+  }
+
+  async function handleLogin(event) {
+    event.preventDefault();
+    const token = $("#login-token").value.trim();
+    const button = $("#login-form button[type=submit]");
+    const error = $("#login-error");
+    if (!token) {
+      error.textContent = "请输入管理令牌。";
+      return;
+    }
+    state.adminToken = token;
+    setBusy(button, true, "验证中…");
+    try {
+      await loadData({ silent: false });
+      sessionStorage.setItem(STORAGE_KEY, token);
+      hideLogin();
+      toast("控制台已解锁");
+    } catch (loginError) {
+      state.adminToken = "";
+      sessionStorage.removeItem(STORAGE_KEY);
+      error.textContent = loginError instanceof UnauthorizedError ? "管理令牌不正确。" : loginError.message;
+    } finally {
+      setBusy(button, false);
+    }
+  }
+
+  function handleUnauthorized() {
+    state.adminToken = "";
+    state.data = null;
+    sessionStorage.removeItem(STORAGE_KEY);
+    closeModal();
+    showLogin("登录状态已失效，请重新输入管理令牌。");
+  }
+
+  function logout() {
+    state.adminToken = "";
+    state.data = null;
+    state.nodeInventory = null;
+    state.countrySnapshot = null;
+    sessionStorage.removeItem(STORAGE_KEY);
+    showLogin("");
+  }
+
+  /* ---------------- utils ---------------- */
+
+  function subscriptionURL(profile) {
+    const base = (state.data?.settings?.public_base_url || window.location.origin).replace(/\/$/, "");
+    return base + profile.subscription_path;
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const area = document.createElement("textarea");
+        area.value = text;
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand("copy");
+        area.remove();
+      }
+      toast("已复制到剪贴板");
+    } catch {
+      toast("复制失败，请手动选择订阅地址", "error");
+    }
+  }
+
+  function toast(message, type = "success") {
+    const root = $("#toast-root");
+    const element = document.createElement("div");
+    element.className = `toast ${type}`;
+    element.textContent = message;
+    root.appendChild(element);
+    window.setTimeout(() => {
+      element.classList.add("leaving");
+      window.setTimeout(() => element.remove(), 200);
+    }, 4200);
+  }
+
+  function esc(value) {
+    return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    })[character]);
+  }
+  function escAttr(value) { return esc(value); }
+
+  function truncate(value, length) {
+    const text = String(value ?? "");
+    return text.length > length ? text.slice(0, length) + "…" : text;
+  }
+
+  function fmtNumber(value) {
+    return new Intl.NumberFormat("zh-CN").format(Number(value || 0));
+  }
+
+  function urlHost(raw) {
+    try {
+      const url = new URL(raw);
+      return url.host;
+    } catch {
+      return "无效地址";
+    }
+  }
+
+  function maskURL(raw) {
+    try {
+      const url = new URL(raw);
+      const path = url.pathname.length > 20 ? `${url.pathname.slice(0, 17)}…` : url.pathname;
+      const query = url.search ? "?••••" : "";
+      return `${url.protocol}//${url.host}${path}${query}`;
+    } catch {
+      return raw;
+    }
+  }
+
+  function relTime(value) {
+    if (!value) return "—";
+    const then = new Date(value).getTime();
+    if (Number.isNaN(then)) return "—";
+    const diff = then - Date.now();
+    const abs = Math.abs(diff);
+    const future = diff > 0;
+    let text;
+    if (abs < 45 * 1000) return future ? "即将" : "刚刚";
+    if (abs < 3600 * 1000) text = `${Math.round(abs / 60000)} 分钟`;
+    else if (abs < 86400 * 1000) text = `${Math.round(abs / 3600000)} 小时`;
+    else text = `${Math.round(abs / 86400000)} 天`;
+    return future ? `${text}后` : `${text}前`;
+  }
+
+  function fmtDateTime(value) {
+    if (!value) return "—";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "—";
+    return new Intl.DateTimeFormat("zh-CN", {
+      month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+    }).format(date);
+  }
+
+  function expiryLabel(value) {
+    if (!value) return "未提供";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "未提供";
+    const days = (date.getTime() - Date.now()) / 86400000;
+    let relative;
+    if (days < 0) relative = "已过期";
+    else if (days < 1) relative = "不足 1 天";
+    else relative = `${Math.ceil(days)} 天后`;
+    return `${fmtDateTime(value)} · ${relative}`;
+  }
+
+  function trafficLabel(info) {
+    if (!info || !info.total || info.total <= 0) return "";
+    const used = (info.upload || 0) + (info.download || 0);
+    return `${fmtBytes(used)} / ${fmtBytes(info.total)}`;
+  }
+
+  function fmtBytes(bytes) {
+    const value = Number(bytes || 0);
+    if (!value) return "0 B";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    const power = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
+    return `${(value / Math.pow(1024, power)).toFixed(power > 1 ? 2 : 1)} ${units[power]}`;
+  }
+})();

@@ -1,0 +1,175 @@
+# 架构说明
+
+ClashRev 的目标是把“多个会变化的 Clash 订阅”变成“一条稳定的本地订阅地址”。系统不依赖数据库或代理内核，所有运行状态都可以用普通 JSON 文件表示。
+
+## 1. 组件
+
+```text
+web/                    嵌入式 SPA（HTML/CSS/JS，无构建步骤）
+internal/server/        Go net/http 路由、管理鉴权、静态资源
+internal/service/       应用服务：调度、CRUD、探测编排、订阅生成
+internal/fetch/         上游 HTTP 客户端
+internal/parser/        Clash YAML → proxy map
+internal/store/         原子 JSON 持久化
+internal/builder/       过滤、去重、地区分组、YAML 渲染
+internal/health/        受控并发 TCP 探测
+internal/region/        地区名称识别
+internal/config/        CLASHREV_* 环境变量
+```
+
+Entrance 是一个静态单二进制：前端文件通过 `go:embed` 编译进程序；YAML 依赖 `gopkg.in/yaml.v3` 已 vendor；构建时 `CGO_ENABLED=0`。
+
+## 2. 数据模型
+
+### Source
+
+一个上游订阅：
+
+```text
+URL / Headers / Enabled
+RefreshPolicy: interval | daily | on_demand | manual
+IntervalMinutes / DailyAt
+LastFetchAt / LastSuccessAt / NextRefreshAt
+ETag / LastModified
+ExpiresAt / SubscriptionUserInfo
+ProxyCount / Failures / LastError
+```
+
+Source 的 URL 可能包含 token，API 会返回完整 URL 供本地编辑，但日志从不打印 URL。
+
+### Snapshot
+
+每个源最近一次成功拉取的节点数组。与 `state.json` 分开存储：
+
+```text
+data/snapshots/<source-id>.json
+```
+
+这样修改源元数据不会重写可能很大的节点数组。拉取失败时不会覆盖旧快照，形成 last-known-good 缓存。
+
+### Profile
+
+一个公开输出配置：
+
+```text
+Token / Enabled / SourceIDs
+Include / Exclude regex
+GroupMode: region | region_auto | global
+OnlyAlive / AllowUnverified / Sort
+ClientUpdateHours
+Rules
+```
+
+Token 为 24 字节密码学随机数，base64url 编码。Profile 不缓存最终 YAML；每次请求按当前快照和健康结果实时生成。
+
+### Health / Event
+
+健康结果按“节点指纹”存储，指纹为去掉显示名后的规范化 proxy map 的 SHA-256。这样源刷新后节点改名不会丢失健康缓存。
+
+事件是最近 200 条内存 + 持久化的操作日志。
+
+## 3. 拉取链路
+
+```text
+Scheduler
+  └─ Source lock
+      ├─ GET URL (If-None-Match / If-Modified-Since)
+      ├─ 304 → 更新 last_success / next_refresh
+      ├─ 2xx → parse YAML
+      │    ├─ 失败 → last_error, 保留旧快照
+      │    └─ 成功 → 写 snapshot 文件 → 更新 Source → 触发健康巡检
+      └─ retry/backoff
+```
+
+- 条件请求使用 ETag 和 Last-Modified。
+- HTTP 错误、登录页、空响应、非 Clash 内容都不会覆盖快照。
+- base64 包裹的 Clash YAML 会被透明解码；base64 节点 URI 列表会给出明确错误。
+- 响应体有大小上限，默认 20 MiB。
+- 跨主机重定向会丢弃用户自定义的认证头，避免 token 被带到第三方域名。
+
+### 调度
+
+`SchedulerInterval` 默认 15 秒，扫描 `NextRefreshAt <= now` 的 `interval/daily` 源。实际拉取由 `RefreshConcurrency` 限流，每个源另有独立互斥锁，手动刷新与后台刷新不会重叠。
+
+失败后：
+
+- `interval`：2、4、8、16、30 分钟退避。
+- `daily`：10 分钟后重试，成功后回到每日时间表。
+- 过期源：自动调度暂停，手动强制刷新仍可执行。
+
+## 4. 健康探测
+
+探测是 TCP connect：
+
+```text
+candidate{ fingerprint, type, server, port }
+  └─ UDP-only? → unverified
+  └─ net.Dialer.DialContext("tcp", host:port)
+       ├─ success → alive + latency
+       └─ failure → dead + friendly error
+```
+
+- 并发上限默认 64，单节点超时 3 秒。
+- 结果写入 `state.Health[fingerprint]`。
+- 后台巡检以 5 分钟为间隔，TTL 10 分钟。
+- 生成订阅时，如果待输出节点缺少健康结果或结果过期，会在 `ProbeWait` 预算内执行增量探测。
+- 超时未完成的节点不会被视为存活。
+
+这是刻意设计的轻量方案：不需要 root、不需要 tun、不需要启动 Clash 内核，适合本地服务。代价是只验证端点可达性，不验证协议握手、认证和流量。UDP-only 协议会被标记为 `Unverified`，默认不输出。
+
+## 5. 配置生成
+
+```text
+snapshots (all selected sources)
+   │  include/exclude regex
+   │  fingerprint dedupe
+   │  unique names (strategies / builtins / region groups reserved)
+   ▼
+Collection
+   │  attach health
+   │  OnlyAlive / AllowUnverified
+   ▼
+selected nodes
+   │  sort by latency or name
+   ▼
+groups + rules
+   ▼
+YAML (unicode emoji restored)
+```
+
+分组：
+
+- `region`：主选择组 + 全局自动组 + 全局故障转移组 + 每地区 select 组。
+- `region_auto`：与 `region` 类似，但每地区为 `url-test`。
+- `global`：仅主选择组、全局自动组、故障转移组。
+
+地区组节点按延迟升序排列；Clash 的 `select` 组默认选第一项，因此默认节点是该地区延迟最低的节点。
+
+空结果不会返回 503，而是生成一个仅含 `DIRECT` 的合法兜底配置并附带警告，避免客户端因为 503 清空 profile。
+
+## 6. 并发与一致性
+
+- `Service.mu` 保护 state、snapshots、served 时间。
+- 网络请求、文件写入和探测不在全局锁内执行。
+- 每个 source 有独立锁，避免同一源并发拉取。
+- 健康探测使用容量为 1 的信号量，后台巡检和按需探测不会同时写健康缓存。
+- 状态写入使用临时文件 + fsync + rename，避免半写文件。
+- 生成订阅时先复制 state 快照，避免长时间持锁。
+
+## 7. 安全边界
+
+- 默认回环监听。
+- 管理 API 可选 token；订阅端点为 capability URL。
+- CSP、X-Frame-Options、nosniff、no-referrer。
+- 日志隐藏订阅 token 和查询参数。
+- 数据目录和文件权限收紧。
+- 不内置 TLS，公网部署依赖反向代理。
+- 单用户本地应用，不做多租户隔离。
+
+## 8. 可扩展点
+
+- 增加真实协议探测：接入 sing-box/mihomo core 或实现 QUIC/TLS 探测。
+- 增加 provider 格式解析。
+- 增加 SQLite 后端（替换 store 即可）。
+- 增加 Prometheus 指标。
+- 增加多用户与 per-token ACL。

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#080b10">
+  <title>ClashRev · 本地 Clash 订阅编排</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"></div>
+
+  <div id="login-screen" class="login-screen" hidden>
+    <form id="login-form" class="login-card" autocomplete="off">
+      <div class="brand brand-large">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40" role="img"><path d="M9 13.5h16.5a5 5 0 0 1 0 10H14" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/><path d="m12 7 6 6.5-6 6.5" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><path d="m28 27-6-6.5 6-6.5" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+        <span class="brand-copy"><strong>ClashRev</strong><small>LOCAL SUBSCRIPTION ENGINE</small></span>
+      </div>
+      <h1>管理令牌</h1>
+      <p>服务已启用访问保护，请输入 <code>CLASHREV_ADMIN_TOKEN</code> 后继续。</p>
+      <label class="field">
+        <span>Admin token</span>
+        <input id="login-token" name="token" type="password" placeholder="输入管理令牌" autocomplete="current-password" required>
+      </label>
+      <p id="login-error" class="form-error" role="alert"></p>
+      <button class="btn btn-primary btn-wide" type="submit">解锁控制台</button>
+      <small class="login-foot">令牌仅保存在当前浏览器标签页的 sessionStorage。</small>
+    </form>
+  </div>
+
+  <div id="app" class="app" hidden>
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40"><path d="M9 13.5h16.5a5 5 0 0 1 0 10H14" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/><path d="m12 7 6 6.5-6 6.5" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><path d="m28 27-6-6.5 6-6.5" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+        <span class="brand-copy"><strong>ClashRev</strong><small>LOCAL SUBSCRIPTION ENGINE</small></span>
+      </div>
+
+      <nav class="nav" aria-label="主导航">
+        <button class="nav-item is-active" data-tab="dashboard" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+          <span>总览</span>
+        </button>
+        <button class="nav-item" data-tab="sources" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/><path d="M4 11.5v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>
+          <span>订阅源</span>
+          <span class="nav-count" id="nav-source-count">0</span>
+        </button>
+        <button class="nav-item" data-tab="profiles" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4H17l3 3v10.5a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5z"/><path d="M8 9h7M8 13h7M8 17h4"/></svg>
+          <span>输出订阅</span>
+          <span class="nav-count" id="nav-profile-count">0</span>
+        </button>
+        <button class="nav-item" data-tab="health" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.2-6 4.4 12L16.2 12H21"/></svg>
+          <span>节点健康</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="runtime-card">
+          <span class="status-dot is-live"></span>
+          <div>
+            <strong>本地服务运行中</strong>
+            <small id="sidebar-version">ClashRev</small>
+          </div>
+        </div>
+        <button id="logout-btn" class="text-btn" type="button" hidden>锁定控制台</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <p class="eyebrow" id="page-eyebrow">CONTROL ROOM</p>
+          <h1 id="page-title">总览</h1>
+        </div>
+        <div class="topbar-actions">
+          <div class="live-chip" id="live-chip"><span class="status-dot is-live"></span><span>服务在线</span></div>
+          <button class="btn btn-ghost" data-action="refresh-all" type="button">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 6.7"/><path d="M20 4v7h-7"/></svg>
+            刷新全部
+          </button>
+          <button class="btn btn-primary" data-action="check-all" type="button">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.2-6 4.4 12L16.2 12H21"/></svg>
+            健康检测
+          </button>
+        </div>
+      </header>
+
+      <div id="content" class="content" aria-live="polite">
+        <div class="loading-panel">
+          <span class="spinner"></span>
+          <p>正在读取本地状态…</p>
+        </div>
+      </div>
+
+      <footer class="footer">
+        <span>ClashRev · 数据仅保存在本机</span>
+        <span id="footer-runtime">纯 Go · 单二进制</span>
+      </footer>
+    </main>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root" aria-live="assertive"></div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>
