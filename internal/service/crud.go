@@ -37,6 +37,7 @@ func (s *Service) CreateSource(input SourceInput) (model.Source, error) {
 	}
 	now := s.now()
 	source.ID = randomID(8)
+	source.Kind = model.SourceKindURL
 	source.CreatedAt = now
 	source.UpdatedAt = now
 	source.NextRefreshAt = s.initialNext(source, now)
@@ -58,6 +59,11 @@ func (s *Service) UpdateSource(id string, input SourceInput) (model.Source, erro
 	if existing == nil {
 		s.mu.Unlock()
 		return model.Source{}, notFound("订阅源不存在")
+	}
+	if existing.IsFile() {
+		updated, err := s.updateFileSourceLocked(existing, input)
+		s.mu.Unlock()
+		return updated, err
 	}
 	old := *existing
 	source, err := s.normalizeSource(old, input, false)
@@ -123,6 +129,9 @@ func (s *Service) DeleteSource(id string) error {
 
 func (s *Service) normalizeSource(base model.Source, input SourceInput, create bool) (model.Source, error) {
 	source := base
+	if source.Kind == "" {
+		source.Kind = model.SourceKindURL
+	}
 	source.Name = strings.TrimSpace(input.Name)
 	source.URL = strings.TrimSpace(input.URL)
 	if source.Name == "" {

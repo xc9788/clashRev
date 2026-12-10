@@ -121,6 +121,10 @@ func (s *Service) load() error {
 	}
 	for i := range s.state.Sources {
 		source := &s.state.Sources[i]
+		if source.Kind == "" {
+			source.Kind = model.SourceKindURL
+			changed = true
+		}
 		if source.Headers == nil {
 			source.Headers = map[string]string{}
 		}
@@ -141,12 +145,16 @@ func (s *Service) load() error {
 			source.ProxyCount = 0
 			changed = true
 		}
-		if source.Enabled && (source.RefreshPolicy == model.RefreshInterval || source.RefreshPolicy == model.RefreshDaily) {
+		if source.Enabled && (source.RefreshPolicy == model.RefreshInterval || source.RefreshPolicy == model.RefreshDaily) && !source.IsFile() {
 			if source.NextRefreshAt == nil {
 				next := now.Add(5 * time.Second)
 				source.NextRefreshAt = &next
 				changed = true
 			}
+		}
+		if source.IsFile() && source.NextRefreshAt != nil {
+			source.NextRefreshAt = nil
+			changed = true
 		}
 	}
 	for i := range s.state.Profiles {
@@ -406,7 +414,7 @@ func (s *Service) dueSources(now time.Time) []string {
 	defer s.mu.RUnlock()
 	var ids []string
 	for _, source := range s.state.Sources {
-		if !source.Enabled || source.NextRefreshAt == nil {
+		if !source.Enabled || source.NextRefreshAt == nil || source.IsFile() {
 			continue
 		}
 		if source.RefreshPolicy != model.RefreshInterval && source.RefreshPolicy != model.RefreshDaily {
@@ -480,7 +488,7 @@ func (s *Service) TriggerRefreshAll(ctx context.Context) int {
 	sources := s.Sources()
 	ids := make([]string, 0, len(sources))
 	for _, source := range sources {
-		if source.Enabled {
+		if source.Enabled && !source.IsFile() {
 			ids = append(ids, source.ID)
 		}
 	}

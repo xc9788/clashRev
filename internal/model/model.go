@@ -14,6 +14,12 @@ const (
 	RefreshOnDemand = "on_demand"
 	RefreshManual   = "manual"
 
+	// SourceKindURL is a source that is refreshed by downloading its URL.
+	// SourceKindFile is a source imported from an uploaded subscription file;
+	// it has no upstream address and is updated by re-uploading the file.
+	SourceKindURL  = "url"
+	SourceKindFile = "file"
+
 	GroupRegion     = "region"
 	GroupRegionAuto = "region_auto"
 	GroupGlobal     = "global"
@@ -28,6 +34,8 @@ type Source struct {
 	ID              string            `json:"id"`
 	Name            string            `json:"name"`
 	URL             string            `json:"url"`
+	Kind            string            `json:"kind,omitempty"`
+	FileName        string            `json:"file_name,omitempty"`
 	Enabled         bool              `json:"enabled"`
 	RefreshPolicy   string            `json:"refresh_policy"`
 	IntervalMinutes int               `json:"interval_minutes"`
@@ -67,6 +75,10 @@ type SubscriptionUserInfo struct {
 func (s Source) Expired(now time.Time) bool {
 	return s.ExpiresAt != nil && !s.ExpiresAt.After(now)
 }
+
+// IsFile reports whether the source was imported from an uploaded file. Such
+// sources have no upstream URL and are never refreshed automatically.
+func (s Source) IsFile() bool { return s.Kind == SourceKindFile }
 
 // Profile is a generated, stable subscription endpoint.
 type Profile struct {

@@ -11,6 +11,7 @@ ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换�
 ## 功能
 
 - **多订阅聚合**：一个输出配置可选择一个或多个上游订阅。
+- **两种接入方式**：既可以直接粘贴带 token 的 Clash 订阅地址，也可以上传本地 Clash / Mihomo YAML 订阅文件（含 base64 包裹的 YAML）；文件源作为手动快照保存，可随时重新导入。
 - **稳定输出地址**：每个输出配置拥有独立的 `/sub/<token>`，token 可随时轮换，客户端地址不变（除非主动轮换）。
 - **拉取策略**：固定间隔、每日定时、按需刷新、仅手动。
 - **订阅过期跟踪**：解析 `Subscription-Userinfo` 的 `expire` 与流量信息；过期后暂停自动拉取，并允许手动强制刷新。
@@ -38,7 +39,7 @@ make build
 
 打开 <http://127.0.0.1:8787>，然后：
 
-1. 添加订阅源，粘贴机场提供的 **Clash / Mihomo YAML** 地址。
+1. 添加订阅源：粘贴机场提供的 **Clash / Mihomo YAML** 地址，或直接导入已下载的订阅文件。
 2. 等待首次拉取和健康检测完成（页面自动刷新）。
 3. 创建输出订阅，选择源与分组方式。
 4. 复制 `/sub/<token>` 地址，导入 Clash Verge / Mihomo / Stash / OpenClash。
@@ -111,6 +112,8 @@ CLASHREV_ADMIN_TOKEN='change-me' docker compose up -d
 | `daily` 每日定时 | 在服务端时区的 `HH:MM` 拉取；失败后 10 分钟重试。 |
 | `on_demand` 按需 | 客户端读取订阅时，如果数据已超过 `interval_minutes` 则尝试刷新（受 10 秒等待预算限制）。 |
 | `manual` 仅手动 | 不自动拉取，由控制台或 API 手动刷新。 |
+
+本地文件导入的源固定为手动快照：没有上游地址，不参与定时刷新，更新节点请在编辑页重新上传文件。
 
 所有自动策略都会：
 
@@ -246,6 +249,8 @@ CLASHREV_PUBLIC_BASE_URL='https://sub.example.com'
 - 默认只监听回环地址；如果绑定到 `0.0.0.0` 且没有 `CLASHREV_ADMIN_TOKEN`，启动日志会给出警告。
 - `data/` 权限 `0700`，`state.json` 和快照权限 `0600`。但订阅 URL 和节点凭据仍是明文存储，请像保护 SSH 私钥一样保护数据目录。
 - 管理 API 使用 `X-Admin-Token` 或 `Authorization: Bearer ...`；token 使用常量时间比较。
+- 节点矩阵 API 只返回协议、服务器和端口，不返回密码/UUID；完整凭据在管理端下载的 YAML、订阅输出和 `data/snapshots/` 中。
+- ClashRev 不接管客户端流量，因此没有连接日志、目标域名或流量明细；它只保存订阅快照、TCP 探测结果和最近错误。
 - 订阅端点是公开的 capability URL：知道 `/sub/<token>` 的人即可读取配置。token 为 24 字节随机值；泄露后可在界面一键轮换。
 - HTTP 访问日志会隐藏 `/sub/<token>`，且不记录查询参数。
 - 前端不引用任何 CDN，CSP 默认为同源脚本。
@@ -260,7 +265,9 @@ CLASHREV_PUBLIC_BASE_URL='https://sub.example.com'
 | `GET` | `/healthz` | 健康检查 |
 | `GET` | `/api/bootstrap` | 控制台一次性聚合数据 |
 | `GET` | `/api/nodes` | 节点矩阵，支持 `q/status/country/source_id/limit` |
-| `POST` | `/api/sources` | 添加订阅源 |
+| `POST` | `/api/sources` | 添加订阅源（URL） |
+| `POST` | `/api/sources/import` | 导入订阅文件 |
+| `POST` | `/api/sources/{id}/file` | 重新导入本地订阅文件 |
 | `PUT` | `/api/sources/{id}` | 修改订阅源 |
 | `DELETE` | `/api/sources/{id}` | 删除订阅源（被引用时 409） |
 | `POST` | `/api/sources/{id}/refresh` | 强制拉取一个源 |
@@ -323,7 +330,8 @@ docs/                  架构与 API 文档
 
 ## 已知限制
 
-- 只接受 Clash / Mihomo YAML（含 base64 包裹的 YAML）。暂不解析 base64 节点链接列表或 `proxy-providers`。
+- 只接受 Clash / Mihomo YAML（含 base64 包裹的 YAML，可从 URL 或文件导入）。暂不解析 base64 节点链接列表或 `proxy-providers`。
+- 文件导入保存的是解析后的节点快照，不保留原始文件；文件源不会自动刷新，需要重新上传才能更新节点。
 - 存活检测是 TCP 端点可达性，不代表协议、账号或流量一定可用。
 - 不内置 TLS。公网部署请使用反向代理。
 - 没有多用户、权限隔离或配额。

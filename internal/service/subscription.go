@@ -188,7 +188,7 @@ func (s *Service) RefreshProfile(ctx context.Context, id string) (int, error) {
 	refreshed := 0
 	for _, sourceID := range profile.SourceIDs {
 		source, err := s.FindSource(sourceID)
-		if err != nil || !source.Enabled {
+		if err != nil || !source.Enabled || source.IsFile() {
 			continue
 		}
 		if _, err := s.RefreshSource(ctx, sourceID, true); err != nil {

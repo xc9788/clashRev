@@ -313,7 +313,7 @@
             <button class="btn btn-small" data-action="open-sources" type="button">管理</button>
           </div>
           <div class="panel-body">
-            ${sourceRows || emptyInline("还没有订阅源", "先添加一个 Clash 订阅地址，ClashRev 会自动拉取并检测节点。", "add-source", "添加订阅源")}
+            ${sourceRows || emptyInline("还没有订阅源", "添加一个 Clash 订阅地址，或直接导入订阅文件，ClashRev 会自动检测节点。", "add-source", "添加订阅源")}
           </div>
         </section>
         <section class="panel">
@@ -340,7 +340,7 @@
           <div class="panel-head"><div><h3>工作流</h3><p>从订阅地址到可导入配置</p></div></div>
           <div class="panel-body">
             <div class="steps">
-              <div class="step"><span class="step-num">01</span><h4>接入源</h4><p>支持一个或多个带 token 的 Clash 订阅，按策略自动刷新。</p></div>
+              <div class="step"><span class="step-num">01</span><h4>接入源</h4><p>支持带 token 的 Clash 订阅地址，也可以直接导入订阅文件。</p></div>
               <div class="step"><span class="step-num">02</span><h4>筛选存活</h4><p>TCP 探测节点，只把通过的节点写入输出配置。</p></div>
               <div class="step"><span class="step-num">03</span><h4>稳定输出</h4><p>按国家/地区分组，复制订阅地址到 Clash 客户端。</p></div>
             </div>
@@ -360,12 +360,15 @@
 
   function miniSourceRow(source) {
     const initial = (source.name || "?").trim().slice(0, 1).toUpperCase();
+    const isFile = source.kind === "file";
+    const origin = isFile ? `本地文件 · ${source.file_name || "已导入"}` : urlHost(source.url);
+    const policy = isFile ? "本地快照" : (POLICY_LABELS[source.refresh_policy] || source.refresh_policy);
     return `
       <div class="mini-row">
         <span class="mini-avatar">${esc(initial)}</span>
         <div class="mini-main">
           <strong>${esc(source.name)}</strong>
-          <small>${esc(urlHost(source.url))} · ${esc(POLICY_LABELS[source.refresh_policy] || source.refresh_policy)}</small>
+          <small>${esc(origin)} · ${esc(policy)}</small>
         </div>
         <div class="mini-value"><b>${source.alive_count}</b> / ${source.health_total || source.proxy_count || 0}</div>
         ${statusBadge(source.status, SOURCE_STATUS_LABELS)}
@@ -403,42 +406,44 @@
     const { sources } = state.data;
     return `
       <div class="section-head">
-        <div><h2>订阅源</h2><p>接入带 token 的 Clash 订阅地址，按固定间隔、每日定时或按需刷新。</p></div>
+        <div><h2>订阅源</h2><p>接入带 token 的 Clash 订阅地址，或直接导入订阅文件；地址源可按策略自动刷新。</p></div>
         <button class="btn btn-primary" data-action="add-source" type="button">${ICONS.plus} 添加订阅源</button>
       </div>
       ${sources.length ? `<div class="card-grid">${sources.map(sourceCard).join("")}</div>` : `
         <div class="empty-state">
           <span class="empty-icon">${ICONS.database}</span>
           <h3>还没有订阅源</h3>
-          <p>粘贴机场提供的 Clash 订阅地址。ClashRev 会保留最近一次成功拉取的节点，源临时不可用时不会清空输出。</p>
+          <p>粘贴机场提供的 Clash 订阅地址，或上传已下载的 Clash / Mihomo 订阅文件。ClashRev 会保留最近一次成功拉取的节点，源临时不可用时不会清空输出。</p>
           <button class="btn btn-primary" data-action="add-source" type="button">${ICONS.plus} 添加第一个订阅源</button>
         </div>`}`;
   }
 
   function sourceCard(source) {
     const status = source.status || "pending";
-    const displayURL = maskURL(source.url);
-    const policy = POLICY_LABELS[source.refresh_policy] || source.refresh_policy;
-    const expiry = expiryLabel(source.expires_at);
+    const isFile = source.kind === "file";
+    const displayURL = isFile ? `本地文件 · ${source.file_name || "已导入"}` : maskURL(source.url);
+    const policy = isFile ? "本地快照" : (POLICY_LABELS[source.refresh_policy] || source.refresh_policy);
+    const policyDetail = isFile ? "" : source.refresh_policy === "interval" ? ` · ${source.interval_minutes}m` : source.refresh_policy === "daily" ? ` · ${esc(source.daily_at)}` : "";
+    const expiry = isFile ? "本地文件" : expiryLabel(source.expires_at);
     const traffic = trafficLabel(source.user_info);
-    const next = source.next_refresh_at ? relTime(source.next_refresh_at) : (source.refresh_policy === "manual" ? "仅手动" : "按需");
+    const next = isFile ? "不会自动刷新" : source.next_refresh_at ? relTime(source.next_refresh_at) : (source.refresh_policy === "manual" ? "仅手动" : "按需");
     return `
       <article class="entity-card status-${esc(status)}">
         <div class="card-top">
           <div class="card-title">
             <h3 title="${esc(source.name)}">${esc(source.name)}</h3>
-            <p title="${esc(source.url)}">${esc(displayURL)}</p>
+            <p title="${esc(isFile ? source.file_name || "已导入的订阅文件" : source.url)}">${esc(displayURL)}</p>
           </div>
           <div class="card-actions">
-            <button class="icon-btn" data-action="refresh-source" data-id="${esc(source.id)}" title="立即刷新" type="button">${ICONS.refresh}</button>
+            ${isFile ? "" : `<button class="icon-btn" data-action="refresh-source" data-id="${esc(source.id)}" title="立即刷新" type="button">${ICONS.refresh}</button>`}
             <button class="icon-btn" data-action="check-source" data-id="${esc(source.id)}" title="检测节点" type="button">${ICONS.pulse}</button>
-            <button class="icon-btn" data-action="edit-source" data-id="${esc(source.id)}" title="编辑" type="button">${ICONS.edit}</button>
+            <button class="icon-btn" data-action="edit-source" data-id="${esc(source.id)}" title="${isFile ? "编辑或重新导入" : "编辑"}" type="button">${ICONS.edit}</button>
             <button class="icon-btn danger" data-action="delete-source" data-id="${esc(source.id)}" title="删除" type="button">${ICONS.trash}</button>
           </div>
         </div>
         <div class="chip-row" style="margin-top:10px">
           ${statusBadge(status, SOURCE_STATUS_LABELS)}
-          <span class="badge">${esc(policy)}${source.refresh_policy === "interval" ? ` · ${source.interval_minutes}m` : source.refresh_policy === "daily" ? ` · ${esc(source.daily_at)}` : ""}</span>
+          <span class="badge">${esc(policy)}${policyDetail}</span>
           ${source.enabled ? "" : `<span class="badge">已停用</span>`}
         </div>
         <div class="card-metrics">
@@ -449,13 +454,13 @@
         <div class="meta-list">
           <div class="meta-item"><span>上次同步</span><b>${esc(source.last_success_at ? relTime(source.last_success_at) : "尚未成功")}</b></div>
           <div class="meta-item"><span>下次刷新</span><b>${esc(next)}</b></div>
-          <div class="meta-item"><span>订阅到期</span><b>${esc(expiry)}</b></div>
+          <div class="meta-item"><span>${isFile ? "来源" : "订阅到期"}</span><b>${esc(expiry)}</b></div>
           ${traffic ? `<div class="meta-item"><span>流量</span><b>${esc(traffic)}</b></div>` : ""}
         </div>
         ${source.last_error ? `<div class="card-warning">${ICONS.alert}<span title="${esc(source.last_error)}">${esc(truncate(source.last_error, 120))}</span></div>` : ""}
         <div class="card-foot">
-          <span class="meta">${source.enabled ? "自动刷新已启用" : "自动刷新已停用"}</span>
-          <span class="meta">${esc(source.status === "expired" ? "更新地址后可强制刷新" : source.last_fetch_at ? `拉取于 ${relTime(source.last_fetch_at)}` : "等待首次拉取")}</span>
+          <span class="meta">${isFile ? "本地快照，需重新导入更新" : source.enabled ? "自动刷新已启用" : "自动刷新已停用"}</span>
+          <span class="meta">${esc(source.status === "expired" ? "更新地址后可强制刷新" : isFile ? `导入于 ${source.last_fetch_at ? relTime(source.last_fetch_at) : "刚刚"}` : source.last_fetch_at ? `拉取于 ${relTime(source.last_fetch_at)}` : "等待首次拉取")}</span>
         </div>
       </article>`;
   }
@@ -633,37 +638,51 @@
 
   function openSourceModal(source) {
     const editing = Boolean(source);
+    const isFile = source?.kind === "file";
     const headers = source?.headers && Object.keys(source.headers).length ? JSON.stringify(source.headers, null, 2) : "";
     const policy = source?.refresh_policy || "interval";
     const enabled = source ? source.enabled : true;
+    const maxBodyMB = Number(state.data?.settings?.max_body_mb || 20);
     const html = `
       <div class="modal-head">
-        <div><h2>${editing ? "编辑订阅源" : "添加订阅源"}</h2><p>${editing ? "保存后可按需立即拉取最新节点。" : "支持 Clash / Mihomo YAML，可携带订阅 token。"}</p></div>
+        <div><h2>${editing ? "编辑订阅源" : "添加订阅源"}</h2><p>${editing ? (isFile ? "本地文件订阅不会自动刷新，可重新上传文件更新节点。" : "保存后可按需立即拉取最新节点。") : "支持 Clash / Mihomo 订阅地址，也可以直接导入订阅文件。"}</p></div>
         <button class="icon-btn modal-close" data-action="close-modal" type="button" aria-label="关闭">${ICONS.close}</button>
       </div>
       <form id="source-form">
         <div class="modal-body">
           <div class="form-grid">
-            <label class="field span-2"><span>订阅地址 *</span><input name="url" type="text" required spellcheck="false" placeholder="https://example.com/api/v1/client/subscribe?token=..." value="${escAttr(source?.url || "")}"><small>地址含 token 时请妥善保管；数据仅存放在本机 data 目录。</small></label>
-            <label class="field"><span>名称</span><input name="name" type="text" maxlength="80" placeholder="例如：主用机场" value="${escAttr(source?.name || "")}"><small>留空时使用域名。</small></label>
-            <label class="field"><span>刷新策略</span>
-              <select name="refresh_policy">
-                <option value="interval" ${policy === "interval" ? "selected" : ""}>固定间隔</option>
-                <option value="daily" ${policy === "daily" ? "selected" : ""}>每日定时</option>
-                <option value="on_demand" ${policy === "on_demand" ? "selected" : ""}>按需刷新（订阅被读取时）</option>
-                <option value="manual" ${policy === "manual" ? "selected" : ""}>仅手动刷新</option>
-              </select>
-            </label>
-            <label class="field" data-policy-field="interval"><span>刷新间隔（分钟）</span><input name="interval_minutes" type="number" min="1" max="10080" value="${source?.interval_minutes || 60}"><small>建议 30–360 分钟；失败后自动退避重试。</small></label>
-            <label class="field" data-policy-field="daily"><span>每日刷新时间</span><input name="daily_at" type="time" value="${escAttr(source?.daily_at || "04:00")}"><small>使用服务端配置的时区。</small></label>
+            ${editing ? "" : `<div class="span-2"><div class="segmented" role="group" aria-label="导入方式">
+              <button type="button" data-source-mode="url">订阅地址</button>
+              <button type="button" data-source-mode="file">导入文件</button>
+            </div></div>`}
+            <div class="span-2" data-mode-panel="url">
+              <div class="form-grid">
+                <label class="field span-2"><span>订阅地址 *</span><input name="url" type="text" required spellcheck="false" placeholder="https://example.com/api/v1/client/subscribe?token=..." value="${escAttr(source?.url || "")}"><small>地址含 token 时请妥善保管；数据仅存放在本机 data 目录。</small></label>
+                <label class="field"><span>刷新策略</span>
+                  <select name="refresh_policy">
+                    <option value="interval" ${policy === "interval" ? "selected" : ""}>固定间隔</option>
+                    <option value="daily" ${policy === "daily" ? "selected" : ""}>每日定时</option>
+                    <option value="on_demand" ${policy === "on_demand" ? "selected" : ""}>按需刷新（订阅被读取时）</option>
+                    <option value="manual" ${policy === "manual" ? "selected" : ""}>仅手动刷新</option>
+                  </select>
+                </label>
+                <label class="field" data-policy-field="interval"><span>刷新间隔（分钟）</span><input name="interval_minutes" type="number" min="1" max="10080" value="${source?.interval_minutes || 60}"><small>建议 30–360 分钟；失败后自动退避重试。</small></label>
+                <label class="field" data-policy-field="daily"><span>每日刷新时间</span><input name="daily_at" type="time" value="${escAttr(source?.daily_at || "04:00")}"><small>使用服务端配置的时区。</small></label>
+                <details class="advanced span-2">
+                  <summary>高级：自定义请求头</summary>
+                  <label class="field"><span>Headers JSON</span><textarea name="headers" spellcheck="false" placeholder='{"User-Agent": "ClashforWindows/0.20.39"}'>${esc(headers)}</textarea><small>部分机场按 User-Agent 返回不同格式：403 时可尝试 <code>mihomo/1.18.0</code> 或 <code>clash-verge/v2.2.3</code>。Host、Content-Length 等请求头会被忽略。</small></label>
+                </details>
+              </div>
+            </div>
+            <div class="span-2" data-mode-panel="file">
+              ${isFile ? `<div class="form-note" style="margin-bottom:12px">当前文件：<b>${esc(source.file_name || "未记录文件名")}</b> · ${source.proxy_count || 0} 个节点。选择新文件可在保存时替换节点快照。</div>` : ""}
+              <label class="field"><span>${isFile ? "替换订阅文件（可选）" : "订阅文件 *"}</span><input name="file" type="file" accept=".yaml,.yml,.txt,.json,.conf"><small>支持 Clash / Mihomo YAML（含 base64 包裹的 YAML），最大 ${maxBodyMB} MiB。文件只在本机解析，节点凭据不会写入日志。</small></label>
+            </div>
+            <label class="field span-2"><span>名称</span><input name="name" type="text" maxlength="80" placeholder="例如：主用机场" value="${escAttr(source?.name || "")}"><small>${isFile ? "留空时保留原名称。" : "留空时使用域名；导入文件时使用文件名。"}</small></label>
             <div class="span-2 switch-row">
-              <div class="switch-copy"><strong>启用自动刷新</strong><small>关闭后仍可手动刷新，输出地址保持有效。</small></div>
+              <div class="switch-copy"><strong>启用订阅源</strong><small>关闭后该源不会出现在输出配置中；已生成的订阅地址保持有效。</small></div>
               <label class="switch"><input name="enabled" type="checkbox" ${enabled ? "checked" : ""}><span></span></label>
             </div>
-            <details class="advanced span-2">
-              <summary>高级：自定义请求头</summary>
-              <label class="field"><span>Headers JSON</span><textarea name="headers" spellcheck="false" placeholder='{"User-Agent": "ClashforWindows/0.20.39"}'>${esc(headers)}</textarea><small>部分机场按 User-Agent 返回不同格式：403 时可尝试 <code>mihomo/1.18.0</code> 或 <code>clash-verge/v2.2.3</code>。Host、Content-Length 等请求头会被忽略。</small></label>
-            </details>
           </div>
           <p class="form-error" data-form-error></p>
         </div>
@@ -674,18 +693,88 @@
       </form>`;
     openModal(html);
     const form = $("#source-form");
+    let mode = isFile ? "file" : "url";
     const syncPolicy = () => {
       const value = form.elements.refresh_policy.value;
       $$("[data-policy-field]", form).forEach((field) => {
         field.style.display = field.dataset.policyField === value ? "" : "none";
       });
     };
+    const setMode = (next) => {
+      mode = next;
+      $$("[data-source-mode]", form).forEach((button) => {
+        button.classList.toggle("is-active", button.dataset.sourceMode === mode);
+      });
+      $$("[data-mode-panel]", form).forEach((panel) => {
+        panel.hidden = panel.dataset.modePanel !== mode;
+      });
+      if (form.elements.url) form.elements.url.required = mode === "url";
+      if (form.elements.file) form.elements.file.required = mode === "file" && !editing;
+      if (!editing) {
+        const submit = $("[data-submit]", form);
+        if (submit) submit.textContent = mode === "file" ? "导入文件" : "添加并拉取";
+      }
+      syncPolicy();
+    };
+    $$("[data-source-mode]", form).forEach((button) => {
+      button.addEventListener("click", () => setMode(button.dataset.sourceMode));
+    });
     form.elements.refresh_policy.addEventListener("change", syncPolicy);
-    syncPolicy();
+    setMode(mode);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const error = $("[data-form-error]", form);
       error.textContent = "";
+      const submit = $("[data-submit]", form);
+
+      if (mode === "file") {
+        const file = form.elements.file.files?.[0] || null;
+        if (!file && !isFile) {
+          error.textContent = "请选择要导入的订阅文件。";
+          return;
+        }
+        let content = "";
+        if (file) {
+          if (file.size > maxBodyMB * 1024 * 1024) {
+            error.textContent = `文件超过 ${maxBodyMB} MiB 限制。`;
+            return;
+          }
+          try {
+            content = await file.text();
+          } catch {
+            error.textContent = "读取文件失败，请重试。";
+            return;
+          }
+        }
+        const payload = {
+          name: form.elements.name.value.trim(),
+          enabled: form.elements.enabled.checked,
+        };
+        if (file) {
+          payload.filename = file.name;
+          payload.content = content;
+        }
+        setBusy(submit, true, editing ? "保存中…" : "导入中…");
+        try {
+          if (editing) {
+            if (file) await api(`/api/sources/${encodeURIComponent(source.id)}/file`, { method: "POST", body: payload });
+            else await api(`/api/sources/${encodeURIComponent(source.id)}`, { method: "PUT", body: payload });
+          } else {
+            await api("/api/sources/import", { method: "POST", body: payload });
+          }
+          closeModal();
+          toast(editing ? (file ? "订阅文件已更新" : "订阅源已更新") : "订阅文件已导入，正在后台检测节点");
+          await loadData({ silent: false });
+          scheduleDataRefresh([1800, 6000, 14000]);
+        } catch (saveError) {
+          error.textContent = saveError.message;
+          if (saveError instanceof UnauthorizedError) handleUnauthorized();
+        } finally {
+          setBusy(submit, false);
+        }
+        return;
+      }
+
       let headersObject = {};
       const headersText = form.elements.headers.value.trim();
       if (headersText) {
@@ -714,7 +803,6 @@
         error.textContent = "订阅地址必须以 http:// 或 https:// 开头。";
         return;
       }
-      const submit = $("[data-submit]", form);
       setBusy(submit, true, editing ? "保存中…" : "添加中…");
       try {
         if (editing) await api(`/api/sources/${encodeURIComponent(source.id)}`, { method: "PUT", body: payload });
@@ -730,7 +818,7 @@
         setBusy(submit, false);
       }
     });
-    focusModal("[name=url]");
+    focusModal(mode === "file" ? "[name=file]" : "[name=url]");
   }
 
   function openProfileModal(profile) {

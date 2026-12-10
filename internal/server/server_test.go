@@ -155,6 +155,78 @@ func TestHTTPAuthStaticAndSubscription(t *testing.T) {
 		t.Fatalf("source not fetched: %#v", bootstrap)
 	}
 
+	// Import a subscription file without any upstream URL.
+	importBody, _ := json.Marshal(map[string]any{
+		"name":     "文件源",
+		"filename": "backup.yaml",
+		"content":  "proxies:\n  - name: \"🇸🇬 新加坡 01\"\n    type: ss\n    server: 127.0.0.1\n    port: 443\n",
+	})
+	request, _ = http.NewRequest(http.MethodPost, httpServer.URL+"/api/sources/import", bytes.NewReader(importBody))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Admin-Token", "top-secret")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusCreated {
+		data, _ := io.ReadAll(response.Body)
+		t.Fatalf("import source status=%d body=%s", response.StatusCode, data)
+	}
+	var imported struct {
+		Source struct {
+			ID         string `json:"id"`
+			Kind       string `json:"kind"`
+			FileName   string `json:"file_name"`
+			URL        string `json:"url"`
+			ProxyCount int    `json:"proxy_count"`
+		} `json:"source"`
+	}
+	_ = json.NewDecoder(response.Body).Decode(&imported)
+	response.Body.Close()
+	if imported.Source.ID == "" || imported.Source.Kind != "file" || imported.Source.URL != "" || imported.Source.FileName != "backup.yaml" || imported.Source.ProxyCount != 1 {
+		t.Fatalf("imported source=%#v", imported.Source)
+	}
+
+	// File sources reject online refresh with a validation error.
+	request, _ = http.NewRequest(http.MethodPost, httpServer.URL+"/api/sources/"+imported.Source.ID+"/refresh", nil)
+	request.Header.Set("X-Admin-Token", "top-secret")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("file source refresh status=%d", response.StatusCode)
+	}
+
+	// Re-uploading replaces the file snapshot.
+	replaceBody, _ := json.Marshal(map[string]any{
+		"filename": "backup-2.yaml",
+		"content":  "proxies:\n  - name: \"🇭🇰 香港 01\"\n    type: ss\n    server: 127.0.0.1\n    port: 443\n  - name: \"🇯🇵 日本 01\"\n    type: ss\n    server: 127.0.0.1\n    port: 8443\n",
+	})
+	request, _ = http.NewRequest(http.MethodPost, httpServer.URL+"/api/sources/"+imported.Source.ID+"/file", bytes.NewReader(replaceBody))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Admin-Token", "top-secret")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(response.Body)
+		t.Fatalf("replace source file status=%d body=%s", response.StatusCode, data)
+	}
+	var replaced struct {
+		Source struct {
+			FileName   string `json:"file_name"`
+			ProxyCount int    `json:"proxy_count"`
+		} `json:"source"`
+	}
+	_ = json.NewDecoder(response.Body).Decode(&replaced)
+	response.Body.Close()
+	if replaced.Source.FileName != "backup-2.yaml" || replaced.Source.ProxyCount != 2 {
+		t.Fatalf("replaced source=%#v", replaced.Source)
+	}
+
 	profilePayload := fmt.Sprintf(`{"name":"输出","source_ids":[%q],"group_mode":"region","only_alive":true,"client_update_hours":6}`, created.Source.ID)
 	request, _ = http.NewRequest(http.MethodPost, httpServer.URL+"/api/profiles", strings.NewReader(profilePayload))
 	request.Header.Set("Content-Type", "application/json")

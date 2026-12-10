@@ -47,8 +47,10 @@ func New(cfg config.Config, svc *service.Service, logger *slog.Logger, assets fs
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("GET /api/nodes", s.handleNodes)
 	mux.HandleFunc("POST /api/sources", s.handleCreateSource)
+	mux.HandleFunc("POST /api/sources/import", s.handleImportSource)
 	mux.HandleFunc("PUT /api/sources/{id}", s.handleUpdateSource)
 	mux.HandleFunc("DELETE /api/sources/{id}", s.handleDeleteSource)
+	mux.HandleFunc("POST /api/sources/{id}/file", s.handleReplaceSourceFile)
 	mux.HandleFunc("POST /api/sources/{id}/refresh", s.handleRefreshSource)
 	mux.HandleFunc("POST /api/sources/{id}/check", s.handleCheckSource)
 	mux.HandleFunc("POST /api/sources/refresh-all", s.handleRefreshAll)
@@ -122,6 +124,44 @@ func (s *Server) handleCreateSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"source": source})
+}
+
+func (s *Server) handleImportSource(w http.ResponseWriter, r *http.Request) {
+	var input service.FileSourceInput
+	if err := decodeJSONLimit(w, r, &input, s.importBodyLimit()); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	source, err := s.svc.ImportSource(input)
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"source": source})
+}
+
+func (s *Server) handleReplaceSourceFile(w http.ResponseWriter, r *http.Request) {
+	var input service.FileSourceInput
+	if err := decodeJSONLimit(w, r, &input, s.importBodyLimit()); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	source, err := s.svc.ReplaceSourceFile(r.PathValue("id"), input)
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"source": source})
+}
+
+func (s *Server) importBodyLimit() int64 {
+	// The JSON representation may escape quotes and newlines from the YAML
+	// document, so allow roughly twice the configured payload size.
+	limit := s.cfg.MaxBodyBytes*2 + (1 << 20)
+	if limit < 2<<20 {
+		limit = 2 << 20
+	}
+	return limit
 }
 
 func (s *Server) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
@@ -470,11 +510,15 @@ func (s *Server) writeServiceError(w http.ResponseWriter, err error) {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, destination any) error {
+	return decodeJSONLimit(w, r, destination, 1<<20)
+}
+
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, destination any, limit int64) error {
 	contentType := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 	if !strings.HasPrefix(contentType, "application/json") {
 		return fmt.Errorf("%w: Content-Type 必须是 application/json", errUnsupportedMediaType)
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	defer r.Body.Close()
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()

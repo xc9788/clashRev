@@ -128,6 +128,8 @@ curl -H "X-Admin-Token: $TOKEN" \
 | `warning` | 面向用户的提示 |
 | `last_served_at` | 当前进程内最近一次订阅读取时间 |
 
+`SourceView` 还包含 `kind`（`url` / `file`）和 `file_name`（文件源原始文件名）。
+
 ## 节点矩阵
 
 ```http
@@ -143,6 +145,18 @@ GET /api/nodes?q=香港&status=alive&country=HK&source_id=...&limit=500
 | `limit` | 默认 500，最大 2000 |
 
 响应包含全局统计、匹配数量、地区聚合和节点摘要。不会返回节点密码/UUID。
+
+### 链接明细的边界
+
+`/api/nodes` 返回的是节点定位信息（协议、服务器、端口、地区、延迟），可用于核对“后台能看到哪些网络链接”，但不返回密码、UUID、订阅 URL 等凭据。
+
+完整节点明细（含凭据）只会出现在以下位置：
+
+- `GET /api/profiles/{id}/config`：需要管理令牌，返回完整 YAML。
+- `GET /sub/{token}`：持有订阅 token 的客户端可读取完整 YAML。
+- 本机 `data/snapshots/<source-id>.json` 与 `data/state.json`：权限 `0600`，请按私钥级别保护。
+
+ClashRev 不接管客户端流量，也不运行 Clash 内核，因此后台没有目标域名、连接记录、实时流量或按节点流量明细；它只有订阅拉取结果、TCP 存活检测结果和上次错误。
 
 ```json
 {
@@ -204,6 +218,45 @@ curl -X POST http://127.0.0.1:8787/api/sources \
 
 创建成功后立即在后台开始首次拉取；`201` 响应中的 `proxy_count` 可能还是 0，稍后通过 `bootstrap` 查看。
 
+### 导入订阅文件
+
+```bash
+curl -X POST http://127.0.0.1:8787/api/sources/import \
+  -H "X-Admin-Token: $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "机场备份",
+    "filename": "airport.yaml",
+    "content": "proxies:\n  - name: \"🇭🇰 香港 01\"\n    type: ss\n    server: 1.2.3.4\n    port: 443\n    cipher: aes-128-gcm\n    password: secret\n",
+    "enabled": true
+  }'
+```
+
+`content` 是 Clash / Mihomo YAML 的原文，也接受 base64 包裹的 YAML；最大为 `CLASHREV_MAX_BODY_MB`。后端只保存解析后的节点快照，不保存原始文件。导入成功返回 `201` 和完整 Source：
+
+```json
+{
+  "source": {
+    "id": "5157c2dd9202a54c",
+    "kind": "file",
+    "file_name": "airport.yaml",
+    "url": "",
+    "refresh_policy": "manual",
+    "proxy_count": 1
+  }
+}
+```
+
+文件源没有订阅地址，固定为 `manual`，不参与定时刷新。`name` 留空时使用文件名（去掉扩展名）。
+
+### 重新导入文件
+
+```http
+POST /api/sources/{id}/file
+```
+
+请求体与导入相同；`filename`、`name`、`enabled` 可省略，省略时保留原值。只有 `kind=file` 的源可以使用此接口，在线订阅返回 `400`。
+
 ### 修改
 
 ```http
@@ -211,6 +264,8 @@ PUT /api/sources/{id}
 ```
 
 请求体字段与创建相同，属于完整替换。`enabled` 省略时保留原值。
+
+对 `kind=file` 的源，修改接口只接受 `name` 和 `enabled`：文件源没有 URL，也不能改为在线订阅；需要更新节点请使用“重新导入文件”。给文件源传非空 `url` 会返回 `400`。
 
 ### 删除
 
@@ -226,7 +281,7 @@ DELETE /api/sources/{id}
 POST /api/sources/{id}/refresh
 ```
 
-同步执行一次强制拉取，返回更新后的 Source。过期源也可通过此接口强制尝试。
+同步执行一次强制拉取，返回更新后的 Source。过期源也可通过此接口强制尝试。`kind=file` 的本地文件源不支持在线刷新，返回 `400`，请改用“重新导入文件”。
 
 ### 检测源节点
 

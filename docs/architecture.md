@@ -26,7 +26,8 @@ Entrance 是一个静态单二进制：前端文件通过 `go:embed` 编译进�
 一个上游订阅：
 
 ```text
-URL / Headers / Enabled
+Kind: url | file
+URL / FileName / Headers / Enabled
 RefreshPolicy: interval | daily | on_demand | manual
 IntervalMinutes / DailyAt
 LastFetchAt / LastSuccessAt / NextRefreshAt
@@ -35,7 +36,7 @@ ExpiresAt / SubscriptionUserInfo
 ProxyCount / Failures / LastError
 ```
 
-Source 的 URL 可能包含 token，API 会返回完整 URL 供本地编辑，但日志从不打印 URL。
+`Kind=url` 的源通过 HTTP 拉取；Source 的 URL 可能包含 token，API 会返回完整 URL 供本地编辑，但日志从不打印 URL。`Kind=file` 的源由用户上传 Clash/Mihomo YAML 生成，URL 为空、固定 `manual`，没有 ETag/过期信息；重新上传文件时原子替换快照，不参与调度。
 
 ### Snapshot
 
@@ -86,6 +87,10 @@ Scheduler
 - base64 包裹的 Clash YAML 会被透明解码；base64 节点 URI 列表会给出明确错误。
 - 响应体有大小上限，默认 20 MiB。
 - 跨主机重定向会丢弃用户自定义的认证头，避免 token 被带到第三方域名。
+
+### 文件导入
+
+文件源跳过 HTTP 拉取链路，直接复用 `parser.Parse` 解析上传内容，写入同一个快照文件，然后更新 `ProxyCount` 并触发健康巡检。原始文件不落盘，只有解析后的 proxy map 会被保存。
 
 ### 调度
 

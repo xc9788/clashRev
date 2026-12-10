@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -253,6 +255,122 @@ proxies:
 	}
 	if _, err := reloaded.SubscriptionByToken(context.Background(), rotated.Token); err != nil {
 		t.Fatalf("new token: %v", err)
+	}
+}
+
+func TestImportSubscriptionFile(t *testing.T) {
+	env := newTestEnv(t, "")
+	content := `proxies:
+  - name: "🇸🇬 新加坡 01"
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+  - name: "🇭🇰 香港 01"
+    type: vmess
+    server: 127.0.0.1
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111111
+`
+	source, err := env.svc.ImportSource(FileSourceInput{FileName: "机场备份.yaml", Content: content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !source.IsFile() || source.Kind != model.SourceKindFile {
+		t.Fatalf("imported source kind=%q", source.Kind)
+	}
+	if source.URL != "" || source.FileName != "机场备份.yaml" || source.Name != "机场备份" {
+		t.Fatalf("imported source=%#v", source)
+	}
+	if source.ProxyCount != 2 || source.RefreshPolicy != model.RefreshManual || source.NextRefreshAt != nil {
+		t.Fatalf("imported source state=%#v", source)
+	}
+	if source.LastSuccessAt == nil {
+		t.Fatal("import should count as a successful snapshot")
+	}
+	if _, err := os.Stat(filepath.Join(env.dir, "snapshots", source.ID+".json")); err != nil {
+		t.Fatalf("snapshot not persisted: %v", err)
+	}
+
+	profile, err := env.svc.CreateProfile(ProfileInput{
+		Name: "p", SourceIDs: []string{source.ID}, OnlyAlive: boolPtr(false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := env.svc.PreviewProfile(context.Background(), profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Total != 2 {
+		t.Fatalf("preview total=%d", preview.Total)
+	}
+
+	// File sources have no upstream URL and must not be refreshed online.
+	if _, err := env.svc.RefreshSource(context.Background(), source.ID, true); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("file refresh error=%v", err)
+	}
+	unchanged, err := env.svc.FindSource(source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unchanged.LastError != "" || unchanged.ProxyCount != 2 {
+		t.Fatalf("failed file refresh mutated source=%#v", unchanged)
+	}
+
+	// Re-uploading replaces the snapshot and keeps the source identity.
+	updated, err := env.svc.ReplaceSourceFile(source.ID, FileSourceInput{
+		FileName: "机场备份-新.yaml",
+		Content: `proxies:
+  - name: "🇯🇵 日本 01"
+    type: trojan
+    server: 127.0.0.1
+    port: 8443
+    password: secret
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.ProxyCount != 1 || updated.FileName != "机场备份-新.yaml" || updated.Name != "机场备份" {
+		t.Fatalf("replaced source=%#v", updated)
+	}
+	if updated.LastError != "" || updated.NextRefreshAt != nil {
+		t.Fatalf("replaced source state=%#v", updated)
+	}
+
+	// Metadata edits are allowed; adding a URL is not.
+	if _, err := env.svc.UpdateSource(source.ID, SourceInput{Name: "重命名", Enabled: boolPtr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := env.svc.FindSource(source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renamed.Name != "重命名" || renamed.Enabled || renamed.ProxyCount != 1 {
+		t.Fatalf("renamed source=%#v", renamed)
+	}
+	if _, err := env.svc.UpdateSource(source.ID, SourceInput{Name: "x", URL: "https://example.com/a"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("file source URL update error=%v", err)
+	}
+
+	if _, err := env.svc.ImportSource(FileSourceInput{Content: "   "}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("empty content error=%v", err)
+	}
+	if _, err := env.svc.ImportSource(FileSourceInput{Content: "not a clash config"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid content error=%v", err)
+	}
+
+	// Reload from disk preserves the file source and its snapshot.
+	reloaded := mustNewService(t, env.cfg, env.dir, env.logger)
+	loaded, err := reloaded.FindSource(source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.IsFile() || loaded.FileName != "机场备份-新.yaml" || loaded.ProxyCount != 1 {
+		t.Fatalf("reloaded source=%#v", loaded)
+	}
+	if _, err := reloaded.PreviewProfile(context.Background(), profile.ID); err != nil {
+		t.Fatalf("reloaded preview: %v", err)
 	}
 }
 

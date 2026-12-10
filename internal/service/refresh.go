@@ -21,6 +21,9 @@ func (s *Service) RefreshSource(ctx context.Context, id string, force bool) (mod
 	if err != nil {
 		return model.Source{}, err
 	}
+	if source.IsFile() {
+		return source, invalid("本地文件订阅不支持在线刷新，请重新上传订阅文件")
+	}
 	if !source.Enabled {
 		return source, invalid("订阅源已停用")
 	}
