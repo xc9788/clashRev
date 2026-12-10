@@ -2,7 +2,11 @@
 // HTTP API and configuration builder.
 package model
 
-import "time"
+import (
+	"slices"
+	"strings"
+	"time"
+)
 
 const (
 	// StateVersion is the on-disk schema version. Bump it whenever a breaking
@@ -20,9 +24,26 @@ const (
 	SourceKindURL  = "url"
 	SourceKindFile = "file"
 
+	// Legacy GroupMode values are still accepted from older API clients and
+	// state files. New profiles persist GroupBy/GroupType instead.
 	GroupRegion     = "region"
 	GroupRegionAuto = "region_auto"
 	GroupGlobal     = "global"
+	// GroupCustom is a derived legacy label for groupings that the old
+	// region/region_auto/global enum cannot express.
+	GroupCustom = "custom"
+
+	// GroupBy* are the supported grouping dimensions. A profile may combine
+	// several dimensions; each dimension contributes its own set of groups.
+	GroupByRegion   = "region"
+	GroupBySource   = "source"
+	GroupByProtocol = "protocol"
+
+	// GroupType* is the Clash proxy-group type used for generated groups.
+	GroupTypeSelect      = "select"
+	GroupTypeURLTest     = "url-test"
+	GroupTypeFallback    = "fallback"
+	GroupTypeLoadBalance = "load-balance"
 
 	SortLatency = "latency"
 	SortName    = "name"
@@ -83,6 +104,13 @@ func (s Source) Expired(now time.Time) bool {
 // sources have no upstream URL and are never refreshed automatically.
 func (s Source) IsFile() bool { return s.Kind == SourceKindFile }
 
+// CustomGroup is a user-defined overlay group selected by the first regex that
+// matches a node's display name.
+type CustomGroup struct {
+	Name    string `json:"name"`
+	Pattern string `json:"pattern"`
+}
+
 // Profile is a generated, stable subscription endpoint.
 type Profile struct {
 	ID        string   `json:"id"`
@@ -94,7 +122,14 @@ type Profile struct {
 	Include string `json:"include,omitempty"`
 	Exclude string `json:"exclude,omitempty"`
 
-	GroupMode       string `json:"group_mode"`
+	// GroupMode is retained for backwards compatibility with state files and
+	// API clients written before structured grouping. New code should use
+	// GroupBy + GroupType; NormalizeGrouping keeps both projections in sync.
+	GroupMode    string        `json:"group_mode"`
+	GroupBy      []string      `json:"group_by"`
+	GroupType    string        `json:"group_type"`
+	CustomGroups []CustomGroup `json:"custom_groups,omitempty"`
+
 	OnlyAlive       bool   `json:"only_alive"`
 	AllowUnverified bool   `json:"allow_unverified"`
 	Sort            string `json:"sort"`
@@ -104,6 +139,74 @@ type Profile struct {
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// NormalizeGrouping upgrades the legacy GroupMode projection into the
+// structured GroupBy/GroupType fields and canonicalizes both. It reports
+// whether anything changed so callers can persist a migrated state file.
+//
+// A nil GroupBy means "not set yet" and is derived from GroupMode. An empty
+// non-nil slice means the user explicitly chose a single pool (legacy global).
+func (p *Profile) NormalizeGrouping() bool {
+	beforeBy := append([]string(nil), p.GroupBy...)
+	beforeWasNil := p.GroupBy == nil
+	beforeType := p.GroupType
+	beforeMode := p.GroupMode
+
+	if p.GroupBy == nil {
+		switch p.GroupMode {
+		case "", GroupRegion:
+			p.GroupBy = []string{GroupByRegion}
+		case GroupRegionAuto:
+			p.GroupBy = []string{GroupByRegion}
+			if strings.TrimSpace(p.GroupType) == "" {
+				p.GroupType = GroupTypeURLTest
+			}
+		case GroupGlobal:
+			p.GroupBy = []string{}
+		default:
+			// Unknown legacy values are left empty; ValidateProfile reports
+			// them before normalization when an API request still uses
+			// GroupMode directly.
+			p.GroupBy = []string{}
+		}
+	}
+
+	cleaned := make([]string, 0, len(p.GroupBy))
+	seen := make(map[string]struct{}, len(p.GroupBy))
+	for _, dimension := range p.GroupBy {
+		dimension = strings.ToLower(strings.TrimSpace(dimension))
+		if dimension == "" {
+			continue
+		}
+		if _, ok := seen[dimension]; ok {
+			continue
+		}
+		seen[dimension] = struct{}{}
+		cleaned = append(cleaned, dimension)
+	}
+	p.GroupBy = cleaned
+
+	p.GroupType = strings.ToLower(strings.TrimSpace(p.GroupType))
+	if p.GroupType == "" {
+		p.GroupType = GroupTypeSelect
+	}
+
+	switch {
+	case len(p.GroupBy) == 0:
+		p.GroupMode = GroupGlobal
+	case len(p.GroupBy) == 1 && p.GroupBy[0] == GroupByRegion && p.GroupType == GroupTypeSelect:
+		p.GroupMode = GroupRegion
+	case len(p.GroupBy) == 1 && p.GroupBy[0] == GroupByRegion && p.GroupType == GroupTypeURLTest:
+		p.GroupMode = GroupRegionAuto
+	default:
+		p.GroupMode = GroupCustom
+	}
+
+	return beforeWasNil != (p.GroupBy == nil) ||
+		beforeType != p.GroupType ||
+		beforeMode != p.GroupMode ||
+		!slices.Equal(beforeBy, p.GroupBy)
 }
 
 // Snapshot is the last successfully fetched payload of a source. It is stored
@@ -184,10 +287,11 @@ type NodeSummary struct {
 
 // GroupSummary describes a generated proxy group for previews.
 type GroupSummary struct {
-	Name    string   `json:"name"`
-	Type    string   `json:"type"`
-	Country Country  `json:"country,omitempty"`
-	Nodes   []string `json:"nodes"`
+	Name      string   `json:"name"`
+	Type      string   `json:"type"`
+	Dimension string   `json:"dimension,omitempty"`
+	Country   Country  `json:"country,omitempty"`
+	Nodes     []string `json:"nodes"`
 }
 
 // BuildResult is the output of the configuration builder.

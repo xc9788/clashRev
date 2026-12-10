@@ -497,6 +497,14 @@ input[type="file"]:hover { border-color: rgba(70,227,177,.4); }
 .switch input:checked + span::after { transform: translateX(15px); background: #eafff7; }
 .switch input:focus-visible + span { box-shadow: 0 0 0 3px rgba(70,227,177,.18); }
 .source-checks { display: flex; flex-direction: column; gap: 7px; max-height: 190px; overflow: auto; padding-right: 4px; }
+.choice-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.choice-card { display: flex; align-items: flex-start; gap: 8px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: rgba(255,255,255,.02); cursor: pointer; transition: border-color 160ms ease, background 160ms ease; }
+.choice-card:hover { border-color: var(--line-strong); }
+.choice-card:has(input:checked) { border-color: var(--mint-deep); background: var(--mint-soft); }
+.choice-card input { flex: 0 0 14px; width: 14px; height: 14px; margin: 1px 0 0; accent-color: var(--mint); }
+.choice-copy { min-width: 0; }
+.choice-copy strong { display: block; font-size: 11px; font-weight: 500; }
+.choice-copy small { display: block; margin-top: 2px; color: var(--muted-2); font-size: 9.5px; line-height: 1.4; }
 .check-row { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: rgba(255,255,255,.02); font-size: 11px; }
 .check-row input { accent-color: var(--mint); width: 14px; height: 14px; }
 .check-row .check-main { flex: 1; min-width: 0; }
@@ -684,6 +692,7 @@ details.advanced[open] summary { margin-bottom: 12px; }
   .card-grid { grid-template-columns: 1fr; }
   .form-grid { grid-template-columns: 1fr; }
   .form-grid .span-2 { grid-column: auto; }
+  .choice-grid { grid-template-columns: 1fr; }
   .health-summary { grid-template-columns: repeat(2, 1fr); }
   .health-summary div:last-child { grid-column: span 2; }
   .preview-stats { grid-template-columns: repeat(2, 1fr); }

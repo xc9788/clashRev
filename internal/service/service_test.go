@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -571,6 +572,153 @@ func TestComputeNextAndDaily(t *testing.T) {
 	want := time.Date(2026, 1, 3, 4, 0, 0, 0, env.svc.cfg.Location)
 	if next == nil || !next.Equal(want) {
 		t.Fatalf("daily next=%v, want %v", next, want)
+	}
+}
+
+func TestProfileStructuredGroupingPersists(t *testing.T) {
+	env := newTestEnv(t, "")
+	source, err := env.svc.ImportSource(FileSourceInput{
+		FileName: "group.yaml",
+		Content: `proxies:
+  - name: "🇭🇰 香港 01"
+    type: ss
+    server: 127.0.0.1
+    port: 443
+    cipher: aes-128-gcm
+    password: test
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	profile, err := env.svc.CreateProfile(ProfileInput{
+		Name:              "grouped",
+		SourceIDs:         []string{source.ID},
+		OnlyAlive:         boolPtr(false),
+		GroupBy:           []string{model.GroupByRegion, model.GroupBySource},
+		GroupType:         model.GroupTypeURLTest,
+		CustomGroups:      []model.CustomGroup{{Name: "流媒体", Pattern: "(?i)netflix"}},
+		ClientUpdateHours: 6,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(profile.GroupBy, []string{model.GroupByRegion, model.GroupBySource}) {
+		t.Fatalf("group_by=%v", profile.GroupBy)
+	}
+	if profile.GroupType != model.GroupTypeURLTest {
+		t.Fatalf("group_type=%q", profile.GroupType)
+	}
+	if profile.GroupMode != model.GroupCustom {
+		t.Fatalf("group_mode=%q, want derived custom", profile.GroupMode)
+	}
+	if len(profile.CustomGroups) != 1 || profile.CustomGroups[0].Name != "流媒体" {
+		t.Fatalf("custom_groups=%#v", profile.CustomGroups)
+	}
+
+	env.svc = mustNewService(t, env.cfg, env.dir, env.logger)
+	reloaded, err := env.svc.FindProfile(profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(reloaded.GroupBy, []string{model.GroupByRegion, model.GroupBySource}) ||
+		reloaded.GroupType != model.GroupTypeURLTest ||
+		len(reloaded.CustomGroups) != 1 {
+		t.Fatalf("reloaded grouping=%#v", reloaded)
+	}
+}
+
+func TestProfileLegacyGroupModeStillAccepted(t *testing.T) {
+	env := newTestEnv(t, "")
+	source, err := env.svc.ImportSource(FileSourceInput{FileName: "legacy.yaml", Content: `proxies:
+  - name: "🇯🇵 日本 01"
+    type: ss
+    server: 127.0.0.1
+    port: 443
+    cipher: aes-128-gcm
+    password: test
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := env.svc.CreateProfile(ProfileInput{
+		Name:      "legacy",
+		SourceIDs: []string{source.ID},
+		GroupMode: model.GroupRegionAuto,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(profile.GroupBy, []string{model.GroupByRegion}) {
+		t.Fatalf("legacy group_by=%v", profile.GroupBy)
+	}
+	if profile.GroupType != model.GroupTypeURLTest || profile.GroupMode != model.GroupRegionAuto {
+		t.Fatalf("legacy grouping=%#v", profile)
+	}
+
+	single, err := env.svc.CreateProfile(ProfileInput{
+		Name:      "single",
+		SourceIDs: []string{source.ID},
+		GroupMode: model.GroupGlobal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(single.GroupBy) != 0 || single.GroupBy == nil {
+		t.Fatalf("global group_by=%v (want explicit empty)", single.GroupBy)
+	}
+}
+
+func TestLoadMigratesLegacyGroupMode(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := model.State{
+		Version: model.StateVersion,
+		Sources: []model.Source{{
+			ID: "src-legacy", Name: "legacy", Enabled: true,
+			Kind: model.SourceKindFile, RefreshPolicy: model.RefreshManual,
+		}},
+		Profiles: []model.Profile{{
+			ID: "prof-legacy", Name: "legacy", Enabled: true, SourceIDs: []string{"src-legacy"},
+			GroupMode: model.GroupRegionAuto, OnlyAlive: true,
+			ClientUpdateHours: 6, Sort: model.SortLatency,
+		}},
+		Health: map[string]model.Health{},
+	}
+	if err := st.SaveState(state); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Config{
+		Addr: "127.0.0.1:0", DataDir: dir, UserAgent: "clashrev-test",
+		FetchTimeout: time.Second, ProbeTimeout: 200 * time.Millisecond, ProbeConcurrency: 2,
+		ProbeTTL: time.Minute, ProbeWait: time.Second, HealthInterval: time.Minute,
+		SchedulerInterval: time.Minute, MaxBodyBytes: 1 << 20, Timezone: "Local",
+		Location: time.Local, ShutdownTimeout: time.Second, OnDemandTimeout: time.Second,
+	}
+	svc, err := New(cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := svc.FindProfile("prof-legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(profile.GroupBy, []string{model.GroupByRegion}) ||
+		profile.GroupType != model.GroupTypeURLTest ||
+		profile.GroupMode != model.GroupRegionAuto {
+		t.Fatalf("migrated profile=%#v", profile)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"group_by"`) || !strings.Contains(string(raw), `"group_type": "url-test"`) {
+		t.Fatalf("migrated grouping was not persisted:\n%s", raw)
 	}
 }
 

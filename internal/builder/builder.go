@@ -27,6 +27,9 @@ const (
 	groupAuto         = "♻️ 自动选择"
 	groupFallback     = "🔯 故障转移"
 	testURL           = "http://www.gstatic.com/generate_204"
+
+	maxGroupNameRunes = 48
+	maxCustomGroups   = 20
 )
 
 var reservedGroupNames = map[string]struct{}{
@@ -204,8 +207,15 @@ func Build(profile model.Profile, nodes []model.Node) (*model.BuildResult, error
 		result.Warnings = append(result.Warnings, "当前没有符合条件且存活的节点，已生成仅直连的兜底配置")
 	}
 
-	groups := buildGroups(profile, selected)
+	groups, err := buildGroups(profile, selected)
+	if err != nil {
+		return nil, err
+	}
 	result.Groups = groups.summaries
+	result.Warnings = append(result.Warnings, groups.warnings...)
+	if len(groups.output) > 40 {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("已生成 %d 个策略组，客户端菜单可能较长，可减少分组维度或合并小地区", len(groups.output)))
+	}
 	config := outputConfig{
 		MixedPort:   7890,
 		AllowLAN:    false,
@@ -251,9 +261,10 @@ type outputGroup struct {
 type groupSet struct {
 	output    []outputGroup
 	summaries []model.GroupSummary
+	warnings  []string
 }
 
-func buildGroups(profile model.Profile, nodes []model.Node) groupSet {
+func buildGroups(profile model.Profile, nodes []model.Node) (groupSet, error) {
 	set := groupSet{}
 	allNames := nodeNames(nodes)
 	if len(nodes) == 0 {
@@ -273,50 +284,141 @@ func buildGroups(profile model.Profile, nodes []model.Node) groupSet {
 			{Name: groupMain, Type: "select", Nodes: []string{groupLocalNetwork, "DIRECT"}},
 			{Name: groupLocalNetwork, Type: "select", Nodes: []string{"DIRECT"}},
 		}
-		return set
+		return set, nil
 	}
 
-	mode := profile.GroupMode
-	if mode == "" {
-		mode = model.GroupRegion
+	profile.NormalizeGrouping()
+	groupType := normalizedGroupType(profile.GroupType)
+
+	// Group names must not collide with proxy names, otherwise clients cannot
+	// tell whether a reference points at a group or a node.
+	usedNames := make(map[string]struct{}, len(nodes))
+	for _, node := range nodes {
+		usedNames[node.Name] = struct{}{}
 	}
-	var regionGroups []outputGroup
-	var regionSummaries []model.GroupSummary
-	if mode == model.GroupRegion || mode == model.GroupRegionAuto {
-		byRegion := make(map[string][]model.Node)
-		order := make([]model.Country, 0)
+
+	var generated []outputGroup
+	var summaries []model.GroupSummary
+	add := func(group outputGroup, summary model.GroupSummary) {
+		generated = append(generated, group)
+		summaries = append(summaries, summary)
+	}
+
+	for _, dimension := range profile.GroupBy {
+		switch dimension {
+		case model.GroupByRegion:
+			buckets := bucketNodes(nodes, func(node model.Node) (string, string) {
+				return node.Country.Code, countryGroupName(node.Country)
+			})
+			sort.SliceStable(buckets, func(i, j int) bool {
+				left, right := buckets[i].nodes[0].Country, buckets[j].nodes[0].Country
+				if left.Rank == right.Rank {
+					return left.Name < right.Name
+				}
+				return left.Rank < right.Rank
+			})
+			for _, bucket := range buckets {
+				country := bucket.nodes[0].Country
+				names := nodeNames(bucket.nodes)
+				name := uniqueGroupName(bucket.label, usedNames)
+				group := applyGroupType(outputGroup{Name: name, Proxies: names}, groupType)
+				add(group, model.GroupSummary{
+					Name:      name,
+					Type:      group.Type,
+					Dimension: model.GroupByRegion,
+					Country:   country,
+					Nodes:     names,
+				})
+			}
+		case model.GroupBySource:
+			buckets := bucketNodes(nodes, func(node model.Node) (string, string) {
+				key := node.SourceID
+				if key == "" {
+					key = node.SourceName
+				}
+				label := strings.TrimSpace(node.SourceName)
+				if label == "" {
+					label = key
+				}
+				if label == "" {
+					label = "未知来源"
+				}
+				return key, "📦 " + label
+			})
+			for _, bucket := range buckets {
+				names := nodeNames(bucket.nodes)
+				name := uniqueGroupName(bucket.label, usedNames)
+				group := applyGroupType(outputGroup{Name: name, Proxies: names}, groupType)
+				add(group, model.GroupSummary{
+					Name:      name,
+					Type:      group.Type,
+					Dimension: model.GroupBySource,
+					Nodes:     names,
+				})
+			}
+		case model.GroupByProtocol:
+			buckets := bucketNodes(nodes, func(node model.Node) (string, string) {
+				protocol, _ := node.Proxy["type"].(string)
+				protocol = strings.ToLower(strings.TrimSpace(protocol))
+				if protocol == "" {
+					protocol = "unknown"
+				}
+				return protocol, protocolGroupName(protocol)
+			})
+			for _, bucket := range buckets {
+				names := nodeNames(bucket.nodes)
+				name := uniqueGroupName(bucket.label, usedNames)
+				group := applyGroupType(outputGroup{Name: name, Proxies: names}, groupType)
+				add(group, model.GroupSummary{
+					Name:      name,
+					Type:      group.Type,
+					Dimension: model.GroupByProtocol,
+					Nodes:     names,
+				})
+			}
+		}
+	}
+
+	if len(profile.CustomGroups) > 0 {
+		type customMatcher struct {
+			name  string
+			regex *regexp.Regexp
+			nodes []model.Node
+		}
+		matchers := make([]customMatcher, 0, len(profile.CustomGroups))
+		for _, custom := range profile.CustomGroups {
+			regex, err := regexp.Compile(custom.Pattern)
+			if err != nil {
+				return set, fmt.Errorf("自定义分组「%s」的正则无效: %w", strings.TrimSpace(custom.Name), err)
+			}
+			matchers = append(matchers, customMatcher{
+				name:  strings.TrimSpace(custom.Name),
+				regex: regex,
+			})
+		}
+		// First match wins so a node belongs to at most one custom overlay
+		// group while still appearing in every dimension group.
 		for _, node := range nodes {
-			if _, ok := byRegion[node.Country.Code]; !ok {
-				order = append(order, node.Country)
+			for i := range matchers {
+				if matchers[i].regex.MatchString(node.Name) {
+					matchers[i].nodes = append(matchers[i].nodes, node)
+					break
+				}
 			}
-			byRegion[node.Country.Code] = append(byRegion[node.Country.Code], node)
 		}
-		sort.SliceStable(order, func(i, j int) bool {
-			if order[i].Rank == order[j].Rank {
-				return order[i].Name < order[j].Name
+		for _, matcher := range matchers {
+			if len(matcher.nodes) == 0 {
+				set.warnings = append(set.warnings, fmt.Sprintf("自定义分组「%s」未匹配到节点，已跳过", matcher.name))
+				continue
 			}
-			return order[i].Rank < order[j].Rank
-		})
-		groupType := "select"
-		if mode == model.GroupRegionAuto {
-			groupType = "url-test"
-		}
-		for _, country := range order {
-			names := nodeNames(byRegion[country.Code])
-			name := countryGroupName(country)
-			group := outputGroup{Name: name, Type: groupType, Proxies: names}
-			if groupType == "url-test" {
-				group.URL = testURL
-				group.Interval = 300
-				group.Tolerance = 50
-				group.Lazy = true
-			}
-			regionGroups = append(regionGroups, group)
-			regionSummaries = append(regionSummaries, model.GroupSummary{
-				Name:    name,
-				Type:    groupType,
-				Country: country,
-				Nodes:   names,
+			names := nodeNames(matcher.nodes)
+			name := uniqueGroupName(matcher.name, usedNames)
+			group := applyGroupType(outputGroup{Name: name, Proxies: names}, groupType)
+			add(group, model.GroupSummary{
+				Name:      name,
+				Type:      group.Type,
+				Dimension: "custom",
+				Nodes:     names,
 			})
 		}
 	}
@@ -345,12 +447,10 @@ func buildGroups(profile model.Profile, nodes []model.Node) groupSet {
 
 	// The main selector defaults to the local-network group so a freshly
 	// imported profile does not silently proxy all traffic. Users can switch it
-	// to the automatic or a region group in their client.
+	// to the automatic, a dimension or a custom group in their client.
 	mainChoices := []string{groupLocalNetwork, groupAuto}
-	if len(regionGroups) > 0 {
-		for _, group := range regionGroups {
-			mainChoices = append(mainChoices, group.Name)
-		}
+	for _, group := range generated {
+		mainChoices = append(mainChoices, group.Name)
 	}
 	mainChoices = append(mainChoices, "DIRECT")
 	main := outputGroup{Name: groupMain, Type: "select", Proxies: mainChoices}
@@ -362,9 +462,122 @@ func buildGroups(profile model.Profile, nodes []model.Node) groupSet {
 		model.GroupSummary{Name: auto.Name, Type: auto.Type, Nodes: auto.Proxies},
 		model.GroupSummary{Name: fallback.Name, Type: fallback.Type, Nodes: fallback.Proxies},
 	)
-	set.output = append(set.output, regionGroups...)
-	set.summaries = append(set.summaries, regionSummaries...)
-	return set
+	set.output = append(set.output, generated...)
+	set.summaries = append(set.summaries, summaries...)
+	return set, nil
+}
+
+type nodeBucket struct {
+	label string
+	nodes []model.Node
+}
+
+// bucketNodes preserves the node order (which is already sorted by latency or
+// name) and the first-seen order of buckets.
+func bucketNodes(nodes []model.Node, key func(model.Node) (string, string)) []nodeBucket {
+	buckets := make([]nodeBucket, 0)
+	index := make(map[string]int)
+	for _, node := range nodes {
+		bucketKey, label := key(node)
+		if bucketKey == "" {
+			bucketKey = label
+		}
+		position, ok := index[bucketKey]
+		if !ok {
+			position = len(buckets)
+			index[bucketKey] = position
+			buckets = append(buckets, nodeBucket{label: label})
+		}
+		buckets[position].nodes = append(buckets[position].nodes, node)
+	}
+	return buckets
+}
+
+func normalizedGroupType(value string) string {
+	switch value {
+	case model.GroupTypeURLTest, model.GroupTypeFallback, model.GroupTypeLoadBalance:
+		return value
+	default:
+		return model.GroupTypeSelect
+	}
+}
+
+func applyGroupType(group outputGroup, groupType string) outputGroup {
+	group.Type = groupType
+	switch groupType {
+	case model.GroupTypeURLTest:
+		group.URL = testURL
+		group.Interval = 300
+		group.Tolerance = 50
+		group.Lazy = true
+	case model.GroupTypeFallback, model.GroupTypeLoadBalance:
+		group.URL = testURL
+		group.Interval = 300
+		group.Lazy = true
+	}
+	return group
+}
+
+var protocolLabels = map[string]string{
+	"ss":        "Shadowsocks",
+	"ssr":       "ShadowsocksR",
+	"vmess":     "VMess",
+	"vless":     "VLESS",
+	"trojan":    "Trojan",
+	"hysteria":  "Hysteria",
+	"hysteria2": "Hysteria2",
+	"tuic":      "TUIC",
+	"wireguard": "WireGuard",
+	"socks5":    "SOCKS5",
+	"http":      "HTTP",
+	"snell":     "Snell",
+	"mieru":     "Mieru",
+	"anytls":    "AnyTLS",
+}
+
+func protocolGroupName(protocol string) string {
+	label, ok := protocolLabels[protocol]
+	if !ok {
+		label = strings.ToUpper(protocol)
+	}
+	return "🧩 " + label
+}
+
+// uniqueGroupName sanitizes a group name and appends a numeric suffix when it
+// collides with a node or an already generated group.
+func uniqueGroupName(name string, used map[string]struct{}) string {
+	name = sanitizeGroupName(name)
+	if _, exists := used[name]; !exists {
+		used[name] = struct{}{}
+		return name
+	}
+	base := []rune(name)
+	for i := 2; ; i++ {
+		suffix := fmt.Sprintf(" %d", i)
+		trimmed := base
+		if len(trimmed)+utf8.RuneCountInString(suffix) > maxGroupNameRunes {
+			trimmed = trimmed[:maxGroupNameRunes-utf8.RuneCountInString(suffix)]
+		}
+		candidate := string(trimmed) + suffix
+		if _, exists := used[candidate]; !exists {
+			used[candidate] = struct{}{}
+			return candidate
+		}
+	}
+}
+
+// sanitizeGroupName removes characters that Clash rule syntax cannot express
+// inside a group target and keeps names short enough for client menus.
+func sanitizeGroupName(name string) string {
+	name = strings.NewReplacer(",", " ", "\r", " ", "\n", " ").Replace(strings.TrimSpace(name))
+	name = strings.Join(strings.Fields(name), " ")
+	if name == "" {
+		name = "未命名分组"
+	}
+	if utf8.RuneCountInString(name) > maxGroupNameRunes {
+		name = string([]rune(name)[:maxGroupNameRunes])
+	}
+	return name
 }
 
 func buildRules(profile model.Profile, hasNodes bool) []string {
@@ -607,10 +820,58 @@ func proxyName(proxy map[string]any) string {
 // ValidateProfile checks profile fields without touching the network. It is
 // used by both the API and tests.
 func ValidateProfile(profile model.Profile) error {
-	switch profile.GroupMode {
-	case "", model.GroupRegion, model.GroupRegionAuto, model.GroupGlobal:
+	// GroupMode is deprecated but still accepted from old clients and state
+	// files. Validate it before NormalizeGrouping rewrites it into a derived
+	// label, otherwise an unknown value would silently become "global".
+	if profile.GroupBy == nil {
+		switch profile.GroupMode {
+		case "", model.GroupRegion, model.GroupRegionAuto, model.GroupGlobal:
+		default:
+			return errors.New("分组方式必须是 region、region_auto、global，或改用 group_by 指定分类维度")
+		}
+	}
+	profile.NormalizeGrouping()
+	switch profile.GroupType {
+	case model.GroupTypeSelect, model.GroupTypeURLTest, model.GroupTypeFallback, model.GroupTypeLoadBalance:
 	default:
-		return errors.New("分组模式必须是 region、region_auto 或 global")
+		return errors.New("组内策略必须是 select、url-test、fallback 或 load-balance")
+	}
+	for _, dimension := range profile.GroupBy {
+		switch dimension {
+		case model.GroupByRegion, model.GroupBySource, model.GroupByProtocol:
+		default:
+			return fmt.Errorf("不支持的分类维度 %q，必须是 region、source 或 protocol", dimension)
+		}
+	}
+	if len(profile.CustomGroups) > maxCustomGroups {
+		return fmt.Errorf("自定义分组不能超过 %d 个", maxCustomGroups)
+	}
+	customNames := make(map[string]struct{}, len(profile.CustomGroups))
+	for _, custom := range profile.CustomGroups {
+		name := strings.TrimSpace(custom.Name)
+		pattern := strings.TrimSpace(custom.Pattern)
+		if name == "" {
+			return errors.New("自定义分组名称不能为空")
+		}
+		if utf8.RuneCountInString(name) > 40 {
+			return fmt.Errorf("自定义分组名称「%s」不能超过 40 个字符", name)
+		}
+		if strings.ContainsAny(name, ",\r\n") {
+			return fmt.Errorf("自定义分组名称「%s」不能包含逗号或换行", name)
+		}
+		if _, reserved := reservedGroupNames[name]; reserved {
+			return fmt.Errorf("自定义分组名称「%s」与内置或地区组重名", name)
+		}
+		if _, exists := customNames[name]; exists {
+			return fmt.Errorf("自定义分组名称「%s」重复", name)
+		}
+		customNames[name] = struct{}{}
+		if pattern == "" {
+			return fmt.Errorf("自定义分组「%s」的正则不能为空", name)
+		}
+		if _, err := regexp.Compile(pattern); err != nil {
+			return fmt.Errorf("自定义分组「%s」的正则无效: %w", name, err)
+		}
 	}
 	switch profile.Sort {
 	case "", model.SortLatency, model.SortName:

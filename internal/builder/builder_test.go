@@ -1,6 +1,7 @@
 package builder
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -346,5 +347,289 @@ func TestReadableYAMLPreservesLiteralEscapes(t *testing.T) {
 	}
 	if got := doc.Proxies[0]["password"]; got != `p"w\U0001F600` {
 		t.Fatalf("password was modified: %q", got)
+	}
+}
+
+func TestNormalizeGroupingFromLegacyMode(t *testing.T) {
+	cases := []struct {
+		mode     string
+		groupBy  []string
+		groupTyp string
+	}{
+		{model.GroupRegion, []string{model.GroupByRegion}, model.GroupTypeSelect},
+		{model.GroupRegionAuto, []string{model.GroupByRegion}, model.GroupTypeURLTest},
+		{model.GroupGlobal, []string{}, model.GroupTypeSelect},
+		{"", []string{model.GroupByRegion}, model.GroupTypeSelect},
+	}
+	for _, tc := range cases {
+		profile := model.Profile{GroupMode: tc.mode}
+		profile.NormalizeGrouping()
+		if !slices.Equal(profile.GroupBy, tc.groupBy) {
+			t.Fatalf("mode %q group_by=%v, want %v", tc.mode, profile.GroupBy, tc.groupBy)
+		}
+		if profile.GroupType != tc.groupTyp {
+			t.Fatalf("mode %q group_type=%q, want %q", tc.mode, profile.GroupType, tc.groupTyp)
+		}
+	}
+}
+
+func TestBuildBySourceAndProtocol(t *testing.T) {
+	hk := node("🇭🇰 香港 01", "ss", "hk.example.com", 443, true, 30, "HK")
+	hk.SourceID, hk.SourceName = "s-a", "机场 A"
+	jp := node("🇯🇵 日本 01", "vmess", "jp.example.com", 443, true, 20, "JP")
+	jp.SourceID, jp.SourceName = "s-b", "机场 B"
+	us := node("🇺🇸 美国 01", "trojan", "us.example.com", 443, true, 40, "US")
+	us.SourceID, us.SourceName = "s-a", "机场 A"
+
+	profile := model.Profile{
+		OnlyAlive: true,
+		GroupBy:   []string{model.GroupBySource, model.GroupByProtocol},
+		GroupType: model.GroupTypeSelect,
+		Sort:      model.SortLatency,
+	}
+	result, err := Build(profile, []model.Node{hk, jp, us})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc outputConfig
+	if err := yaml.Unmarshal(result.YAML, &doc); err != nil {
+		t.Fatal(err)
+	}
+	groups := map[string]outputGroup{}
+	for _, group := range doc.ProxyGroups {
+		groups[group.Name] = group
+	}
+	for name, want := range map[string][]string{
+		"📦 机场 A":        {hk.Name, us.Name},
+		"📦 机场 B":        {jp.Name},
+		"🧩 Shadowsocks": {hk.Name},
+		"🧩 VMess":       {jp.Name},
+		"🧩 Trojan":      {us.Name},
+	} {
+		group, ok := groups[name]
+		if !ok {
+			t.Fatalf("missing group %q, have %v", name, groupNames(doc.ProxyGroups))
+		}
+		if !slices.Equal(group.Proxies, want) {
+			t.Fatalf("group %q proxies=%v, want %v", name, group.Proxies, want)
+		}
+		if group.Type != model.GroupTypeSelect {
+			t.Fatalf("group %q type=%q", name, group.Type)
+		}
+	}
+	main := groups[groupMain]
+	for _, name := range []string{"📦 机场 A", "📦 机场 B", "🧩 Shadowsocks", "🧩 VMess", "🧩 Trojan"} {
+		if !slices.Contains(main.Proxies, name) {
+			t.Fatalf("main group missing %q: %v", name, main.Proxies)
+		}
+	}
+}
+
+func TestBuildGroupTypeURLTest(t *testing.T) {
+	nodes := []model.Node{
+		node("🇭🇰 香港 01", "ss", "hk.example.com", 443, true, 30, "HK"),
+		node("🇯🇵 日本 01", "vmess", "jp.example.com", 443, true, 20, "JP"),
+	}
+	profile := model.Profile{
+		OnlyAlive: true,
+		GroupBy:   []string{model.GroupByRegion},
+		GroupType: model.GroupTypeURLTest,
+	}
+	result, err := Build(profile, nodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc outputConfig
+	if err := yaml.Unmarshal(result.YAML, &doc); err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, group := range doc.ProxyGroups {
+		if !strings.Contains(group.Name, "香港") && !strings.Contains(group.Name, "日本") {
+			continue
+		}
+		found++
+		if group.Type != model.GroupTypeURLTest || group.URL != testURL {
+			t.Fatalf("group %q type=%q url=%q", group.Name, group.Type, group.URL)
+		}
+		if group.Interval != 300 || group.Tolerance != 50 || !group.Lazy {
+			t.Fatalf("group %q interval=%d tolerance=%d lazy=%v", group.Name, group.Interval, group.Tolerance, group.Lazy)
+		}
+	}
+	if found != 2 {
+		t.Fatalf("url-test groups=%d", found)
+	}
+}
+
+func TestBuildCustomGroups(t *testing.T) {
+	nodes := []model.Node{
+		node("🇭🇰 香港 01", "ss", "hk.example.com", 443, true, 30, "HK"),
+		node("🇯🇵 日本 01", "vmess", "jp.example.com", 443, true, 20, "JP"),
+		node("🇺🇸 美国 01", "trojan", "us.example.com", 443, true, 40, "US"),
+	}
+	profile := model.Profile{
+		OnlyAlive: true,
+		GroupBy:   []string{model.GroupByRegion},
+		GroupType: model.GroupTypeSelect,
+		CustomGroups: []model.CustomGroup{
+			{Name: "亚洲", Pattern: "香港|日本"},
+			{Name: "美洲", Pattern: "美国"},
+			{Name: "空组", Pattern: "新加坡"},
+		},
+	}
+	result, err := Build(profile, nodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc outputConfig
+	if err := yaml.Unmarshal(result.YAML, &doc); err != nil {
+		t.Fatal(err)
+	}
+	groups := map[string]outputGroup{}
+	for _, group := range doc.ProxyGroups {
+		groups[group.Name] = group
+	}
+	if got := groups["亚洲"].Proxies; !slices.Equal(got, []string{nodes[1].Name, nodes[0].Name}) {
+		t.Fatalf("亚洲 proxies=%v", got)
+	}
+	if got := groups["美洲"].Proxies; !slices.Equal(got, []string{nodes[2].Name}) {
+		t.Fatalf("美洲 proxies=%v", got)
+	}
+	if _, ok := groups["空组"]; ok {
+		t.Fatal("empty custom group should be skipped")
+	}
+	warnings := strings.Join(result.Warnings, "\n")
+	if !strings.Contains(warnings, "空组") || !strings.Contains(warnings, "未匹配") {
+		t.Fatalf("warnings=%v", result.Warnings)
+	}
+	for _, summary := range result.Groups {
+		if summary.Name == "亚洲" && summary.Dimension != "custom" {
+			t.Fatalf("custom summary dimension=%q", summary.Dimension)
+		}
+	}
+}
+
+func TestBuildCustomGroupFirstMatch(t *testing.T) {
+	nodes := []model.Node{node("🇯🇵 日本 01", "vmess", "jp.example.com", 443, true, 20, "JP")}
+	profile := model.Profile{
+		OnlyAlive: true,
+		GroupBy:   []string{},
+		CustomGroups: []model.CustomGroup{
+			{Name: "全部", Pattern: ".*"},
+			{Name: "日本", Pattern: "日本"},
+		},
+	}
+	result, err := Build(profile, nodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Groups) != 5 {
+		t.Fatalf("groups=%d, want 4 base + 1 custom: %#v", len(result.Groups), result.Groups)
+	}
+	if result.Groups[4].Name != "全部" {
+		t.Fatalf("custom group=%q", result.Groups[4].Name)
+	}
+	warnings := strings.Join(result.Warnings, "\n")
+	if !strings.Contains(warnings, "日本") {
+		t.Fatalf("second custom group should warn: %v", result.Warnings)
+	}
+}
+
+func TestBuildSanitizesAndDeduplicatesGroupNames(t *testing.T) {
+	hk := node("📦 机场 A", "ss", "hk.example.com", 443, true, 30, "HK")
+	hk.SourceID, hk.SourceName = "s-a", "机场 A"
+	jp := node("🇯🇵 日本 01", "ss", "jp.example.com", 443, true, 20, "JP")
+	jp.SourceID, jp.SourceName = "s-b", "机场,B"
+
+	profile := model.Profile{OnlyAlive: true, GroupBy: []string{model.GroupBySource}}
+	result, err := Build(profile, []model.Node{hk, jp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc outputConfig
+	if err := yaml.Unmarshal(result.YAML, &doc); err != nil {
+		t.Fatal(err)
+	}
+	names := groupNames(doc.ProxyGroups)
+	for _, name := range names {
+		if strings.Contains(name, ",") {
+			t.Fatalf("group name still contains a comma: %q", name)
+		}
+	}
+	// The node already owns "📦 机场 A", so the generated group is suffixed.
+	if !slices.Contains(names, "📦 机场 A 2") {
+		t.Fatalf("generated group was not deduplicated: %v", names)
+	}
+	if !slices.Contains(names, "📦 机场 B") {
+		t.Fatalf("comma in source name was not sanitized: %v", names)
+	}
+}
+
+func TestValidateGrouping(t *testing.T) {
+	valid := model.Profile{
+		GroupBy:   []string{model.GroupByRegion, model.GroupBySource},
+		GroupType: model.GroupTypeFallback,
+		CustomGroups: []model.CustomGroup{
+			{Name: "流媒体", Pattern: "(?i)(netflix|disney)"},
+		},
+		Sort: model.SortLatency,
+	}
+	if err := ValidateProfile(valid); err != nil {
+		t.Fatalf("valid profile rejected: %v", err)
+	}
+	cases := map[string]model.Profile{
+		"bad dimension":  {GroupBy: []string{"continent"}},
+		"bad type":       {GroupBy: []string{model.GroupByRegion}, GroupType: "round-robin"},
+		"bad regex":      {GroupBy: []string{}, CustomGroups: []model.CustomGroup{{Name: "x", Pattern: "("}}},
+		"comma name":     {GroupBy: []string{}, CustomGroups: []model.CustomGroup{{Name: "a,b", Pattern: "x"}}},
+		"reserved name":  {GroupBy: []string{}, CustomGroups: []model.CustomGroup{{Name: "🇭🇰 香港", Pattern: "x"}}},
+		"duplicate name": {GroupBy: []string{}, CustomGroups: []model.CustomGroup{{Name: "x", Pattern: "a"}, {Name: "x", Pattern: "b"}}},
+		"legacy bad":     {GroupMode: "bad"},
+	}
+	for label, profile := range cases {
+		if err := ValidateProfile(profile); err == nil {
+			t.Fatalf("%s: expected validation error", label)
+		}
+	}
+}
+
+func groupNames(groups []outputGroup) []string {
+	names := make([]string, 0, len(groups))
+	for _, group := range groups {
+		names = append(names, group.Name)
+	}
+	return names
+}
+
+func TestBuildGroupTypeFallbackAndLoadBalance(t *testing.T) {
+	nodes := []model.Node{node("🇭🇰 香港 01", "ss", "hk.example.com", 443, true, 30, "HK")}
+	for _, groupType := range []string{model.GroupTypeFallback, model.GroupTypeLoadBalance} {
+		profile := model.Profile{
+			OnlyAlive: true,
+			GroupBy:   []string{model.GroupByRegion},
+			GroupType: groupType,
+		}
+		result, err := Build(profile, nodes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc outputConfig
+		if err := yaml.Unmarshal(result.YAML, &doc); err != nil {
+			t.Fatal(err)
+		}
+		var group outputGroup
+		found := false
+		for _, candidate := range doc.ProxyGroups {
+			if strings.Contains(candidate.Name, "香港") {
+				group = candidate
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%s: region group missing", groupType)
+		}
+		if group.Type != groupType || group.URL != testURL || group.Interval != 300 || !group.Lazy || group.Tolerance != 0 {
+			t.Fatalf("%s: group=%#v", groupType, group)
+		}
 	}
 }

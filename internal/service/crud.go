@@ -277,17 +277,20 @@ func (s *Service) refreshBackground(id string) {
 
 // ProfileInput is the editable profile projection accepted by the API.
 type ProfileInput struct {
-	Name              string   `json:"name"`
-	Enabled           *bool    `json:"enabled,omitempty"`
-	SourceIDs         []string `json:"source_ids"`
-	Include           string   `json:"include"`
-	Exclude           string   `json:"exclude"`
-	GroupMode         string   `json:"group_mode"`
-	OnlyAlive         *bool    `json:"only_alive,omitempty"`
-	AllowUnverified   bool     `json:"allow_unverified"`
-	Sort              string   `json:"sort"`
-	ClientUpdateHours int      `json:"client_update_hours"`
-	Rules             []string `json:"rules"`
+	Name              string              `json:"name"`
+	Enabled           *bool               `json:"enabled,omitempty"`
+	SourceIDs         []string            `json:"source_ids"`
+	Include           string              `json:"include"`
+	Exclude           string              `json:"exclude"`
+	GroupMode         string              `json:"group_mode"`
+	GroupBy           []string            `json:"group_by"`
+	GroupType         string              `json:"group_type"`
+	CustomGroups      []model.CustomGroup `json:"custom_groups"`
+	OnlyAlive         *bool               `json:"only_alive,omitempty"`
+	AllowUnverified   bool                `json:"allow_unverified"`
+	Sort              string              `json:"sort"`
+	ClientUpdateHours int                 `json:"client_update_hours"`
+	Rules             []string            `json:"rules"`
 }
 
 // CreateProfile creates a stable, token-addressed subscription profile.
@@ -369,10 +372,49 @@ func (s *Service) normalizeProfile(base model.Profile, input ProfileInput, creat
 	}
 	profile.Include = strings.TrimSpace(input.Include)
 	profile.Exclude = strings.TrimSpace(input.Exclude)
-	profile.GroupMode = strings.TrimSpace(input.GroupMode)
-	if profile.GroupMode == "" {
+
+	// group_by is the structured input. group_mode is kept for older API
+	// clients and state files; when both are present group_by wins.
+	groupMode := strings.TrimSpace(input.GroupMode)
+	switch {
+	case input.GroupBy != nil:
+		profile.GroupBy = append([]string(nil), input.GroupBy...)
+		profile.GroupMode = ""
+		profile.GroupType = ""
+	case groupMode != "":
+		switch groupMode {
+		case model.GroupRegion, model.GroupRegionAuto, model.GroupGlobal:
+		default:
+			return model.Profile{}, invalid("分组方式必须是 region、region_auto 或 global")
+		}
+		profile.GroupBy = nil
+		profile.GroupMode = groupMode
+		profile.GroupType = ""
+	case create:
+		profile.GroupBy = nil
 		profile.GroupMode = model.GroupRegion
+	default:
+		// Update without any grouping field: keep the existing grouping so
+		// clients that only edit other settings do not reset it.
 	}
+	if value := strings.TrimSpace(input.GroupType); value != "" {
+		profile.GroupType = value
+	}
+
+	profile.CustomGroups = make([]model.CustomGroup, 0, len(input.CustomGroups))
+	for _, custom := range input.CustomGroups {
+		name := strings.TrimSpace(custom.Name)
+		pattern := strings.TrimSpace(custom.Pattern)
+		if name == "" && pattern == "" {
+			continue
+		}
+		profile.CustomGroups = append(profile.CustomGroups, model.CustomGroup{Name: name, Pattern: pattern})
+	}
+	if len(profile.CustomGroups) == 0 {
+		profile.CustomGroups = nil
+	}
+	profile.NormalizeGrouping()
+
 	profile.Sort = strings.TrimSpace(input.Sort)
 	if profile.Sort == "" {
 		profile.Sort = model.SortLatency

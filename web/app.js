@@ -16,6 +16,19 @@
     region: "按国家/地区分组",
     region_auto: "地区自动测速组",
     global: "不按地区分组",
+    custom: "自定义分组",
+  };
+  const GROUP_BY_LABELS = {
+    region: "国家/地区",
+    source: "订阅来源",
+    protocol: "节点协议",
+    custom: "自定义",
+  };
+  const GROUP_TYPE_LABELS = {
+    select: "手动选择",
+    "url-test": "自动测速",
+    fallback: "故障转移",
+    "load-balance": "负载均衡",
   };
   const POLICY_LABELS = {
     interval: "固定间隔",
@@ -489,6 +502,19 @@
         </div>`}`;
   }
 
+  function profileGroupLabel(profile) {
+    const dimensions = profile?.group_by;
+    if (Array.isArray(dimensions)) {
+      if (!dimensions.length) {
+        return (profile.custom_groups || []).length ? "自定义分组" : "单节点池";
+      }
+      const names = dimensions.map((dimension) => GROUP_BY_LABELS[dimension] || dimension).join(" + ");
+      const type = GROUP_TYPE_LABELS[profile.group_type] || GROUP_TYPE_LABELS.select;
+      return `${names} · ${type}`;
+    }
+    return GROUP_LABELS[profile?.group_mode] || profile?.group_mode || "按国家/地区分组";
+  }
+
   function profileCard(profile) {
     const url = subscriptionURL(profile);
     const status = !profile.enabled ? "disabled" : profile.ready ? "ok" : "pending";
@@ -519,7 +545,7 @@
         </div>
         <div class="chip-row">
           ${statusBadge(status === "ok" ? "ok" : status, { ok: "就绪", disabled: "已停用", pending: "待检测" })}
-          <span class="badge blue">${esc(GROUP_LABELS[profile.group_mode] || profile.group_mode)}</span>
+          <span class="badge blue">${esc(profileGroupLabel(profile))}</span>
           <span class="badge">${profile.only_alive ? "仅存活节点" : "包含全部节点"}</span>
           <span class="badge">${profile.client_update_hours}h 更新</span>
         </div>
@@ -1028,6 +1054,9 @@
     const rules = (profile?.rules || []).join("\n");
     const placeholder = (state.data.settings.default_rules || []).join("\n");
     const groupMode = profile?.group_mode || "region";
+    const groupBy = new Set(profile?.group_by ?? (groupMode === "global" ? [] : ["region"]));
+    const groupType = profile?.group_type || (groupMode === "region_auto" ? "url-test" : "select");
+    const customGroups = (profile?.custom_groups || []).map((group) => `${group.name}, ${group.pattern}`).join("\n");
     const onlyAlive = profile ? profile.only_alive : true;
     const allowUnverified = profile ? profile.allow_unverified : false;
     const enabled = profile ? profile.enabled : true;
@@ -1051,12 +1080,32 @@
                   </label>`).join("") : `<p class="form-note">还没有订阅源，请先添加。</p>`}
               </div>
             </div>
-            <label class="field"><span>分组方式</span>
-              <select name="group_mode">
-                <option value="region" ${groupMode === "region" ? "selected" : ""}>按国家/地区 — 每个地区一个 select 组</option>
-                <option value="region_auto" ${groupMode === "region_auto" ? "selected" : ""}>按国家/地区 — 每个地区一个 url-test 组</option>
-                <option value="global" ${groupMode === "global" ? "selected" : ""}>不按地区分组（单节点池）</option>
+            <div class="field span-2">
+              <span>分组维度（可多选）</span>
+              <div class="choice-grid">
+                <label class="choice-card">
+                  <input type="checkbox" name="group_by" value="region" ${groupBy.has("region") ? "checked" : ""}>
+                  <span class="choice-copy"><strong>国家/地区</strong><small>每个地区一个组</small></span>
+                </label>
+                <label class="choice-card">
+                  <input type="checkbox" name="group_by" value="source" ${groupBy.has("source") ? "checked" : ""}>
+                  <span class="choice-copy"><strong>订阅来源</strong><small>按机场隔离节点</small></span>
+                </label>
+                <label class="choice-card">
+                  <input type="checkbox" name="group_by" value="protocol" ${groupBy.has("protocol") ? "checked" : ""}>
+                  <span class="choice-copy"><strong>节点协议</strong><small>SS / VMess / Hysteria2…</small></span>
+                </label>
+              </div>
+              <small>可同时选择多个维度，每个维度各生成一组策略组；全部不选时只生成单节点池。</small>
+            </div>
+            <label class="field"><span>组内策略</span>
+              <select name="group_type">
+                <option value="select" ${groupType === "select" ? "selected" : ""}>手动选择（select）</option>
+                <option value="url-test" ${groupType === "url-test" ? "selected" : ""}>自动测速（url-test）</option>
+                <option value="fallback" ${groupType === "fallback" ? "selected" : ""}>故障转移（fallback）</option>
+                <option value="load-balance" ${groupType === "load-balance" ? "selected" : ""}>负载均衡（load-balance）</option>
               </select>
+              <small>手动组适合固定出口；其余策略由客户端动态选择，部分客户端可能不支持 load-balance。</small>
             </label>
             <label class="field"><span>节点排序</span>
               <select name="sort">
@@ -1064,7 +1113,11 @@
                 <option value="name" ${profile?.sort === "name" ? "selected" : ""}>按节点名称</option>
               </select>
             </label>
-            <div class="form-note span-2">地区组内按延迟升序排列，组内第一项会成为客户端的默认节点。主选择组默认指向「🏠 本地网络」；需要走代理时，在客户端切换到「♻️ 自动选择」或地区组。</div>
+            <div class="form-note span-2">组内按节点排序结果排列，第一项会成为客户端的默认节点。主选择组默认指向「🏠 本地网络」；需要走代理时，在客户端切换到「♻️ 自动选择」或任一子组。</div>
+            <label class="field span-2"><span>自定义分组（可选）</span>
+              <textarea name="custom_groups" spellcheck="false" placeholder="例如：&#10;流媒体, (?i)(netflix|disney|youtube)&#10;AI 服务, (?i)(chatgpt|openai|claude)">${esc(customGroups)}</textarea>
+              <small>每行一条：<code>分组名称, 正则</code>。按顺序匹配节点名称，命中后加入该组，不影响其他维度；没有命中节点的组会自动跳过，最多 20 组。</small>
+            </label>
             <label class="field"><span>包含节点正则（可选）</span><input name="include" type="text" spellcheck="false" placeholder="例如：(香港|HK|Hong Kong)" value="${escAttr(profile?.include || "")}"><small>只保留名称匹配的节点。</small></label>
             <label class="field"><span>排除节点正则（可选）</span><input name="exclude" type="text" spellcheck="false" placeholder="例如：(官网|流量|过期)" value="${escAttr(profile?.exclude || "")}"><small>在包含规则之后再排除。</small></label>
             <div class="span-2">
@@ -1111,13 +1164,33 @@
         return;
       }
       const rules = form.elements.rules.value.split("\n").map((rule) => rule.trim()).filter(Boolean);
+      const customGroups = [];
+      for (const raw of form.elements.custom_groups.value.split("\n")) {
+        const line = raw.trim();
+        if (!line) continue;
+        const separator = line.indexOf(",");
+        if (separator <= 0 || !line.slice(separator + 1).trim()) {
+          error.textContent = `自定义分组格式错误：${line}（应为 名称, 正则）`;
+          return;
+        }
+        customGroups.push({
+          name: line.slice(0, separator).trim(),
+          pattern: line.slice(separator + 1).trim(),
+        });
+      }
+      if (customGroups.length > 20) {
+        error.textContent = "自定义分组最多 20 组。";
+        return;
+      }
       const payload = {
         name: form.elements.name.value.trim(),
         enabled: form.elements.enabled.checked,
         source_ids: sourceIDs,
         include: form.elements.include.value.trim(),
         exclude: form.elements.exclude.value.trim(),
-        group_mode: form.elements.group_mode.value,
+        group_by: $$("input[name=group_by]:checked", form).map((input) => input.value),
+        group_type: form.elements.group_type.value,
+        custom_groups: customGroups,
         only_alive: form.elements.only_alive.checked,
         allow_unverified: form.elements.allow_unverified.checked,
         sort: form.elements.sort.value,
@@ -1215,7 +1288,7 @@
     const groups = preview.groups || [];
     const groupRows = groups.map((group) => `
       <details class="group-row">
-        <summary><span class="group-name">${esc(group.name)}</span><span class="badge">${esc(group.type)}</span><span class="badge">${group.nodes.length} 节点</span></summary>
+        <summary><span class="group-name">${esc(group.name)}</span>${group.dimension ? `<span class="badge blue">${esc(GROUP_BY_LABELS[group.dimension] || "自定义")}</span>` : ""}<span class="badge">${esc(group.type)}</span><span class="badge">${group.nodes.length} 节点</span></summary>
         <div class="group-nodes">${group.nodes.map((name) => `<span>${esc(name)}</span>`).join("")}</div>
       </details>`).join("");
     const nodes = (preview.nodes || []).slice(0, 240);
@@ -1227,7 +1300,7 @@
       <div class="preview-stats">
         <div><small>输出节点</small><b>${preview.nodes.length}</b></div>
         <div><small>源内匹配</small><b>${preview.total}</b></div>
-        <div><small>地区组</small><b>${preview.regions}</b></div>
+        <div><small>覆盖地区</small><b>${preview.regions}</b></div>
         <div><small>策略组</small><b>${groups.length}</b></div>
       </div>
       ${preview.warnings?.length ? `<div class="preview-note">${preview.warnings.map(esc).join("<br>")}</div>` : ""}

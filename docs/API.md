@@ -397,7 +397,11 @@ curl -X POST http://127.0.0.1:8787/api/profiles \
     "source_ids": ["5157c2dd9202a54c"],
     "include": "",
     "exclude": "(官网|流量|到期)",
-    "group_mode": "region",
+    "group_by": ["region", "source"],
+    "group_type": "select",
+    "custom_groups": [
+      {"name": "流媒体", "pattern": "(?i)(netflix|disney|youtube)"}
+    ],
     "only_alive": true,
     "allow_unverified": false,
     "sort": "latency",
@@ -411,7 +415,10 @@ curl -X POST http://127.0.0.1:8787/api/profiles \
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `source_ids` | 必填 | 至少一个源 ID |
-| `group_mode` | `region` | `region` / `region_auto` / `global` |
+| `group_by` | `["region"]` | 分类维度，可多选且按顺序生成：`region` / `source` / `protocol`；传 `[]` 表示单节点池 |
+| `group_type` | `select` | 子组类型：`select` / `url-test` / `fallback` / `load-balance` |
+| `custom_groups` | `[]` | 自定义覆盖组，最多 20 个。每项 `{"name":"组名","pattern":"Go RE2 正则"}`，按顺序匹配节点名，只有第一个命中的组生效；没有命中的组会跳过 |
+| `group_mode` | — | 兼容旧客户端的旧字段：`region` / `region_auto` / `global`。与 `group_by` 同时出现时以 `group_by` 为准 |
 | `only_alive` | 创建时 `true` | 只输出存活节点 |
 | `allow_unverified` | `false` | 允许 UDP 未验证节点 |
 | `sort` | `latency` | `latency` / `name` |

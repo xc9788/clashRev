@@ -158,8 +158,9 @@ func (s *Service) load() error {
 		}
 	}
 	for i := range s.state.Profiles {
-		profile := &s.state.Profiles[i]
-		normalizeProfileDefaults(profile)
+		if normalizeProfileDefaults(&s.state.Profiles[i]) {
+			changed = true
+		}
 	}
 	s.pruneHealthLocked()
 	if changed {
@@ -280,16 +281,20 @@ func (s *Service) findProfileLocked(id string) *model.Profile {
 	return nil
 }
 
-func normalizeProfileDefaults(profile *model.Profile) {
-	if profile.GroupMode == "" {
-		profile.GroupMode = model.GroupRegion
-	}
+func normalizeProfileDefaults(profile *model.Profile) bool {
+	changed := false
 	if profile.Sort == "" {
 		profile.Sort = model.SortLatency
+		changed = true
 	}
 	if profile.ClientUpdateHours <= 0 {
 		profile.ClientUpdateHours = 6
+		changed = true
 	}
+	if profile.NormalizeGrouping() {
+		changed = true
+	}
+	return changed
 }
 
 // Sources returns all sources.

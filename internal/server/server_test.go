@@ -273,7 +273,7 @@ func TestHTTPAuthStaticAndSubscription(t *testing.T) {
 		t.Fatalf("import result=%#v", importResult)
 	}
 
-	profilePayload := fmt.Sprintf(`{"name":"输出","source_ids":[%q],"group_mode":"region","only_alive":true,"client_update_hours":6}`, created.Source.ID)
+	profilePayload := fmt.Sprintf(`{"name":"输出","source_ids":[%q],"group_by":["region","source"],"group_type":"url-test","custom_groups":[{"name":"测试组","pattern":"香港"}],"only_alive":true,"client_update_hours":6}`, created.Source.ID)
 	request, _ = http.NewRequest(http.MethodPost, httpServer.URL+"/api/profiles", strings.NewReader(profilePayload))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Admin-Token", "top-secret")
@@ -287,14 +287,19 @@ func TestHTTPAuthStaticAndSubscription(t *testing.T) {
 	}
 	var createdProfile struct {
 		Profile struct {
-			ID    string `json:"id"`
-			Token string `json:"token"`
+			ID        string   `json:"id"`
+			Token     string   `json:"token"`
+			GroupBy   []string `json:"group_by"`
+			GroupType string   `json:"group_type"`
 		} `json:"profile"`
 	}
 	_ = json.NewDecoder(response.Body).Decode(&createdProfile)
 	response.Body.Close()
 	if createdProfile.Profile.Token == "" {
 		t.Fatal("profile token empty")
+	}
+	if strings.Join(createdProfile.Profile.GroupBy, ",") != "region,source" || createdProfile.Profile.GroupType != "url-test" {
+		t.Fatalf("profile grouping was not normalized: %#v", createdProfile.Profile)
 	}
 
 	// Public subscription needs no admin token.
@@ -309,6 +314,11 @@ func TestHTTPAuthStaticAndSubscription(t *testing.T) {
 	}
 	if !strings.Contains(string(subBody), "香港 01") || strings.Contains(string(subBody), "日本 Dead") {
 		t.Fatalf("unexpected subscription:\n%s", subBody)
+	}
+	for _, needle := range []string{"测试组", "📦", "url-test"} {
+		if !strings.Contains(string(subBody), needle) {
+			t.Fatalf("subscription missing %q:\n%s", needle, subBody)
+		}
 	}
 	if response.Header.Get("Profile-Update-Interval") != "6" {
 		t.Fatalf("profile update header=%q", response.Header.Get("Profile-Update-Interval"))

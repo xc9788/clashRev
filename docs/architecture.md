@@ -55,11 +55,15 @@ data/snapshots/<source-id>.json
 ```text
 Token / Enabled / SourceIDs
 Include / Exclude regex
-GroupMode: region | region_auto | global
+GroupBy: region | source | protocol（可组合，按顺序生成）
+GroupType: select | url-test | fallback | load-balance
+CustomGroups: [{name, pattern}]（按顺序 first-match）
 OnlyAlive / AllowUnverified / Sort
 ClientUpdateHours
 Rules
 ```
+
+旧的 `GroupMode` 字段仍会被读取并自动迁移为 `GroupBy + GroupType`：`region` → 地区 + select，`region_auto` → 地区 + url-test，`global` → 空维度。迁移在服务启动加载 state 时完成，并回写规范化后的状态。
 
 Token 为 24 字节密码学随机数，base64url 编码。Profile 不缓存最终 YAML；每次请求按当前快照和健康结果实时生成。
 
@@ -149,9 +153,14 @@ YAML (unicode emoji restored)
 
 分组：
 
-- `region`：主选择组 + 本地网络组 + 全局自动组 + 全局故障转移组 + 每地区 select 组。
-- `region_auto`：与 `region` 类似，但每地区为 `url-test`。
-- `global`：仅主选择组、本地网络组、全局自动组、故障转移组。
+- 始终生成 `🚀 节点选择`、`🏠 本地网络`、`♻️ 自动选择`、`🔯 故障转移` 四个基础组。
+- `group_by` 中的每个维度各生成一组子组：`region` 按国家/地区、`source` 按订阅源（`📦 来源名`）、`protocol` 按节点协议（`🧩 协议名`）。
+- `group_type` 决定子组类型：`select` / `url-test` / `fallback` / `load-balance`。测速类组使用统一测试地址、300 秒间隔并开启 lazy。
+- `custom_groups` 是叠加组：按顺序用正则匹配节点名，first-match 决定节点进入哪个自定义组；未命中任何节点的自定义组会被跳过并产生警告。
+- 多个维度同时启用时，同一节点可以出现在多个子组中；主选择组会依次列出所有生成的子组。
+- `group_by: []`（旧 `global`）只生成基础组，即单节点池。
+
+所有生成的组名都会过滤逗号与换行并按需追加序号，避免与节点名或其他组重名——Clash 的规则目标无法正确表达包含逗号的组名。
 
 `🏠 本地网络` 组只包含 `DIRECT`，内置的 `DOMAIN-SUFFIX,local/lan/home.arpa/internal/localdomain`、私有 IPv4 CIDR、IPv6 ULA/link-local 规则都指向它，确保本地流量不会因为主选择组切换而误走代理。主选择组 `🚀 节点选择` 的默认项是 `🏠 本地网络`，因此新导入的配置默认直连，避免在用户未确认时静默代理全部流量。
 
