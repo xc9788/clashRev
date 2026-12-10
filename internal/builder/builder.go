@@ -22,22 +22,24 @@ import (
 )
 
 const (
-	groupMain     = "🚀 节点选择"
-	groupAuto     = "♻️ 自动选择"
-	groupFallback = "🔯 故障转移"
-	testURL       = "http://www.gstatic.com/generate_204"
+	groupMain         = "🚀 节点选择"
+	groupLocalNetwork = "🏠 本地网络"
+	groupAuto         = "♻️ 自动选择"
+	groupFallback     = "🔯 故障转移"
+	testURL           = "http://www.gstatic.com/generate_204"
 )
 
 var reservedGroupNames = map[string]struct{}{
-	groupMain:     {},
-	groupAuto:     {},
-	groupFallback: {},
-	"DIRECT":      {},
-	"REJECT":      {},
-	"REJECT-DROP": {},
-	"PASS":        {},
-	"COMPATIBLE":  {},
-	"GLOBAL":      {},
+	groupMain:         {},
+	groupLocalNetwork: {},
+	groupAuto:         {},
+	groupFallback:     {},
+	"DIRECT":          {},
+	"REJECT":          {},
+	"REJECT-DROP":     {},
+	"PASS":            {},
+	"COMPATIBLE":      {},
+	"GLOBAL":          {},
 }
 
 func init() {
@@ -255,12 +257,22 @@ func buildGroups(profile model.Profile, nodes []model.Node) groupSet {
 	set := groupSet{}
 	allNames := nodeNames(nodes)
 	if len(nodes) == 0 {
-		set.output = []outputGroup{{
-			Name:    groupMain,
-			Type:    "select",
-			Proxies: []string{"DIRECT"},
-		}}
-		set.summaries = []model.GroupSummary{{Name: groupMain, Type: "select", Nodes: []string{"DIRECT"}}}
+		set.output = []outputGroup{
+			{
+				Name:    groupMain,
+				Type:    "select",
+				Proxies: []string{groupLocalNetwork, "DIRECT"},
+			},
+			{
+				Name:    groupLocalNetwork,
+				Type:    "select",
+				Proxies: []string{"DIRECT"},
+			},
+		}
+		set.summaries = []model.GroupSummary{
+			{Name: groupMain, Type: "select", Nodes: []string{groupLocalNetwork, "DIRECT"}},
+			{Name: groupLocalNetwork, Type: "select", Nodes: []string{"DIRECT"}},
+		}
 		return set
 	}
 
@@ -327,7 +339,14 @@ func buildGroups(profile model.Profile, nodes []model.Node) groupSet {
 		Lazy:     true,
 	}
 
-	mainChoices := []string{groupAuto}
+	// The local-network group only exposes DIRECT. It is the stable target for
+	// LAN/private/SSH rules and must never introduce a proxy path by itself.
+	local := outputGroup{Name: groupLocalNetwork, Type: "select", Proxies: []string{"DIRECT"}}
+
+	// The main selector defaults to the local-network group so a freshly
+	// imported profile does not silently proxy all traffic. Users can switch it
+	// to the automatic or a region group in their client.
+	mainChoices := []string{groupLocalNetwork, groupAuto}
 	if len(regionGroups) > 0 {
 		for _, group := range regionGroups {
 			mainChoices = append(mainChoices, group.Name)
@@ -336,9 +355,10 @@ func buildGroups(profile model.Profile, nodes []model.Node) groupSet {
 	mainChoices = append(mainChoices, "DIRECT")
 	main := outputGroup{Name: groupMain, Type: "select", Proxies: mainChoices}
 
-	set.output = append(set.output, main, auto, fallback)
+	set.output = append(set.output, main, local, auto, fallback)
 	set.summaries = append(set.summaries,
 		model.GroupSummary{Name: main.Name, Type: main.Type, Nodes: main.Proxies},
+		model.GroupSummary{Name: local.Name, Type: local.Type, Nodes: local.Proxies},
 		model.GroupSummary{Name: auto.Name, Type: auto.Type, Nodes: auto.Proxies},
 		model.GroupSummary{Name: fallback.Name, Type: fallback.Type, Nodes: fallback.Proxies},
 	)
@@ -614,17 +634,32 @@ func ValidateProfile(profile model.Profile) error {
 }
 
 // defaultRuleBase is the built-in direct/geo rule list shared by generated
-// profiles and the UI. 100.64.0.0/10 covers CGNAT, which is also the range
-// Tailscale hands out, so panel/subscription fetches over a tailnet stay
-// direct instead of being sent to a remote proxy (which answers 502).
+// profiles and the UI. Private destinations target the local-network group,
+// which only contains DIRECT, so the main proxy selection never hijacks LAN
+// traffic. 100.64.0.0/10 covers CGNAT, which is also the range Tailscale hands
+// out, so panel/subscription fetches over a tailnet stay direct instead of
+// being sent to a remote proxy (which answers 502). SSH (TCP 22) is kept direct
+// because many airport nodes block outbound port 22; users who need SSH through
+// a proxy can use custom rules.
 func defaultRuleBase() []string {
 	return []string{
-		"DOMAIN-SUFFIX,local,DIRECT",
-		"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
-		"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
-		"IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
-		"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
-		"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+		"DOMAIN-SUFFIX,local," + groupLocalNetwork,
+		"DOMAIN-SUFFIX,lan," + groupLocalNetwork,
+		"DOMAIN-SUFFIX,home.arpa," + groupLocalNetwork,
+		"DOMAIN-SUFFIX,internal," + groupLocalNetwork,
+		"DOMAIN-SUFFIX,localdomain," + groupLocalNetwork,
+		"IP-CIDR,127.0.0.0/8," + groupLocalNetwork + ",no-resolve",
+		"IP-CIDR,10.0.0.0/8," + groupLocalNetwork + ",no-resolve",
+		"IP-CIDR,100.64.0.0/10," + groupLocalNetwork + ",no-resolve",
+		"IP-CIDR,169.254.0.0/16," + groupLocalNetwork + ",no-resolve",
+		"IP-CIDR,172.16.0.0/12," + groupLocalNetwork + ",no-resolve",
+		"IP-CIDR,192.168.0.0/16," + groupLocalNetwork + ",no-resolve",
+		"IP-CIDR6,fc00::/7," + groupLocalNetwork + ",no-resolve",
+		"IP-CIDR6,fe80::/10," + groupLocalNetwork + ",no-resolve",
+		// Airport nodes frequently block outbound TCP 22. Keep SSH direct by
+		// default so a proxy selection in the main group does not break shells;
+		// users who need SSH over a proxy can override this with custom rules.
+		"DST-PORT,22," + groupLocalNetwork,
 		"GEOIP,CN,DIRECT",
 	}
 }

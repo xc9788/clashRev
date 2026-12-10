@@ -37,11 +37,19 @@ type Client struct {
 	ua       string
 }
 
-// New builds a client. Redirects are limited to five hops and the transport
-// uses standard proxy environment variables.
+type proxyContextKey struct{}
+
+// New builds a client. Redirects are limited to five hops. Without a
+// per-source proxy the transport uses the standard HTTP_PROXY/HTTPS_PROXY
+// environment variables.
 func New(timeout time.Duration, maxBytes int64, userAgent string) *Client {
 	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		Proxy: func(req *http.Request) (*url.URL, error) {
+			if raw, ok := req.Context().Value(proxyContextKey{}).(string); ok && raw != "" {
+				return url.Parse(raw)
+			}
+			return http.ProxyFromEnvironment(req)
+		},
 		DialContext: (&net.Dialer{
 			Timeout:   minDuration(timeout, 10*time.Second),
 			KeepAlive: 30 * time.Second,
@@ -85,13 +93,27 @@ func New(timeout time.Duration, maxBytes int64, userAgent string) *Client {
 // Fetch downloads one subscription. etag and lastModified enable a conditional
 // GET; a 304 result has NotModified=true and no body.
 func (c *Client) Fetch(ctx context.Context, rawURL string, headers map[string]string, etag, lastModified string) (*Result, error) {
+	return c.FetchWithProxy(ctx, rawURL, headers, etag, lastModified, "")
+}
+
+// FetchWithProxy is Fetch with an optional per-request proxy. proxy may be an
+// http://, https://, socks5:// or socks5h:// URL; an empty value keeps the
+// standard environment proxy behavior.
+func (c *Client) FetchWithProxy(ctx context.Context, rawURL string, headers map[string]string, etag, lastModified, proxy string) (*Result, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, errors.New("订阅地址必须是有效的 http/https URL")
 	}
+	proxy = strings.TrimSpace(proxy)
+	if err := ValidateProxy(proxy); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("构造请求失败: %w", err)
+	}
+	if proxy != "" {
+		req = req.WithContext(context.WithValue(req.Context(), proxyContextKey{}, proxy))
 	}
 	req.Header.Set("User-Agent", c.ua)
 	req.Header.Set("Accept", "application/yaml, text/yaml, text/plain, application/octet-stream, */*")
@@ -110,7 +132,7 @@ func (c *Client) Fetch(ctx context.Context, rawURL string, headers map[string]st
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, friendlyHTTPError(err)
+		return nil, friendlyHTTPError(err, proxy != "")
 	}
 	defer resp.Body.Close()
 
@@ -152,6 +174,36 @@ func (c *Client) Fetch(ctx context.Context, rawURL string, headers map[string]st
 	}
 	result.Body = body
 	return result, nil
+}
+
+// ValidateProxy checks an optional per-source fetch proxy. Empty means "use
+// the process environment proxy", which is the historical behavior.
+func ValidateProxy(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	if len(raw) > 2048 {
+		return errors.New("拉取代理地址过长")
+	}
+	if strings.ContainsAny(raw, "\r\n") {
+		return errors.New("拉取代理地址不能包含换行")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" {
+		return errors.New("拉取代理必须是有效的 http/https/socks5 地址，例如 http://127.0.0.1:7890")
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return nil
+	case "socks5", "socks5h":
+		if parsed.Port() == "" {
+			return errors.New("socks5 拉取代理必须包含端口，例如 socks5://127.0.0.1:1080")
+		}
+		return nil
+	default:
+		return errors.New("拉取代理仅支持 http、https、socks5 或 socks5h 协议")
+	}
 }
 
 // ParseUserInfo parses "upload=1; download=2; total=3; expire=4".
@@ -214,7 +266,7 @@ func isForbiddenHeader(key string) bool {
 	return false
 }
 
-func friendlyHTTPError(err error) error {
+func friendlyHTTPError(err error, viaProxy bool) error {
 	// *url.Error includes the full request URL (and therefore the token) in
 	// Error(). Unwrap before constructing any user-visible message.
 	var urlErr *url.Error
@@ -223,10 +275,16 @@ func friendlyHTTPError(err error) error {
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
+		if viaProxy {
+			return errors.New("通过拉取代理请求订阅超时")
+		}
 		return errors.New("拉取订阅超时")
 	}
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
+		if viaProxy {
+			return errors.New("拉取代理无法解析订阅域名或代理主机")
+		}
 		return errors.New("无法解析订阅域名")
 	}
 	if errors.Is(err, context.Canceled) {
@@ -237,10 +295,19 @@ func friendlyHTTPError(err error) error {
 		return errors.New("TLS 握手失败，请检查证书或系统时间")
 	}
 	if strings.Contains(msg, "connection refused") {
+		if viaProxy {
+			return errors.New("拉取代理服务器拒绝连接，请检查代理地址与代理服务")
+		}
 		return errors.New("订阅服务器拒绝连接")
 	}
 	if strings.Contains(msg, "no such host") {
+		if viaProxy {
+			return errors.New("拉取代理无法解析订阅域名或代理主机")
+		}
 		return errors.New("无法解析订阅域名")
+	}
+	if viaProxy {
+		return errors.New("通过拉取代理连接失败，请检查代理配置与代理服务")
 	}
 	return errors.New("拉取订阅失败，请检查网络与订阅地址")
 }

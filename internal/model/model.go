@@ -41,6 +41,9 @@ type Source struct {
 	IntervalMinutes int               `json:"interval_minutes"`
 	DailyAt         string            `json:"daily_at"`
 	Headers         map[string]string `json:"headers,omitempty"`
+	// Proxy is an optional HTTP(S)/SOCKS5 proxy used only when ClashRev fetches
+	// this source. It never appears in the generated client profile.
+	Proxy string `json:"proxy,omitempty"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

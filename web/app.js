@@ -449,6 +449,7 @@
         <div class="chip-row" style="margin-top:10px">
           ${statusBadge(status, SOURCE_STATUS_LABELS)}
           <span class="badge">${esc(policy)}${policyDetail}</span>
+          ${source.proxy ? `<span class="badge" title="拉取订阅时使用独立代理">代理拉取</span>` : ""}
           ${source.enabled ? "" : `<span class="badge">已停用</span>`}
         </div>
         <div class="card-metrics">
@@ -674,7 +675,8 @@
                 <label class="field" data-policy-field="interval"><span>刷新间隔（分钟）</span><input name="interval_minutes" type="number" min="1" max="10080" value="${source?.interval_minutes || 60}"><small>建议 30–360 分钟；失败后自动退避重试。</small></label>
                 <label class="field" data-policy-field="daily"><span>每日刷新时间</span><input name="daily_at" type="time" value="${escAttr(source?.daily_at || "04:00")}"><small>使用服务端配置的时区。</small></label>
                 <details class="advanced span-2">
-                  <summary>高级：自定义请求头</summary>
+                  <summary>高级：拉取代理与自定义请求头</summary>
+                  <label class="field"><span>拉取代理（可选）</span><input name="proxy" type="text" spellcheck="false" placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080" value="${escAttr(source?.proxy || "")}"><small>仅用于 ClashRev 拉取该订阅，不会写入生成的客户端配置。支持 http/https/socks5/socks5h；留空时使用系统环境变量中的 HTTP_PROXY / HTTPS_PROXY。</small></label>
                   <label class="field"><span>Headers JSON</span><textarea name="headers" spellcheck="false" placeholder='{"User-Agent": "ClashforWindows/0.20.39"}'>${esc(headers)}</textarea><small>部分机场按 User-Agent 返回不同格式：403 时可尝试 <code>mihomo/1.18.0</code> 或 <code>clash-verge/v2.2.3</code>。Host、Content-Length 等请求头会被忽略。</small></label>
                 </details>
               </div>
@@ -803,6 +805,7 @@
         interval_minutes: Number(form.elements.interval_minutes.value || 60),
         daily_at: form.elements.daily_at.value || "04:00",
         headers: headersObject,
+        proxy: form.elements.proxy.value.trim(),
       };
       if (!/^https?:\/\//i.test(payload.url)) {
         error.textContent = "订阅地址必须以 http:// 或 https:// 开头。";
@@ -845,6 +848,7 @@
           </div>
           <div data-batch-panel="urls" hidden>
             <label class="field"><span>订阅地址（每行一条）</span><textarea name="batch-urls" spellcheck="false" placeholder="https://example.com/api/v1/client/subscribe?token=...&#10;主用机场 https://example.com/api/v1/client/subscribe?token=..."></textarea><small>每行一个地址，可写成“名称 地址”。以 # 开头的行会被忽略；已有或重复的地址会自动跳过。</small></label>
+            <label class="field" style="margin-top:12px"><span>拉取代理（可选）</span><input name="batch-proxy" type="text" spellcheck="false" placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"><small>对本次导入的所有订阅地址生效，仅用于服务端拉取，不会写入客户端配置。留空时使用系统环境变量中的 HTTP_PROXY / HTTPS_PROXY。</small></label>
           </div>
           <div data-batch-panel="bundle" hidden>
             <label class="field"><span>ClashRev 备份文件</span><input name="batch-bundle" type="file" accept=".json,application/json"><small>选择“导出全部”生成的 JSON。会恢复订阅地址、刷新策略和本地文件源的节点快照；备份包含订阅 token 与节点凭据，请妥善保管。</small></label>
@@ -967,6 +971,7 @@
                   interval_minutes: 60,
                   daily_at: "04:00",
                   headers: {},
+                  proxy: form.elements["batch-proxy"].value.trim(),
                 },
               });
               imported++;
@@ -1057,7 +1062,7 @@
                 <option value="name" ${profile?.sort === "name" ? "selected" : ""}>按节点名称</option>
               </select>
             </label>
-            <div class="form-note span-2">地区组内按延迟升序排列，组内第一项会成为客户端的默认节点。</div>
+            <div class="form-note span-2">地区组内按延迟升序排列，组内第一项会成为客户端的默认节点。主选择组默认指向「🏠 本地网络」；需要走代理时，在客户端切换到「♻️ 自动选择」或地区组。</div>
             <label class="field"><span>包含节点正则（可选）</span><input name="include" type="text" spellcheck="false" placeholder="例如：(香港|HK|Hong Kong)" value="${escAttr(profile?.include || "")}"><small>只保留名称匹配的节点。</small></label>
             <label class="field"><span>排除节点正则（可选）</span><input name="exclude" type="text" spellcheck="false" placeholder="例如：(官网|流量|过期)" value="${escAttr(profile?.exclude || "")}"><small>在包含规则之后再排除。</small></label>
             <div class="span-2">

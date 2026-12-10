@@ -33,7 +33,7 @@ func (s *Service) RefreshSource(ctx context.Context, id string, force bool) (mod
 		return source, invalid("订阅源已过期，请更新订阅地址后手动刷新")
 	}
 
-	result, fetchErr := s.fetcher.Fetch(ctx, source.URL, source.Headers, source.ETag, source.LastModified)
+	result, fetchErr := s.fetcher.FetchWithProxy(ctx, source.URL, source.Headers, source.ETag, source.LastModified, source.Proxy)
 	if fetchErr != nil {
 		if ctx.Err() != nil {
 			return source, ctx.Err()
@@ -42,7 +42,7 @@ func (s *Service) RefreshSource(ctx context.Context, id string, force bool) (mod
 	}
 
 	if result.NotModified {
-		return s.recordNotModified(id, source.URL, result)
+		return s.recordNotModified(id, source.URL, source.Proxy, result)
 	}
 
 	parsed, err := parser.Parse(result.Body)
@@ -55,7 +55,7 @@ func (s *Service) RefreshSource(ctx context.Context, id string, force bool) (mod
 	if !stillExists {
 		return model.Source{}, notFound("订阅源在刷新期间已被删除")
 	}
-	if sourceNow.URL != source.URL {
+	if sourceNow.URL != source.URL || sourceNow.Proxy != source.Proxy {
 		return sourceNow, invalid("订阅源在刷新期间被修改，本次拉取结果已丢弃")
 	}
 
@@ -74,7 +74,7 @@ func (s *Service) RefreshSource(ctx context.Context, id string, force bool) (mod
 		s.mu.Unlock()
 		return model.Source{}, notFound("订阅源在刷新期间已被删除")
 	}
-	if current.URL != source.URL {
+	if current.URL != source.URL || current.Proxy != source.Proxy {
 		copied := *current
 		s.mu.Unlock()
 		return copied, invalid("订阅源在刷新期间被修改，本次拉取结果已丢弃")
@@ -131,7 +131,7 @@ func (s *Service) sourceAfterFetch(id string) (model.Source, bool) {
 	return model.Source{}, false
 }
 
-func (s *Service) recordNotModified(id, expectedURL string, result *fetch.Result) (model.Source, error) {
+func (s *Service) recordNotModified(id, expectedURL, expectedProxy string, result *fetch.Result) (model.Source, error) {
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -139,7 +139,7 @@ func (s *Service) recordNotModified(id, expectedURL string, result *fetch.Result
 	if source == nil {
 		return model.Source{}, notFound("订阅源不存在")
 	}
-	if source.URL != expectedURL {
+	if source.URL != expectedURL || source.Proxy != expectedProxy {
 		return *source, invalid("订阅源在刷新期间被修改，本次拉取结果已丢弃")
 	}
 	source.LastFetchAt = &now

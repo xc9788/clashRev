@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -70,6 +71,72 @@ func TestFetchLimitAndErrors(t *testing.T) {
 	}
 	if _, err := client.Fetch(context.Background(), "ftp://example.com/sub", nil, "", ""); err == nil {
 		t.Fatal("expected scheme error")
+	}
+}
+
+func TestFetchThroughExplicitHTTPProxy(t *testing.T) {
+	var hits atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Host != "upstream.invalid" || r.URL.Path != "/sub" {
+			t.Errorf("proxy received unexpected request: %s", r.URL.String())
+		}
+		w.Header().Set("Content-Type", "text/yaml")
+		_, _ = w.Write([]byte("proxies:\n  - name: n\n    type: ss\n    server: 1.1.1.1\n    port: 443\n"))
+	}))
+	defer proxy.Close()
+
+	client := New(3*time.Second, 1<<20, "test")
+	result, err := client.FetchWithProxy(context.Background(), "http://upstream.invalid/sub", nil, "", "", proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("proxy hits=%d, want 1", hits.Load())
+	}
+	if !strings.Contains(string(result.Body), "proxies") {
+		t.Fatalf("unexpected body: %s", result.Body)
+	}
+}
+
+func TestValidateProxy(t *testing.T) {
+	for _, raw := range []string{
+		"",
+		"http://127.0.0.1:7890",
+		"https://user:pass@proxy.example:443",
+		"socks5://127.0.0.1:1080",
+		"socks5h://127.0.0.1:1080",
+	} {
+		if err := ValidateProxy(raw); err != nil {
+			t.Fatalf("ValidateProxy(%q)=%v", raw, err)
+		}
+	}
+	for _, raw := range []string{
+		"127.0.0.1:7890",
+		"ftp://127.0.0.1:21",
+		"http://",
+		"http://user:pass@/missing-host",
+		"socks5://127.0.0.1",
+	} {
+		if err := ValidateProxy(raw); err == nil {
+			t.Fatalf("ValidateProxy(%q) should fail", raw)
+		}
+	}
+}
+
+func TestProxyErrorsDoNotLeakCredentials(t *testing.T) {
+	client := New(time.Second, 1<<20, "test")
+	_, err := client.FetchWithProxy(
+		context.Background(),
+		"http://upstream.invalid/sub?token=supersecret-token",
+		nil, "", "",
+		"socks5://user:supersecret@127.0.0.1:1",
+	)
+	if err == nil {
+		t.Fatal("expected proxy connection error")
+	}
+	if strings.Contains(err.Error(), "supersecret") || strings.Contains(err.Error(), "token=") {
+		t.Fatalf("error leaked credentials: %v", err)
 	}
 }
 

@@ -174,6 +174,9 @@ func (s *Service) updateFileSourceLocked(existing *model.Source, input SourceInp
 	if strings.TrimSpace(input.URL) != "" {
 		return model.Source{}, invalid("本地导入的订阅文件没有订阅地址；如需改为在线订阅，请新建一个订阅源")
 	}
+	if strings.TrimSpace(input.Proxy) != "" {
+		return model.Source{}, invalid("本地导入的订阅文件不发起网络请求，不能设置拉取代理")
+	}
 	name := strings.TrimSpace(input.Name)
 	if name == "" {
 		name = existing.Name

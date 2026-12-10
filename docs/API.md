@@ -205,9 +205,14 @@ curl -X POST http://127.0.0.1:8787/api/sources \
     "daily_at": "04:00",
     "headers": {
       "User-Agent": "ClashforWindows/0.20.39"
-    }
+    },
+    "proxy": "socks5://127.0.0.1:1080"
   }'
 ```
+
+`proxy` 可选，支持 `http://`、`https://`、`socks5://`、`socks5h://`。它只用于服务端拉取该订阅，不会写入生成的客户端配置；留空时沿用进程的 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`。修改代理会清除旧 ETag 并在后台重新拉取。
+
+`headers` 可选，是拉取上游时附加的自定义请求头；`Host`、`Content-Length` 等会被忽略。
 
 `refresh_policy`：
 
@@ -265,7 +270,7 @@ PUT /api/sources/{id}
 
 请求体字段与创建相同，属于完整替换。`enabled` 省略时保留原值。
 
-对 `kind=file` 的源，修改接口只接受 `name` 和 `enabled`：文件源没有 URL，也不能改为在线订阅；需要更新节点请使用“重新导入文件”。给文件源传非空 `url` 会返回 `400`。
+对 `kind=file` 的源，修改接口只接受 `name` 和 `enabled`：文件源没有 URL，也不能改为在线订阅；需要更新节点请使用“重新导入文件”。给文件源传非空 `url` 或 `proxy` 会返回 `400`。
 
 ### 批量导出全部订阅源
 
@@ -275,7 +280,7 @@ GET /api/sources/export
 
 返回一个带 `Content-Disposition: attachment` 的 JSON 备份文件，包含：
 
-- URL 源的订阅地址、刷新策略、自定义请求头、启用状态。
+- URL 源的订阅地址、刷新策略、自定义请求头、拉取代理、启用状态。
 - 文件源的原始文件名、启用状态和完整节点快照。
 - 所有源最近一次成功拉取的 `proxies`（URL 源也包含，便于离线恢复）。
 
@@ -296,6 +301,7 @@ GET /api/sources/export
       "interval_minutes": 60,
       "daily_at": "04:00",
       "headers": {},
+      "proxy": "socks5://127.0.0.1:1080",
       "proxies": []
     },
     {
@@ -321,6 +327,7 @@ POST /api/sources/import-bundle
 - URL 源按 URL 去重；相同 URL 直接跳过。
 - 文件源按节点快照内容去重；完全相同快照直接跳过。
 - URL 源恢复后会在后台立即拉取一次；如果备份中带快照且拉取失败，会保留恢复的快照。
+- 备份中的 `proxy` 会随 URL 源一起恢复并重新校验；文件源忽略该字段。
 - 单个源失败不会中止整批，返回失败数量与前 20 条错误。
 
 响应：
@@ -511,7 +518,8 @@ GET /sub/{token}/meta
   "regions": 4,
   "warnings": [],
   "groups": [
-    {"name": "🚀 节点选择", "type": "select", "nodes": ["..."]}
+    {"name": "🚀 节点选择", "type": "select", "nodes": ["🏠 本地网络", "..."]},
+    {"name": "🏠 本地网络", "type": "select", "nodes": ["DIRECT"]}
   ]
 }
 ```

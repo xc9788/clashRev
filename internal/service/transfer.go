@@ -47,6 +47,7 @@ type BundleSource struct {
 	IntervalMinutes int               `json:"interval_minutes,omitempty"`
 	DailyAt         string            `json:"daily_at,omitempty"`
 	Headers         map[string]string `json:"headers,omitempty"`
+	Proxy           string            `json:"proxy,omitempty"`
 	Proxies         []map[string]any  `json:"proxies,omitempty"`
 }
 
@@ -87,6 +88,7 @@ func (s *Service) ExportSources() SourceBundle {
 			IntervalMinutes: source.IntervalMinutes,
 			DailyAt:         source.DailyAt,
 			Headers:         source.Headers,
+			Proxy:           source.Proxy,
 		}
 		if entry.Kind == "" {
 			entry.Kind = model.SourceKindURL
@@ -227,6 +229,7 @@ func (s *Service) prepareBundleSource(entry BundleSource, now time.Time) (prepar
 			IntervalMinutes: entry.IntervalMinutes,
 			DailyAt:         entry.DailyAt,
 			Headers:         entry.Headers,
+			Proxy:           entry.Proxy,
 		}, true)
 		if err != nil {
 			return preparedBundleSource{}, err

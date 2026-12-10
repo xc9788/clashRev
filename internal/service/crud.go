@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"clashrev/internal/builder"
+	"clashrev/internal/fetch"
 	"clashrev/internal/model"
 )
 
@@ -26,6 +27,7 @@ type SourceInput struct {
 	IntervalMinutes int               `json:"interval_minutes"`
 	DailyAt         string            `json:"daily_at"`
 	Headers         map[string]string `json:"headers,omitempty"`
+	Proxy           string            `json:"proxy,omitempty"`
 }
 
 // CreateSource validates and persists a new subscription source, then starts a
@@ -72,15 +74,18 @@ func (s *Service) UpdateSource(id string, input SourceInput) (model.Source, erro
 		return model.Source{}, err
 	}
 	urlChanged := source.URL != old.URL
-	if urlChanged {
+	proxyChanged := source.Proxy != old.Proxy
+	if urlChanged || proxyChanged {
 		source.ETag = ""
 		source.LastModified = ""
+		source.Failures = 0
+	}
+	if urlChanged {
 		source.ExpiresAt = nil
 		source.UserInfo = nil
 		source.ExpiryNotified = false
-		source.Failures = 0
 	}
-	if urlChanged || source.Enabled != old.Enabled || source.RefreshPolicy != old.RefreshPolicy || source.DailyAt != old.DailyAt || source.IntervalMinutes != old.IntervalMinutes {
+	if urlChanged || proxyChanged || source.Enabled != old.Enabled || source.RefreshPolicy != old.RefreshPolicy || source.DailyAt != old.DailyAt || source.IntervalMinutes != old.IntervalMinutes {
 		source.NextRefreshAt = s.initialNext(source, s.now())
 	}
 	source.UpdatedAt = s.now()
@@ -89,7 +94,7 @@ func (s *Service) UpdateSource(id string, input SourceInput) (model.Source, erro
 	s.persistLocked()
 	s.mu.Unlock()
 
-	if urlChanged || s.snapshot(id) == nil {
+	if urlChanged || proxyChanged || s.snapshot(id) == nil {
 		go s.refreshBackground(id)
 	}
 	return source, nil
@@ -194,6 +199,10 @@ func (s *Service) normalizeSource(base model.Source, input SourceInput, create b
 			return model.Source{}, invalid("自定义请求头包含换行或非法字符")
 		}
 		source.Headers[key] = value
+	}
+	source.Proxy = strings.TrimSpace(input.Proxy)
+	if err := fetch.ValidateProxy(source.Proxy); err != nil {
+		return model.Source{}, invalid("%s", err.Error())
 	}
 	source.Name = strings.TrimSpace(source.Name)
 	return source, nil

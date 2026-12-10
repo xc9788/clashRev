@@ -108,11 +108,15 @@ func TestBuildOnlyAliveAndRegions(t *testing.T) {
 	if len(doc.Proxies) != 3 {
 		t.Fatalf("YAML proxies=%d", len(doc.Proxies))
 	}
-	if len(doc.ProxyGroups) < 5 {
-		t.Fatalf("groups=%d, want main auto fallback + regions", len(doc.ProxyGroups))
+	if len(doc.ProxyGroups) < 7 {
+		t.Fatalf("groups=%d, want main local auto fallback + regions", len(doc.ProxyGroups))
 	}
 	regionGroups := map[string]bool{}
+	localGroup := outputGroup{}
 	for _, group := range doc.ProxyGroups {
+		if group.Name == groupLocalNetwork {
+			localGroup = group
+		}
 		if strings.Contains(group.Name, "香港") || strings.Contains(group.Name, "日本") || strings.Contains(group.Name, "美国") {
 			regionGroups[group.Name] = true
 			if group.Type != "select" {
@@ -126,8 +130,29 @@ func TestBuildOnlyAliveAndRegions(t *testing.T) {
 	if len(regionGroups) != 3 {
 		t.Fatalf("region groups=%v", regionGroups)
 	}
-	if doc.ProxyGroups[0].Name != groupMain || len(doc.ProxyGroups[0].Proxies) != 5 {
+	if doc.ProxyGroups[0].Name != groupMain || len(doc.ProxyGroups[0].Proxies) != 6 {
 		t.Fatalf("main group: %#v", doc.ProxyGroups[0])
+	}
+	if doc.ProxyGroups[0].Proxies[0] != groupLocalNetwork {
+		t.Fatalf("main group should default to the local-network group: %v", doc.ProxyGroups[0].Proxies)
+	}
+	if localGroup.Name == "" || localGroup.Type != "select" || len(localGroup.Proxies) != 1 || localGroup.Proxies[0] != "DIRECT" {
+		t.Fatalf("local network group: %#v", localGroup)
+	}
+	if !strings.HasSuffix(doc.Rules[0], ","+groupLocalNetwork) {
+		t.Fatalf("local rule should target %s: %v", groupLocalNetwork, doc.Rules)
+	}
+	ruleText := strings.Join(doc.Rules, "\n")
+	for _, needle := range []string{
+		"DST-PORT,22," + groupLocalNetwork,
+		"IP-CIDR6,fc00::/7," + groupLocalNetwork,
+		"IP-CIDR6,fe80::/10," + groupLocalNetwork,
+		"DOMAIN-SUFFIX,home.arpa," + groupLocalNetwork,
+		"IP-CIDR,169.254.0.0/16," + groupLocalNetwork,
+	} {
+		if !strings.Contains(ruleText, needle) {
+			t.Fatalf("missing built-in rule %q:\n%s", needle, ruleText)
+		}
 	}
 	if !strings.HasPrefix(doc.Rules[len(doc.Rules)-1], "MATCH,") {
 		t.Fatalf("last rule is not MATCH: %v", doc.Rules)
@@ -153,8 +178,11 @@ func TestBuildAllowUnverifiedAndGlobal(t *testing.T) {
 	if len(result.Nodes) != 1 {
 		t.Fatalf("selected=%d", len(result.Nodes))
 	}
-	if len(result.Groups) != 3 {
-		t.Fatalf("global groups=%d, want 3", len(result.Groups))
+	if len(result.Groups) != 4 {
+		t.Fatalf("global groups=%d, want 4", len(result.Groups))
+	}
+	if result.Groups[1].Name != groupLocalNetwork {
+		t.Fatalf("second group should be local network: %#v", result.Groups)
 	}
 }
 
@@ -165,6 +193,16 @@ func TestBuildEmptyFallback(t *testing.T) {
 	}
 	if !strings.Contains(string(result.YAML), "DIRECT") {
 		t.Fatalf("empty config should have DIRECT fallback:\n%s", result.YAML)
+	}
+	var doc outputConfig
+	if err := yaml.Unmarshal(result.YAML, &doc); err != nil {
+		t.Fatalf("empty config YAML: %v", err)
+	}
+	if len(doc.ProxyGroups) != 2 || doc.ProxyGroups[0].Name != groupMain || doc.ProxyGroups[1].Name != groupLocalNetwork {
+		t.Fatalf("empty config groups=%#v", doc.ProxyGroups)
+	}
+	if doc.ProxyGroups[0].Proxies[0] != groupLocalNetwork || doc.ProxyGroups[1].Proxies[0] != "DIRECT" {
+		t.Fatalf("empty config defaults=%#v", doc.ProxyGroups)
 	}
 	if len(result.Warnings) == 0 {
 		t.Fatal("expected warning")
@@ -254,6 +292,7 @@ func TestBuildReservedNodeNames(t *testing.T) {
 		proxy("DIRECT", "ss", "a.example.com", 443),
 		proxy("🇭🇰 香港", "ss", "b.example.com", 443),
 		proxy("🚀 节点选择", "ss", "c.example.com", 443),
+		proxy(groupLocalNetwork, "ss", "d.example.com", 443),
 	}
 	collection, err := Collect(model.Profile{}, []SourceData{{
 		Source:  model.Source{ID: "s", Name: "source", Enabled: true},
@@ -274,7 +313,7 @@ func TestBuildReservedNodeNames(t *testing.T) {
 	for _, node := range result.Nodes {
 		names[node.Name] = true
 	}
-	for _, reserved := range []string{"DIRECT", "🇭🇰 香港", "🚀 节点选择"} {
+	for _, reserved := range []string{"DIRECT", "🇭🇰 香港", "🚀 节点选择", groupLocalNetwork} {
 		if names[reserved] {
 			t.Fatalf("node name %q was not renamed", reserved)
 		}

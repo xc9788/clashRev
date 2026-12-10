@@ -211,7 +211,7 @@ proxies:
 	if err := yaml.Unmarshal(sub.Body, &doc); err != nil {
 		t.Fatalf("invalid YAML: %v", err)
 	}
-	if len(doc.Proxies) != 2 || len(doc.ProxyGroups) < 5 {
+	if len(doc.Proxies) != 2 || len(doc.ProxyGroups) < 6 {
 		t.Fatalf("yaml proxies=%d groups=%d", len(doc.Proxies), len(doc.ProxyGroups))
 	}
 
@@ -397,6 +397,7 @@ func TestSourceBundleExportImport(t *testing.T) {
 		RefreshPolicy:   model.RefreshManual,
 		IntervalMinutes: 90,
 		Enabled:         boolPtr(false),
+		Proxy:           "socks5://127.0.0.1:1080",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -409,7 +410,7 @@ func TestSourceBundleExportImport(t *testing.T) {
 	if bundle.Sources[0].Kind != "file" || bundle.Sources[1].Kind != "url" {
 		t.Fatalf("bundle kinds=%q,%q", bundle.Sources[0].Kind, bundle.Sources[1].Kind)
 	}
-	if len(bundle.Sources[0].Proxies) != 1 || bundle.Sources[1].URL != urlSource.URL {
+	if len(bundle.Sources[0].Proxies) != 1 || bundle.Sources[1].URL != urlSource.URL || bundle.Sources[1].Proxy != urlSource.Proxy {
 		t.Fatalf("bundle contents=%#v", bundle.Sources)
 	}
 
@@ -442,7 +443,7 @@ func TestSourceBundleExportImport(t *testing.T) {
 	if !restoredFile.IsFile() || restoredFile.FileName != "backup.yaml" || restoredFile.ProxyCount != 1 || restoredFile.Name != "本地备份" {
 		t.Fatalf("restored file source=%#v", restoredFile)
 	}
-	if restoredURL.URL != urlSource.URL || restoredURL.RefreshPolicy != model.RefreshManual || restoredURL.Enabled {
+	if restoredURL.URL != urlSource.URL || restoredURL.RefreshPolicy != model.RefreshManual || restoredURL.Enabled || restoredURL.Proxy != urlSource.Proxy {
 		t.Fatalf("restored url source=%#v", restoredURL)
 	}
 	profile, err := fresh.CreateProfile(ProfileInput{Name: "p", SourceIDs: []string{restoredFile.ID}, OnlyAlive: boolPtr(false)})
@@ -499,6 +500,9 @@ func TestSourceValidationAndConflict(t *testing.T) {
 	if _, err := env.svc.CreateSource(SourceInput{URL: "https://example.com/a", RefreshPolicy: model.RefreshDaily, DailyAt: "25:00"}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("bad daily error=%v", err)
 	}
+	if _, err := env.svc.CreateSource(SourceInput{URL: "https://example.com/a", RefreshPolicy: model.RefreshManual, Proxy: "ftp://127.0.0.1:21"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad proxy error=%v", err)
+	}
 	source, err := env.svc.CreateSource(SourceInput{Name: "s", URL: "https://example.com/a", RefreshPolicy: model.RefreshManual, Enabled: boolPtr(false)})
 	if err != nil {
 		t.Fatal(err)
@@ -518,6 +522,38 @@ func TestSourceValidationAndConflict(t *testing.T) {
 	}
 	if err := env.svc.DeleteSource(source.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSourceRefreshThroughProxy(t *testing.T) {
+	env := newTestEnv(t, "")
+	env.svc = mustNewService(t, env.cfg, env.dir, env.logger)
+	var hits atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Host != "upstream.invalid" {
+			t.Errorf("proxy received unexpected URL: %s", r.URL.String())
+		}
+		w.Header().Set("Content-Type", "text/yaml")
+		_, _ = io.WriteString(w, "proxies:\n  - name: \"🇭🇰 香港 01\"\n    type: ss\n    server: 1.1.1.1\n    port: 443\n")
+	}))
+	defer proxy.Close()
+
+	source, err := env.svc.CreateSource(SourceInput{
+		Name:          "proxied",
+		URL:           "http://upstream.invalid/sub",
+		RefreshPolicy: model.RefreshManual,
+		Proxy:         proxy.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := env.waitSource(t, source.ID)
+	if updated.Proxy != proxy.URL || updated.ProxyCount != 1 {
+		t.Fatalf("source after proxied refresh=%#v", updated)
+	}
+	if hits.Load() == 0 {
+		t.Fatal("subscription was not fetched through the configured proxy")
 	}
 }
 

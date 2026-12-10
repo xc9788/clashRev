@@ -27,7 +27,7 @@ Entrance 是一个静态单二进制：前端文件通过 `go:embed` 编译进�
 
 ```text
 Kind: url | file
-URL / FileName / Headers / Enabled
+URL / FileName / Headers / Proxy / Enabled
 RefreshPolicy: interval | daily | on_demand | manual
 IntervalMinutes / DailyAt
 LastFetchAt / LastSuccessAt / NextRefreshAt
@@ -36,7 +36,7 @@ ExpiresAt / SubscriptionUserInfo
 ProxyCount / Failures / LastError
 ```
 
-`Kind=url` 的源通过 HTTP 拉取；Source 的 URL 可能包含 token，API 会返回完整 URL 供本地编辑，但日志从不打印 URL。`Kind=file` 的源由用户上传 Clash/Mihomo YAML 生成，URL 为空、固定 `manual`，没有 ETag/过期信息；重新上传文件时原子替换快照，不参与调度。
+`Kind=url` 的源通过 HTTP 拉取；Source 的 URL 可能包含 token，API 会返回完整 URL 供本地编辑，但日志从不打印 URL。`Proxy` 是可选的服务端拉取代理（`http` / `https` / `socks5` / `socks5h`），只影响上游请求，不进入生成的客户端配置。`Kind=file` 的源由用户上传 Clash/Mihomo YAML 生成，URL 为空、固定 `manual`，没有 ETag/过期信息；重新上传文件时原子替换快照，不参与调度。
 
 ### Snapshot
 
@@ -83,6 +83,7 @@ Scheduler
 ```
 
 - 条件请求使用 ETag 和 Last-Modified。
+- 每个源可以使用独立的 `http` / `https` / `socks5` / `socks5h` 拉取代理；未配置时沿用进程环境代理。代理通过请求上下文传给共享 Transport，只在拉取上游时生效，不会出现在生成配置中。
 - HTTP 错误、登录页、空响应、非 Clash 内容都不会覆盖快照。
 - base64 包裹的 Clash YAML 会被透明解码；base64 节点 URI 列表会给出明确错误。
 - 响应体有大小上限，默认 20 MiB。
@@ -148,13 +149,17 @@ YAML (unicode emoji restored)
 
 分组：
 
-- `region`：主选择组 + 全局自动组 + 全局故障转移组 + 每地区 select 组。
+- `region`：主选择组 + 本地网络组 + 全局自动组 + 全局故障转移组 + 每地区 select 组。
 - `region_auto`：与 `region` 类似，但每地区为 `url-test`。
-- `global`：仅主选择组、全局自动组、故障转移组。
+- `global`：仅主选择组、本地网络组、全局自动组、故障转移组。
+
+`🏠 本地网络` 组只包含 `DIRECT`，内置的 `DOMAIN-SUFFIX,local/lan/home.arpa/internal/localdomain`、私有 IPv4 CIDR、IPv6 ULA/link-local 规则都指向它，确保本地流量不会因为主选择组切换而误走代理。主选择组 `🚀 节点选择` 的默认项是 `🏠 本地网络`，因此新导入的配置默认直连，避免在用户未确认时静默代理全部流量。
+
+`DST-PORT,22` 默认也指向 `🏠 本地网络`。很多机场节点阻断出站 TCP 22，SSH 走代理会直接连接失败；需要 SSH over proxy 的用户可以用自定义规则覆盖。内置规则还保留 `GEOIP,CN,DIRECT`，中国目标不经过机场节点。
 
 地区组节点按延迟升序排列；Clash 的 `select` 组默认选第一项，因此默认节点是该地区延迟最低的节点。
 
-空结果不会返回 503，而是生成一个仅含 `DIRECT` 的合法兜底配置并附带警告，避免客户端因为 503 清空 profile。
+空结果不会返回 503，而是生成一个仅含 `DIRECT` 与本地网络组的合法兜底配置并附带警告，避免客户端因为 503 清空 profile。
 
 ## 6. 并发与一致性
 
@@ -172,6 +177,7 @@ YAML (unicode emoji restored)
 - CSP、X-Frame-Options、nosniff、no-referrer。
 - 日志隐藏订阅 token 和查询参数。
 - 数据目录和文件权限收紧。
+- 拉取代理 URL 可能包含账号密码，和订阅 token 一样只写入 `0600` 的 `state.json` 与备份文件，不写入日志。
 - 不内置 TLS，公网部署依赖反向代理。
 - 单用户本地应用，不做多租户隔离。
 
