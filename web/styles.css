@@ -776,8 +776,9 @@ details.advanced[open] summary { margin-bottom: 12px; }
   pointer-events: none;
   box-shadow: inset 0 0 80px rgba(0,0,0,.5);
 }
-.holo-head { position: relative; z-index: 2; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 14px 16px 6px; }
-.holo-head-copy { min-width: 0; }
+.holo-head { position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 16px 16px 14px; background: linear-gradient(180deg, rgba(8,26,48,.34), transparent); }
+.holo-head::after { content: ""; position: absolute; right: 16px; bottom: 0; left: 16px; height: 1px; background: linear-gradient(90deg, transparent, rgba(56,189,248,.32), transparent); }
+.holo-head-copy { min-width: 0; flex: 1; }
 .holo-kicker { display: flex; align-items: center; gap: 6px; color: #7dd3fc; font-family: var(--mono); font-size: 8px; letter-spacing: .16em; text-transform: uppercase; }
 .holo-kicker em { color: #367a9f; font-style: normal; }
 .holo-led { width: 5px; height: 5px; flex: 0 0 5px; border-radius: 50%; background: #5fffe0; box-shadow: 0 0 10px #5fffe0; animation: holo-blink 2.4s ease-in-out infinite; }
@@ -788,9 +789,9 @@ details.advanced[open] summary { margin-bottom: 12px; }
 .holo-telemetry small { display: block; color: #4f7c97; font-family: var(--mono); font-size: 7px; letter-spacing: .12em; }
 .holo-telemetry b { display: block; margin-top: 1px; color: #bff6ff; font-family: var(--mono); font-size: 16px; font-weight: 500; text-shadow: 0 0 14px rgba(56,189,248,.5); }
 .holo-telemetry b i { margin-left: 1px; color: #6c99b4; font-size: 8px; font-style: normal; }
-.holo-stage { position: relative; z-index: 2; padding: 0 10px 8px; }
+.holo-stage { position: relative; z-index: 2; padding: 12px 16px 8px; }
 .holo-frame { position: relative; overflow: hidden; border: 1px solid rgba(56,189,248,.13); border-radius: 8px; background: rgba(2,10,20,.35); box-shadow: inset 0 0 42px rgba(14,165,233,.06); }
-.holo-map { display: block; width: 100%; height: clamp(230px, 29vw, 380px); }
+.holo-map { display: block; width: 100%; height: clamp(240px, 30vw, 400px); }
 .holo-grid line { stroke: rgba(80,170,220,.1); stroke-width: .6; }
 .holo-grid .holo-equator { stroke: rgba(56,189,248,.2); stroke-dasharray: 2 6; }
 .holo-grid .holo-meridian { stroke: rgba(56,189,248,.14); stroke-dasharray: 2 6; }
@@ -822,7 +823,7 @@ details.advanced[open] summary { margin-bottom: 12px; }
 .holo-corner.bl { bottom: -1px; left: -1px; border-bottom: 1px solid; border-left: 1px solid; }
 .holo-corner.br { right: -1px; bottom: -1px; border-right: 1px solid; border-bottom: 1px solid; }
 .holo-scanline { position: absolute; z-index: 2; inset: 0; pointer-events: none; background: linear-gradient(180deg, transparent 0%, rgba(56,189,248,.03) 44%, rgba(125,211,252,.13) 50%, rgba(56,189,248,.03) 56%, transparent 100%); transform: translateY(-100%); animation: holo-scan 8s linear infinite; mix-blend-mode: screen; }
-.holo-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 11px; padding: 7px 9px 4px; color: #4f7e99; font-family: var(--mono); font-size: 7.5px; letter-spacing: .08em; }
+.holo-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 11px; padding: 7px 2px 4px; color: #4f7e99; font-family: var(--mono); font-size: 7.5px; letter-spacing: .08em; }
 .holo-legend-title { color: #7dd3fc; }
 .holo-legend span { display: inline-flex; align-items: center; gap: 4px; }
 .holo-legend i { width: 5px; height: 5px; border-radius: 50%; box-shadow: 0 0 6px currentColor; }
@@ -931,7 +932,7 @@ details.advanced[open] summary { margin-bottom: 12px; }
   .report-region-row { grid-template-columns: minmax(80px, 1fr) minmax(40px, .7fr) 70px; }
   .holo-map { height: 215px; }
   .holo-head { padding-inline: 13px; }
-  .holo-stage { padding-inline: 6px; }
+  .holo-stage { padding-inline: 10px; }
   .rule-lab-stats .rule-lab-verdict { grid-column: 1 / -1; }
   .rule-lab-section-head { align-items: flex-start; flex-direction: column; gap: 3px; }
   .toast-root { right: 12px; bottom: 80px; }
