@@ -59,7 +59,7 @@ go run -mod=vendor ./cmd/clashrev
 
 ### Docker
 
-已发布 `linux/amd64` / `linux/arm64` 多架构镜像，可直接拉取运行：
+已发布 `linux/amd64` / `linux/arm64` 多架构镜像，`latest` 跟随 `main` 分支自动更新（发布前会先跑单元测试）：
 
 ```bash
 docker pull cx9788/clashrev:latest
@@ -67,7 +67,13 @@ docker compose up -d
 # 打开 http://127.0.0.1:8787
 ```
 
-需要本地改代码时仍可自行构建：`docker compose up -d --build`。发布标签包括 `latest`、`<主>.<次>` 与完整版本号（如 `0.1`、`0.1.0`）。
+需要固定版本时使用语义化标签（如 `0.1`、`0.1.0`），这类标签只在推送 `v*` 标签时产出。已部署的机器更新到最新：
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+需要本地改代码时仍可自行构建：`docker compose up -d --build`。
 
 Compose 默认使用名为 `clashrev-data` 的数据卷，并把面板端口发布到宿主机 `8787`。需要给远程客户端提供订阅时，建议只通过反向代理暴露 `/sub/`，不要直接公开控制台。
 

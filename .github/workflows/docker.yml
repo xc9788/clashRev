@@ -1,9 +1,11 @@
 name: docker
 
-# 推 v* 标签时自动构建多架构镜像并推送到 Docker Hub；
-# 也可以在 Actions 页面手动触发（workflow_dispatch）发一版 latest。
+# 合并进 main 即自动更新 latest；推送 v* 标签额外产出语义化版本号。
+# 也可以在 Actions 页面手动触发（workflow_dispatch）。
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -11,11 +13,38 @@ on:
 permissions:
   contents: read
 
+# 同一引用上的新构建取消旧构建；标签发布保留，避免打断正式版本。
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
 jobs:
-  publish:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: true
+      - name: Test
+        run: go test -mod=vendor ./...
+
+  publish:
+    # 先跑单元测试，测试不通过不发布 latest，避免坏代码顶掉线上镜像。
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 计算镜像版本号
+        id: ver
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
 
       # arm64 通过 QEMU 模拟，产出 amd64/arm64 双架构镜像。
       - uses: docker/setup-qemu-action@v3
@@ -41,7 +70,7 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           build-args: |
-            VERSION=${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
+            VERSION=${{ steps.ver.outputs.version }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
