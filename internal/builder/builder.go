@@ -371,14 +371,7 @@ func buildRules(profile model.Profile, hasNodes bool) []string {
 		}
 	}
 	if len(custom) == 0 {
-		custom = []string{
-			"DOMAIN-SUFFIX,local,DIRECT",
-			"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
-			"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
-			"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
-			"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
-			"GEOIP,CN,DIRECT",
-		}
+		custom = defaultRuleBase()
 	}
 	custom = append(custom, "MATCH,"+matchTarget)
 	return custom
@@ -620,15 +613,23 @@ func ValidateProfile(profile model.Profile) error {
 	return nil
 }
 
-// DefaultRules returns a copy of the built-in rule list for the UI.
-func DefaultRules() []string {
+// defaultRuleBase is the built-in direct/geo rule list shared by generated
+// profiles and the UI. 100.64.0.0/10 covers CGNAT, which is also the range
+// Tailscale hands out, so panel/subscription fetches over a tailnet stay
+// direct instead of being sent to a remote proxy (which answers 502).
+func defaultRuleBase() []string {
 	return []string{
 		"DOMAIN-SUFFIX,local,DIRECT",
 		"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
 		"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+		"IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
 		"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
 		"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
 		"GEOIP,CN,DIRECT",
-		"MATCH,🚀 节点选择",
 	}
+}
+
+// DefaultRules returns a copy of the built-in rule list for the UI.
+func DefaultRules() []string {
+	return append(defaultRuleBase(), "MATCH,"+groupMain)
 }
