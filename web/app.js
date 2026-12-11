@@ -192,6 +192,9 @@
     })(),
     healthRun: null,
     proxyStats: null,
+    proxyGroups: [],
+    proxyGroupName: "",
+    proxyGroupTesting: false,
     proxyLogs: [],
     proxyLoading: false,
     proxyFilters: { user: "", status: "", q: "" },
@@ -214,6 +217,10 @@
     const hash = location.hash.replace(/^#/, "");
     if (TABS.includes(hash)) state.tab = hash;
     await boot();
+    if (state.tab === "proxy") {
+      loadProxyMonitor({ silent: true });
+      loadProxyGroups({ silent: true });
+    }
     state.pollTimer = window.setInterval(() => {
       if (!document.hidden && !state.modalOpen && !$("#login-screen:not([hidden])")) {
         loadData({ silent: true });
@@ -425,6 +432,10 @@
           if (modal) modal.scrollTop = scrollTop;
         }
       }
+      if (event.target.matches("[data-proxy-group-select]")) {
+        state.proxyGroupName = event.target.value;
+        renderProxyGroups();
+      }
       if (event.target.matches("[data-proxy-profile]")) {
         updateProxySettings({ profile_id: event.target.value }, "代理出口订阅已切换");
       }
@@ -462,6 +473,7 @@
     }
     if (tab === "proxy") {
       loadProxyMonitor({ silent: false });
+      loadProxyGroups({ silent: false });
     }
   }
 
@@ -706,10 +718,118 @@
       </section>`;
   }
 
+  function proxyGroupsTemplate() {
+    return `<section class="panel proxy-group-panel">
+      <div class="panel-head">
+        <div><h3>节点选择</h3><p>与 Clash 客户端一致：选择策略组和组内节点，支持整组测速</p></div>
+        <div class="core-actions">
+          <button class="btn btn-small" data-action="refresh-proxy-groups" type="button">${ICONS.refresh} 刷新</button>
+        </div>
+      </div>
+      <div class="panel-body" id="proxy-group-body">${proxyGroupBodyTemplate()}</div>
+    </section>`;
+  }
+
+  function proxyGroupBodyTemplate() {
+    const groups = state.proxyGroups || [];
+    if (!groups.length) {
+      return `<p class="form-note">${state.data?.core?.running ? "正在读取内核策略组…" : "内核未运行，暂无策略组。"}</p>`;
+    }
+    let group = groups.find((item) => item.name === state.proxyGroupName);
+    if (!group) group = groups.find((item) => item.name === "🚀 节点选择") || groups[0];
+    const typeLabels = { Selector: "手动选择", URLTest: "自动测速", Fallback: "故障转移", LoadBalance: "负载均衡", Relay: "链式代理" };
+    const typeLabel = typeLabels[group.type] || group.type;
+    const selectable = group.type === "Selector";
+    const rows = (group.nodes || []).map((node) => {
+      const active = node.name === group.now;
+      const delay = node.delay > 0 ? `${node.delay} ms` : "—";
+      const delayClass = node.delay > 0 ? latencyBand(node.delay) : "";
+      return `<tr class="${active ? "is-current" : ""}">
+        <td><span class="node-name">${esc(node.name)}</span>${active ? `<span class="badge ok">当前</span>` : ""}</td>
+        <td class="mono">${esc(node.type || "—")}</td>
+        <td class="latency ${delayClass}">${delay}</td>
+        <td><span class="badge ${node.alive ? "ok" : "disabled"}">${node.alive ? "可用" : "未知"}</span></td>
+        <td>${selectable ? `<button class="btn btn-small ${active ? "btn-ghost" : "btn-soft"}" data-action="select-proxy-node" data-group="${escAttr(group.name)}" data-node="${escAttr(node.name)}" type="button" ${active ? "disabled" : ""}>${active ? "已选择" : "选择"}</button>` : `<span class="form-note">自动</span>`}</td>
+      </tr>`;
+    }).join("");
+    return `
+      <div class="proxy-group-toolbar">
+        <select data-proxy-group-select aria-label="选择策略组">
+          ${groups.map((item) => `<option value="${escAttr(item.name)}" ${item.name === group.name ? "selected" : ""}>${esc(item.name)} · ${esc(typeLabels[item.type] || item.type)}</option>`).join("")}
+        </select>
+        <span class="badge blue">${esc(typeLabel)}</span>
+        <span class="proxy-group-now">当前：<b>${esc(group.now || "—")}</b></span>
+        <button class="btn btn-small" data-action="test-proxy-group" data-group="${escAttr(group.name)}" type="button" ${state.proxyGroupTesting ? "disabled" : ""}>${state.proxyGroupTesting ? "测速中…" : `${ICONS.pulse} 本组测速`}</button>
+      </div>
+      <div class="node-table-wrap proxy-group-table-wrap">
+        <table class="node-table proxy-group-table">
+          <thead><tr><th>节点</th><th>类型</th><th>延迟</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="5" class="table-empty">该组暂无节点</td></tr>`}</tbody>
+        </table>
+      </div>
+      <p class="form-note">${selectable ? "手动选择组默认使用列表第一项；切换后立即写入内核。" : "自动测速/故障转移/负载均衡组由内核自动选择，不能手动切换；测速结果仅用于观察。"}</p>`;
+  }
+
+  function renderProxyGroups() {
+    const target = $("#proxy-group-body");
+    if (target) target.innerHTML = proxyGroupBodyTemplate();
+  }
+
+  async function loadProxyGroups({ silent = false } = {}) {
+    try {
+      const data = await api("/api/proxy/groups");
+      state.proxyGroups = data.groups || [];
+      if (!state.proxyGroups.some((item) => item.name === state.proxyGroupName)) {
+        state.proxyGroupName = state.proxyGroups.find((item) => item.name === "🚀 节点选择")?.name || state.proxyGroups[0]?.name || "";
+      }
+      if (state.tab === "proxy") renderProxyGroups();
+    } catch (error) {
+      if (error instanceof UnauthorizedError) {
+        handleUnauthorized();
+        return;
+      }
+      if (!silent) toast(error.message, "error");
+      state.proxyGroups = [];
+      if (state.tab === "proxy") renderProxyGroups();
+    }
+  }
+
+  async function selectProxyNode(group, node) {
+    try {
+      await api(`/api/proxy/groups/${encodeURIComponent(group)}`, { method: "PUT", body: { node } });
+      toast(`已切换到「${node}」`, "success");
+      await loadProxyGroups({ silent: true });
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+
+  async function testProxyGroup(group) {
+    state.proxyGroupTesting = true;
+    renderProxyGroups();
+    try {
+      const data = await api(`/api/proxy/groups/${encodeURIComponent(group)}/test`, { method: "POST" });
+      const delays = data.delays || {};
+      const current = (state.proxyGroups || []).find((item) => item.name === group);
+      if (current) {
+        current.nodes = (current.nodes || []).map((node) => ({ ...node, delay: delays[node.name] || 0 }));
+      }
+      toast("本组测速完成", "success");
+      renderProxyGroups();
+      await loadProxyGroups({ silent: true });
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      state.proxyGroupTesting = false;
+      renderProxyGroups();
+    }
+  }
+
   function proxyTemplate() {
     return `
       ${corePanelTemplate()}
       ${proxySettingsTemplate()}
+      ${proxyGroupsTemplate()}
       <section class="panel proxy-traffic-panel">
         <div class="panel-head">
           <div><h3>实时流量</h3><p>每秒采样 · 上行 / 下行 / 当前连接数</p></div>
@@ -887,6 +1007,7 @@
       await loadData({ silent: true });
       if (state.tab === "proxy") renderApp();
       loadProxyMonitor({ silent: true });
+      loadProxyGroups({ silent: true });
     } catch (error) {
       toast(error.message, "error");
       await loadData({ silent: true });
@@ -3939,6 +4060,18 @@
     if (action === "core-upgrade") {
       await runCoreAction("/api/core/upgrade", "已开始升级 mihomo，完成后内核会自动重启");
       window.setTimeout(() => loadData({ silent: true }), 2000);
+      return;
+    }
+    if (action === "refresh-proxy-groups") {
+      await loadProxyGroups({ silent: false });
+      return;
+    }
+    if (action === "test-proxy-group") {
+      await testProxyGroup(target.dataset.group);
+      return;
+    }
+    if (action === "select-proxy-node") {
+      await selectProxyNode(target.dataset.group, target.dataset.node);
       return;
     }
     if (action === "set-proxy-mode") {

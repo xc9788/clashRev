@@ -58,6 +58,9 @@ func New(cfg config.Config, svc *service.Service, logger *slog.Logger, assets fs
 	mux.HandleFunc("GET /api/proxy/settings", s.handleProxySettings)
 	mux.HandleFunc("PUT /api/proxy/settings", s.handleUpdateProxySettings)
 	mux.HandleFunc("GET /api/proxy/stats", s.handleProxyStats)
+	mux.HandleFunc("GET /api/proxy/groups", s.handleProxyGroups)
+	mux.HandleFunc("PUT /api/proxy/groups/{name}", s.handleSelectProxyNode)
+	mux.HandleFunc("POST /api/proxy/groups/{name}/test", s.handleTestProxyGroup)
 	mux.HandleFunc("GET /api/proxy/logs", s.handleProxyLogs)
 	mux.HandleFunc("DELETE /api/proxy/logs", s.handleClearProxyLogs)
 	mux.HandleFunc("GET /api/proxy/users", s.handleProxyUsers)
@@ -205,6 +208,45 @@ func (s *Server) handleUpdateProxySettings(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"proxy": settings})
+}
+
+func (s *Server) handleProxyGroups(w http.ResponseWriter, r *http.Request) {
+	groups, err := s.svc.ProxyGroups(r.Context())
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "proxy_groups", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"groups": groups})
+}
+
+func (s *Server) handleSelectProxyNode(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Node string `json:"node"`
+	}
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	if strings.TrimSpace(input.Node) == "" {
+		writeError(w, http.StatusBadRequest, "invalid", "node 不能为空")
+		return
+	}
+	if err := s.svc.SelectProxyNode(r.Context(), r.PathValue("name"), input.Node); err != nil {
+		writeError(w, http.StatusBadGateway, "proxy_select", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleTestProxyGroup(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 70*time.Second)
+	defer cancel()
+	delays, err := s.svc.TestProxyGroup(ctx, r.PathValue("name"))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "proxy_test", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"delays": delays})
 }
 
 func (s *Server) handleProxyStats(w http.ResponseWriter, r *http.Request) {

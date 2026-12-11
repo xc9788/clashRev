@@ -1346,3 +1346,16 @@ details.advanced[open] summary { margin-bottom: 12px; }
   .proxy-traffic-head { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .proxy-settings-panel, .proxy-traffic-panel, .proxy-log-panel { margin-top: 14px; }
+
+/* Proxy group/node selector */
+.proxy-group-panel { margin-top: 14px; }
+.proxy-group-toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.proxy-group-toolbar select { min-width: 260px; max-width: 420px; }
+.proxy-group-now { color: var(--muted); font-size: 11px; }
+.proxy-group-now b { color: var(--text); font-weight: 500; }
+.proxy-group-table-wrap { max-height: 360px; overflow: auto; }
+.proxy-group-table tr.is-current td { background: rgba(70,227,177,.045); }
+.proxy-group-table td:first-child .badge { margin-left: 8px; }
+@media (max-width: 760px) {
+  .proxy-group-toolbar select { min-width: 0; width: 100%; max-width: none; }
+}
