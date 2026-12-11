@@ -118,7 +118,7 @@ func New(opts Options, logger *slog.Logger) *Server {
 		logger = slog.Default()
 	}
 	if opts.UpstreamAddr == "" {
-		opts.UpstreamAddr = "127.0.0.1:18788"
+		opts.UpstreamAddr = "127.0.0.1:18786"
 	}
 	return &Server{opts: opts, log: logger, conns: map[net.Conn]struct{}{}}
 }

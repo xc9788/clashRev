@@ -147,9 +147,9 @@ candidate{ fingerprint, proxy map }
 
 ## 4.1 外部内核与代理网关
 
-- `internal/core.Manager` 管理 mihomo 子进程：写入 `data/mihomo/config.yaml`，注入 `mixed-port=18788`、`bind-address=127.0.0.1`、随机控制器端口和 secret。
-- `internal/gateway.Server` 独占公开端口 `18787`，认证并统计流量后转发到 `127.0.0.1:18788`。内核重启/升级不会解绑公开端口，新连接在内核恢复后继续。
-- 控制台端口（默认 `8787`）与代理端口（默认 `18787`，可在 `18787-18797` 间切换）相互独立；mihomo 内部端口默认 `18788` 仅监听回环。
+- `internal/core.Manager` 管理 mihomo 子进程：写入 `data/mihomo/config.yaml`，注入 `mixed-port=18786`、`bind-address=127.0.0.1`、随机控制器端口和 secret。
+- `internal/gateway.Server` 独占公开端口 `18787`，认证并统计流量后转发到 `127.0.0.1:18786`。内核重启/升级不会解绑公开端口，新连接在内核恢复后继续。
+- 控制台端口（默认 `8787`）与代理端口（默认 `18787`，可在 `18787-18797` 间切换）相互独立；mihomo 内部端口默认 `18786` 仅监听回环。
 - 选择 `CLASHREV_CORE_PROFILE` 指定的配置；为空时使用第一个启用的输出配置。
 - 配置变化、订阅刷新、GEO 更新完成后通过控制器 `PUT /configs` 热重载；失败则重启内核进程。
 - 代理账号存储在 `state.json`，密码为加盐 SHA-256；网关按连接双向字节累计配额，账号停用/配额用尽/删除时断开现有连接。

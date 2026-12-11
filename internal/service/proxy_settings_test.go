@@ -11,13 +11,13 @@ import (
 
 func TestUpdateProxySettingsRejectsInternalPort(t *testing.T) {
 	s := &Service{
-		cfg:     config.Config{CoreMixedPort: 18787, CoreInternalPort: 18788, CoreMode: model.ProxyModeRule},
+		cfg:     config.Config{CoreMixedPort: 18787, CoreInternalPort: 18786, CoreMode: model.ProxyModeRule},
 		core:    &core.Manager{},
-		gateway: gateway.New(gateway.Options{ListenAddr: "127.0.0.1:0", UpstreamAddr: "127.0.0.1:18788"}, nil),
+		gateway: gateway.New(gateway.Options{ListenAddr: "127.0.0.1:0", UpstreamAddr: "127.0.0.1:18786"}, nil),
 		state:   model.State{Proxy: model.ProxySettings{Port: 18787, Mode: model.ProxyModeRule}},
 	}
-	port := 18788
+	port := 18786
 	if _, err := s.UpdateProxySettings(ProxySettingsInput{Port: &port}); err == nil {
-		t.Fatal("expected 18788 to be rejected")
+		t.Fatal("expected 18786 to be rejected")
 	}
 }

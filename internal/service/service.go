@@ -119,7 +119,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 		s.state.Proxy.Port = cfg.CoreMixedPort
 		proxyChanged = true
 	}
-	if s.state.Proxy.Port < model.ProxyPortMin || s.state.Proxy.Port > model.ProxyPortMax || s.state.Proxy.Port == 18788 || s.state.Proxy.Port == cfg.CoreInternalPort {
+	if s.state.Proxy.Port < model.ProxyPortMin || s.state.Proxy.Port > model.ProxyPortMax || s.state.Proxy.Port == cfg.CoreInternalPort {
 		s.state.Proxy.Port = cfg.CoreMixedPort
 		proxyChanged = true
 	}
