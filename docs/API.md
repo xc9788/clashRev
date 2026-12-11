@@ -365,6 +365,52 @@ Content-Type: application/json
 
 字段均可省略；端口限制为连续的 `18787-18797`。mihomo 内部端口默认 `18786`，不会占用该范围。修改出口订阅或模式会热重启内核，修改端口会先绑定新端口再关闭旧端口；端口启动失败时保留原监听。Docker Compose 已发布整个 `18787-18797` 端口段，无需重建容器。
 
+### 策略组与节点选择
+
+```http
+GET /api/proxy/groups
+```
+
+返回内核当前策略组：
+
+```json
+{
+  "groups": [
+    {
+      "name": "🚀 节点选择",
+      "type": "Selector",
+      "now": "♻️ 自动选择",
+      "all": ["♻️ 自动选择", "🇭🇰 香港", "DIRECT"],
+      "nodes": [
+        {"name": "♻️ 自动选择", "type": "URLTest", "alive": true},
+        {"name": "🇭🇰 香港", "type": "Selector", "alive": true}
+      ]
+    }
+  ]
+}
+```
+
+`Selector` 组的 `now` 是当前选择，默认使用列表第一项；`URLTest` / `Fallback` / `LoadBalance` 由内核自动选择。
+
+```http
+PUT /api/proxy/groups/{name}
+Content-Type: application/json
+
+{"node": "🇭🇰 香港"}
+```
+
+仅 `Selector` 组支持手动切换。
+
+```http
+POST /api/proxy/groups/{name}/test
+```
+
+对整组节点并发测速，返回：
+
+```json
+{"delays": {"🇭🇰 香港": 123, "🇯🇵 日本": 0}}
+```
+
 ### 实时流量
 
 ```http
