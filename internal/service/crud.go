@@ -287,6 +287,7 @@ type ProfileInput struct {
 	GroupBy           []string            `json:"group_by"`
 	GroupType         string              `json:"group_type"`
 	CustomGroups      []model.CustomGroup `json:"custom_groups"`
+	ManualGroups      []model.ManualGroup `json:"manual_groups"`
 	OnlyAlive         *bool               `json:"only_alive,omitempty"`
 	AllowUnverified   bool                `json:"allow_unverified"`
 	Sort              string              `json:"sort"`
@@ -413,6 +414,26 @@ func (s *Service) normalizeProfile(base model.Profile, input ProfileInput, creat
 	}
 	if len(profile.CustomGroups) == 0 {
 		profile.CustomGroups = nil
+	}
+	// Manual groups are created from the preview UI. A nil field means the
+	// caller predates the feature (or only edits unrelated fields), so the
+	// existing curated groups are preserved instead of silently dropped. An
+	// explicit empty array clears them.
+	if input.ManualGroups != nil || create {
+		manualGroups := make([]model.ManualGroup, 0, len(input.ManualGroups))
+		for _, raw := range input.ManualGroups {
+			group := builder.NormalizeManualGroup(raw)
+			if group.Name == "" && !group.All && len(group.Keywords) == 0 && group.Pattern == "" &&
+				len(group.Regions) == 0 && len(group.Protocols) == 0 && len(group.SourceIDs) == 0 &&
+				len(group.IncludeNodes) == 0 && len(group.ExcludeNodes) == 0 {
+				continue
+			}
+			manualGroups = append(manualGroups, group)
+		}
+		profile.ManualGroups = manualGroups
+		if len(profile.ManualGroups) == 0 {
+			profile.ManualGroups = nil
+		}
 	}
 	profile.NormalizeGrouping()
 

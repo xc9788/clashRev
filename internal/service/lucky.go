@@ -85,6 +85,7 @@ func (s *Service) buildLuckySubscription(profile model.Profile, subscription *Su
 	luckyProfile.GroupMode = model.GroupGlobal
 	luckyProfile.GroupType = model.GroupTypeSelect
 	luckyProfile.CustomGroups = nil
+	luckyProfile.ManualGroups = nil
 	luckyProfile.Sort = model.SortLatency
 	luckyProfile.OnlyAlive = true
 	luckyProfile.AllowUnverified = false

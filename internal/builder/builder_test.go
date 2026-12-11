@@ -509,6 +509,214 @@ func TestBuildCustomGroups(t *testing.T) {
 	}
 }
 
+func TestBuildManualGroups(t *testing.T) {
+	hk := node("🇭🇰 香港 01", "ss", "hk.example.com", 443, true, 30, "HK")
+	jp := node("🇯🇵 日本 AI 01", "vmess", "jp.example.com", 443, true, 20, "JP")
+	us := node("🇺🇸 美国 专线 01", "trojan", "us.example.com", 443, true, 40, "US")
+	profile := model.Profile{
+		OnlyAlive: true,
+		GroupBy:   []string{model.GroupByRegion},
+		GroupType: model.GroupTypeSelect,
+		ManualGroups: []model.ManualGroup{
+			{Name: "AI 服务", Type: model.GroupTypeURLTest, Keywords: []string{"AI", "专线", "ai"}},
+			{Name: "亚洲", Regions: []string{"HK", "JP"}},
+			{Name: "已下线", Keywords: []string{"不存在的关键字"}},
+		},
+	}
+	result, err := Build(profile, []model.Node{hk, jp, us})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc outputConfig
+	if err := yaml.Unmarshal(result.YAML, &doc); err != nil {
+		t.Fatal(err)
+	}
+	groups := map[string]outputGroup{}
+	for _, group := range doc.ProxyGroups {
+		groups[group.Name] = group
+	}
+	if got := groups["AI 服务"].Proxies; !slices.Equal(got, []string{jp.Name, us.Name}) {
+		t.Fatalf("AI 服务 proxies=%v", got)
+	}
+	if groups["AI 服务"].Type != model.GroupTypeURLTest || groups["AI 服务"].URL == "" {
+		t.Fatalf("AI 服务 type=%q url=%q", groups["AI 服务"].Type, groups["AI 服务"].URL)
+	}
+	// Manual groups may overlap: a node can appear in multiple curated groups
+	// and still remains in its region group.
+	if got := groups["亚洲"].Proxies; !slices.Equal(got, []string{jp.Name, hk.Name}) {
+		t.Fatalf("亚洲 proxies=%v", got)
+	}
+	if got := groups["🇯🇵 日本"].Proxies; !slices.Equal(got, []string{jp.Name}) {
+		t.Fatalf("region proxies=%v", got)
+	}
+	if _, ok := groups["已下线"]; ok {
+		t.Fatal("manual group with no available node should be skipped")
+	}
+	warnings := strings.Join(result.Warnings, "\n")
+	if !strings.Contains(warnings, "已下线") || !strings.Contains(warnings, "没有匹配到节点") {
+		t.Fatalf("warnings=%v", result.Warnings)
+	}
+	manualSummary := false
+	for _, summary := range result.Groups {
+		if summary.Name == "AI 服务" && summary.Dimension == "manual" {
+			manualSummary = true
+		}
+	}
+	if !manualSummary {
+		t.Fatalf("manual group summary missing: %#v", result.Groups)
+	}
+}
+
+func TestBuildManualGroupRulesRefreshMembership(t *testing.T) {
+	jpAI := node("🇯🇵 日本 AI 01", "vmess", "jp1.example.com", 443, true, 20, "JP")
+	jpAI2 := node("🇯🇵 日本 AI 02", "vmess", "jp2.example.com", 443, true, 25, "JP")
+	usPinned := node("🇺🇸 美国 手工 01", "trojan", "us.example.com", 443, true, 40, "US")
+	hk := node("🇭🇰 香港 01", "ss", "hk.example.com", 443, true, 30, "HK")
+	profile := model.Profile{
+		OnlyAlive: true,
+		GroupBy:   []string{},
+		ManualGroups: []model.ManualGroup{
+			{
+				Name:         "AI 精选",
+				Keywords:     []string{"AI"},
+				Exclude:      []string{"实验"},
+				IncludeNodes: []string{usPinned.Name},
+				ExcludeNodes: []string{jpAI2.Name},
+			},
+		},
+	}
+	first, err := Build(profile, []model.Node{jpAI, jpAI2, usPinned, hk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := findGroup(t, first, "AI 精选")
+	if got := group.Nodes; !slices.Equal(got, []string{jpAI.Name, usPinned.Name}) {
+		t.Fatalf("proxies=%v", got)
+	}
+
+	// A source refresh adds a new matching node and removes nothing: the same
+	// rule re-evaluates and the new node joins without editing the profile.
+	jpAI3 := node("🇯🇵 日本 AI 03", "vmess", "jp3.example.com", 443, true, 15, "JP")
+	second, err := Build(profile, []model.Node{jpAI, jpAI2, jpAI3, usPinned, hk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group = findGroup(t, second, "AI 精选")
+	if got := group.Nodes; !slices.Equal(got, []string{jpAI3.Name, jpAI.Name, usPinned.Name}) {
+		t.Fatalf("refreshed proxies=%v", got)
+	}
+	if slices.Contains(group.Nodes, jpAI2.Name) || slices.Contains(group.Nodes, hk.Name) {
+		t.Fatalf("excluded nodes leaked into group: %v", group.Nodes)
+	}
+}
+
+func findGroup(t *testing.T, result *model.BuildResult, name string) model.GroupSummary {
+	t.Helper()
+	for _, group := range result.Groups {
+		if group.Name == name {
+			return group
+		}
+	}
+	t.Fatalf("group %q not found: %#v", name, result.Groups)
+	return model.GroupSummary{}
+}
+
+func TestBuildManualGroupCombinedSelectors(t *testing.T) {
+	usAI := node("🇺🇸 美国 AI 01", "ss", "us1.example.com", 443, true, 20, "US")
+	usAI.SourceID, usAI.SourceName = "s-one", "机场 A"
+	usAI2 := node("🇺🇸 美国 AI 02", "ss", "us2.example.com", 443, true, 25, "US")
+	usAI2.SourceID, usAI2.SourceName = "s-two", "机场 B"
+	hkAI := node("🇭🇰 香港 AI 01", "ss", "hk.example.com", 443, true, 30, "HK")
+	hkAI.SourceID, hkAI.SourceName = "s-one", "机场 A"
+	usVmess := node("🇺🇸 美国 AI 03", "vmess", "us3.example.com", 443, true, 35, "US")
+	usVmess.SourceID, usVmess.SourceName = "s-one", "机场 A"
+	profile := model.Profile{
+		OnlyAlive: true,
+		GroupBy:   []string{},
+		ManualGroups: []model.ManualGroup{{
+			Name:      "美国 SS AI",
+			Keywords:  []string{"AI"},
+			Pattern:   "(?i)ai",
+			Regions:   []string{"US"},
+			Protocols: []string{"ss"},
+			SourceIDs: []string{"s-one"},
+		}},
+	}
+	result, err := Build(profile, []model.Node{usAI, usAI2, hkAI, usVmess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := findGroup(t, result, "美国 SS AI")
+	if got := group.Nodes; !slices.Equal(got, []string{usAI.Name}) {
+		t.Fatalf("combined selectors matched %v", got)
+	}
+}
+
+func TestBuildManualGroupAll(t *testing.T) {
+	hk := node("🇭🇰 香港 01", "ss", "hk.example.com", 443, true, 30, "HK")
+	hk.SourceID = "s-one"
+	jp := node("🇯🇵 日本 01", "ss", "jp.example.com", 443, true, 20, "JP")
+	jp.SourceID = "s-one"
+	profile := model.Profile{
+		OnlyAlive: true,
+		GroupBy:   []string{},
+		ManualGroups: []model.ManualGroup{{
+			Name:         "全部（排除香港）",
+			All:          true,
+			ExcludeNodes: []string{hk.Name},
+		}},
+	}
+	result, err := Build(profile, []model.Node{hk, jp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := findGroup(t, result, "全部（排除香港）")
+	if got := group.Nodes; !slices.Equal(got, []string{jp.Name}) {
+		t.Fatalf("all nodes with exclusion=%v", got)
+	}
+}
+
+func TestBuildManualGroupPinOverridesKeywordExclusion(t *testing.T) {
+	experimental := node("🇯🇵 日本 AI 实验 01", "vmess", "jp-exp.example.com", 443, true, 20, "JP")
+	profile := model.Profile{
+		OnlyAlive: true,
+		GroupBy:   []string{},
+		ManualGroups: []model.ManualGroup{{
+			Name:         "AI 精选",
+			Keywords:     []string{"AI"},
+			Exclude:      []string{"实验"},
+			IncludeNodes: []string{experimental.Name},
+		}},
+	}
+	result, err := Build(profile, []model.Node{experimental})
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := findGroup(t, result, "AI 精选")
+	if got := group.Nodes; !slices.Equal(got, []string{experimental.Name}) {
+		t.Fatalf("pinned node should override keyword exclusion: %v", got)
+	}
+}
+
+func TestBuildManualGroupWarnsMissingNodes(t *testing.T) {
+	hk := node("🇭🇰 香港 01", "ss", "hk.example.com", 443, true, 30, "HK")
+	profile := model.Profile{
+		OnlyAlive: true,
+		GroupBy:   []string{},
+		ManualGroups: []model.ManualGroup{
+			{Name: "混选", IncludeNodes: []string{hk.Name, "已改名节点"}},
+		},
+	}
+	result, err := Build(profile, []model.Node{hk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnings := strings.Join(result.Warnings, "\n")
+	if !strings.Contains(warnings, "混选") || !strings.Contains(warnings, "1 个指定节点当前不可用") {
+		t.Fatalf("warnings=%v", result.Warnings)
+	}
+}
+
 func TestBuildCustomGroupFirstMatch(t *testing.T) {
 	nodes := []model.Node{node("🇯🇵 日本 01", "vmess", "jp.example.com", 443, true, 20, "JP")}
 	profile := model.Profile{
@@ -572,19 +780,28 @@ func TestValidateGrouping(t *testing.T) {
 		CustomGroups: []model.CustomGroup{
 			{Name: "流媒体", Pattern: "(?i)(netflix|disney)"},
 		},
+		ManualGroups: []model.ManualGroup{
+			{Name: "AI 服务", Type: model.GroupTypeURLTest, Keywords: []string{"AI", "专线"}},
+		},
 		Sort: model.SortLatency,
 	}
 	if err := ValidateProfile(valid); err != nil {
 		t.Fatalf("valid profile rejected: %v", err)
 	}
 	cases := map[string]model.Profile{
-		"bad dimension":  {GroupBy: []string{"continent"}},
-		"bad type":       {GroupBy: []string{model.GroupByRegion}, GroupType: "round-robin"},
-		"bad regex":      {GroupBy: []string{}, CustomGroups: []model.CustomGroup{{Name: "x", Pattern: "("}}},
-		"comma name":     {GroupBy: []string{}, CustomGroups: []model.CustomGroup{{Name: "a,b", Pattern: "x"}}},
-		"reserved name":  {GroupBy: []string{}, CustomGroups: []model.CustomGroup{{Name: "🇭🇰 香港", Pattern: "x"}}},
-		"duplicate name": {GroupBy: []string{}, CustomGroups: []model.CustomGroup{{Name: "x", Pattern: "a"}, {Name: "x", Pattern: "b"}}},
-		"legacy bad":     {GroupMode: "bad"},
+		"bad dimension":         {GroupBy: []string{"continent"}},
+		"bad type":              {GroupBy: []string{model.GroupByRegion}, GroupType: "round-robin"},
+		"bad regex":             {GroupBy: []string{}, CustomGroups: []model.CustomGroup{{Name: "x", Pattern: "("}}},
+		"comma name":            {GroupBy: []string{}, CustomGroups: []model.CustomGroup{{Name: "a,b", Pattern: "x"}}},
+		"reserved name":         {GroupBy: []string{}, CustomGroups: []model.CustomGroup{{Name: "🇭🇰 香港", Pattern: "x"}}},
+		"duplicate name":        {GroupBy: []string{}, CustomGroups: []model.CustomGroup{{Name: "x", Pattern: "a"}, {Name: "x", Pattern: "b"}}},
+		"manual empty rules":    {GroupBy: []string{}, ManualGroups: []model.ManualGroup{{Name: "x"}}},
+		"manual bad type":       {GroupBy: []string{}, ManualGroups: []model.ManualGroup{{Name: "x", Type: "round-robin", IncludeNodes: []string{"n"}}}},
+		"manual reserved name":  {GroupBy: []string{}, ManualGroups: []model.ManualGroup{{Name: "🇭🇰 香港", IncludeNodes: []string{"n"}}}},
+		"manual custom clash":   {GroupBy: []string{}, CustomGroups: []model.CustomGroup{{Name: "x", Pattern: "a"}}, ManualGroups: []model.ManualGroup{{Name: "x", IncludeNodes: []string{"n"}}}},
+		"manual duplicate name": {GroupBy: []string{}, ManualGroups: []model.ManualGroup{{Name: "x", IncludeNodes: []string{"a"}}, {Name: "x", IncludeNodes: []string{"b"}}}},
+		"manual bad regex":      {GroupBy: []string{}, ManualGroups: []model.ManualGroup{{Name: "x", Pattern: "("}}},
+		"legacy bad":            {GroupMode: "bad"},
 	}
 	for label, profile := range cases {
 		if err := ValidateProfile(profile); err == nil {

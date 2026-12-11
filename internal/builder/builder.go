@@ -30,6 +30,7 @@ const (
 
 	maxGroupNameRunes = 48
 	maxCustomGroups   = 20
+	maxManualGroups   = 20
 )
 
 var reservedGroupNames = map[string]struct{}{
@@ -423,6 +424,47 @@ func buildGroups(profile model.Profile, nodes []model.Node) (groupSet, error) {
 		}
 	}
 
+	if len(profile.ManualGroups) > 0 {
+		for _, raw := range profile.ManualGroups {
+			manual := normalizeManualGroup(raw)
+			name := manual.Name
+			manualType := groupType
+			if manual.Type != "" {
+				manualType = normalizedGroupType(manual.Type)
+			}
+			matcher, err := newManualGroupMatcher(manual)
+			if err != nil {
+				return set, fmt.Errorf("手动分组「%s」的匹配规则无效: %w", name, err)
+			}
+			// Manual groups are live rules, not frozen node lists: every build
+			// and every source refresh re-evaluates them, so newly added nodes
+			// that satisfy the rules join automatically. Overlapping custom or
+			// dimension groups are allowed.
+			bucket := make([]model.Node, 0, len(nodes))
+			for _, node := range nodes {
+				if matcher.matches(node) {
+					bucket = append(bucket, node)
+				}
+			}
+			if len(bucket) == 0 {
+				set.warnings = append(set.warnings, fmt.Sprintf("手动分组「%s」没有匹配到节点，已跳过", name))
+				continue
+			}
+			if missing := matcher.missingIncludes(nodes); missing > 0 {
+				set.warnings = append(set.warnings, fmt.Sprintf("手动分组「%s」有 %d 个指定节点当前不可用，已忽略", name, missing))
+			}
+			names := nodeNames(orderGroupNodes(bucket, manualType))
+			groupName := uniqueGroupName(name, usedNames)
+			group := applyGroupType(outputGroup{Name: groupName, Proxies: names}, manualType)
+			add(group, model.GroupSummary{
+				Name:      groupName,
+				Type:      group.Type,
+				Dimension: "manual",
+				Nodes:     names,
+			})
+		}
+	}
+
 	auto := outputGroup{
 		Name:      groupAuto,
 		Type:      "url-test",
@@ -533,6 +575,174 @@ func applyGroupType(group outputGroup, groupType string) outputGroup {
 		group.Lazy = true
 	}
 	return group
+}
+
+// cleanManualTerms trims, de-duplicates and optionally case-folds a selector
+// list so the same rule is stable no matter how a client spells it.
+func cleanManualTerms(values []string, transform func(string) string) []string {
+	out := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if transform != nil {
+			value = transform(value)
+		}
+		key := strings.ToLower(value)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, value)
+	}
+	return out
+}
+
+// NormalizeManualGroup trims and de-duplicates a manual group's selector
+// specification. The service uses it before persisting so API responses and
+// state files stay canonical.
+func NormalizeManualGroup(group model.ManualGroup) model.ManualGroup {
+	return normalizeManualGroup(group)
+}
+
+func normalizeManualGroup(group model.ManualGroup) model.ManualGroup {
+	group.Name = strings.TrimSpace(group.Name)
+	group.Type = strings.ToLower(strings.TrimSpace(group.Type))
+	group.Pattern = strings.TrimSpace(group.Pattern)
+	group.Keywords = cleanManualTerms(group.Keywords, nil)
+	group.Exclude = cleanManualTerms(group.Exclude, nil)
+	group.Regions = cleanManualTerms(group.Regions, strings.ToUpper)
+	group.Protocols = cleanManualTerms(group.Protocols, strings.ToLower)
+	group.SourceIDs = cleanManualTerms(group.SourceIDs, nil)
+	group.IncludeNodes = cleanManualTerms(group.IncludeNodes, nil)
+	group.ExcludeNodes = cleanManualTerms(group.ExcludeNodes, nil)
+	return group
+}
+
+func manualGroupHasRules(group model.ManualGroup) bool {
+	return len(group.Keywords) > 0 ||
+		group.Pattern != "" ||
+		len(group.Regions) > 0 ||
+		len(group.Protocols) > 0 ||
+		len(group.SourceIDs) > 0
+}
+
+type manualGroupMatcher struct {
+	group     model.ManualGroup
+	pattern   *regexp.Regexp
+	regions   map[string]struct{}
+	protocols map[string]struct{}
+	sources   map[string]struct{}
+	includes  map[string]struct{}
+	excludes  map[string]struct{}
+}
+
+func newManualGroupMatcher(group model.ManualGroup) (*manualGroupMatcher, error) {
+	matcher := &manualGroupMatcher{
+		group:     group,
+		regions:   make(map[string]struct{}, len(group.Regions)),
+		protocols: make(map[string]struct{}, len(group.Protocols)),
+		sources:   make(map[string]struct{}, len(group.SourceIDs)),
+		includes:  make(map[string]struct{}, len(group.IncludeNodes)),
+		excludes:  make(map[string]struct{}, len(group.ExcludeNodes)),
+	}
+	if group.Pattern != "" {
+		pattern, err := regexp.Compile(group.Pattern)
+		if err != nil {
+			return nil, err
+		}
+		matcher.pattern = pattern
+	}
+	for _, code := range group.Regions {
+		matcher.regions[strings.ToUpper(code)] = struct{}{}
+	}
+	for _, protocol := range group.Protocols {
+		matcher.protocols[strings.ToLower(protocol)] = struct{}{}
+	}
+	for _, sourceID := range group.SourceIDs {
+		matcher.sources[sourceID] = struct{}{}
+	}
+	for _, name := range group.IncludeNodes {
+		matcher.includes[name] = struct{}{}
+	}
+	for _, name := range group.ExcludeNodes {
+		matcher.excludes[name] = struct{}{}
+	}
+	return matcher, nil
+}
+
+func (matcher *manualGroupMatcher) matches(node model.Node) bool {
+	if _, excluded := matcher.excludes[node.Name]; excluded {
+		return false
+	}
+	// Explicit pins override keyword/rule exclusions but not the explicit
+	// ExcludeNodes list above, matching the preview checkbox semantics.
+	if _, pinned := matcher.includes[node.Name]; pinned {
+		return true
+	}
+	lowerName := strings.ToLower(node.Name)
+	for _, term := range matcher.group.Exclude {
+		if strings.Contains(lowerName, strings.ToLower(term)) {
+			return false
+		}
+	}
+	if matcher.group.All {
+		return true
+	}
+	if !manualGroupHasRules(matcher.group) {
+		return false
+	}
+	if len(matcher.group.Keywords) > 0 {
+		matched := false
+		for _, keyword := range matcher.group.Keywords {
+			if strings.Contains(lowerName, strings.ToLower(keyword)) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	if matcher.pattern != nil && !matcher.pattern.MatchString(node.Name) {
+		return false
+	}
+	if len(matcher.regions) > 0 {
+		if _, ok := matcher.regions[strings.ToUpper(node.Country.Code)]; !ok {
+			return false
+		}
+	}
+	if len(matcher.protocols) > 0 {
+		protocol, _ := node.Proxy["type"].(string)
+		if _, ok := matcher.protocols[strings.ToLower(strings.TrimSpace(protocol))]; !ok {
+			return false
+		}
+	}
+	if len(matcher.sources) > 0 {
+		if _, ok := matcher.sources[node.SourceID]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (matcher *manualGroupMatcher) missingIncludes(nodes []model.Node) int {
+	if len(matcher.includes) == 0 {
+		return 0
+	}
+	present := make(map[string]struct{}, len(nodes))
+	for _, node := range nodes {
+		present[node.Name] = struct{}{}
+	}
+	missing := 0
+	for name := range matcher.includes {
+		if _, ok := present[name]; !ok {
+			missing++
+		}
+	}
+	return missing
 }
 
 var protocolLabels = map[string]string{
@@ -900,6 +1110,46 @@ func ValidateProfile(profile model.Profile) error {
 	case "", model.SortLatency, model.SortName, model.SortSmart:
 	default:
 		return errors.New("排序方式必须是 latency、name 或 smart")
+	}
+	if len(profile.ManualGroups) > maxManualGroups {
+		return fmt.Errorf("手动分组不能超过 %d 个", maxManualGroups)
+	}
+	manualNames := make(map[string]struct{}, len(profile.ManualGroups))
+	for _, raw := range profile.ManualGroups {
+		manual := normalizeManualGroup(raw)
+		name := manual.Name
+		if name == "" {
+			return errors.New("手动分组名称不能为空")
+		}
+		if utf8.RuneCountInString(name) > 40 {
+			return fmt.Errorf("手动分组名称「%s」不能超过 40 个字符", name)
+		}
+		if strings.ContainsAny(name, ",\r\n") {
+			return fmt.Errorf("手动分组名称「%s」不能包含逗号或换行", name)
+		}
+		if _, reserved := reservedGroupNames[name]; reserved {
+			return fmt.Errorf("手动分组名称「%s」与内置或地区组重名", name)
+		}
+		if _, exists := customNames[name]; exists {
+			return fmt.Errorf("手动分组名称「%s」与自定义分组重名", name)
+		}
+		if _, exists := manualNames[name]; exists {
+			return fmt.Errorf("手动分组名称「%s」重复", name)
+		}
+		manualNames[name] = struct{}{}
+		switch manual.Type {
+		case "", model.GroupTypeSelect, model.GroupTypeURLTest, model.GroupTypeFallback, model.GroupTypeLoadBalance, model.GroupTypeSmart:
+		default:
+			return fmt.Errorf("手动分组「%s」的策略必须是 select、url-test、fallback、load-balance 或 smart", name)
+		}
+		if !manual.All && !manualGroupHasRules(manual) && len(manual.IncludeNodes) == 0 {
+			return fmt.Errorf("手动分组「%s」至少需要一条匹配规则或指定节点", name)
+		}
+		if manual.Pattern != "" {
+			if _, err := regexp.Compile(manual.Pattern); err != nil {
+				return fmt.Errorf("手动分组「%s」的正则无效: %w", name, err)
+			}
+		}
 	}
 	if profile.ClientUpdateHours < 0 || profile.ClientUpdateHours > 24*30 {
 		return errors.New("客户端更新间隔必须在 0 到 720 小时之间")
