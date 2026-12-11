@@ -39,6 +39,7 @@ type Config struct {
 	CoreEnabled        bool
 	CoreMixedPort      int
 	CoreInternalPort   int
+	CoreMode           string
 	CoreBindAddress    string
 	CoreBinary         string
 	CoreDownloadBase   string
@@ -84,6 +85,7 @@ func Load() (Config, error) {
 		CoreEnabled:        loader.boolean("CLASHREV_CORE_ENABLED", true),
 		CoreMixedPort:      loader.integer("CLASHREV_CORE_MIXED_PORT", 18787),
 		CoreInternalPort:   loader.integer("CLASHREV_CORE_INTERNAL_PORT", 18788),
+		CoreMode:           env("CLASHREV_CORE_MODE", "rule"),
 		CoreBindAddress:    env("CLASHREV_CORE_BIND_ADDRESS", "0.0.0.0"),
 		CoreBinary:         strings.TrimSpace(os.Getenv("CLASHREV_MIHOMO_BIN")),
 		CoreDownloadBase:   env("CLASHREV_MIHOMO_DOWNLOAD_BASE", "https://github.com/MetaCubeX/mihomo/releases/download"),
@@ -148,14 +150,19 @@ func (c Config) Validate() error {
 		return errors.New("CLASHREV_PUBLIC_BASE_URL must start with http:// or https://")
 	}
 	if c.CoreEnabled {
-		if c.CoreMixedPort < 1 || c.CoreMixedPort > 65535 {
-			return errors.New("CLASHREV_CORE_MIXED_PORT must be between 1 and 65535")
+		if c.CoreMixedPort < 18787 || c.CoreMixedPort > 18797 {
+			return errors.New("CLASHREV_CORE_MIXED_PORT must be between 18787 and 18797")
 		}
 		if c.CoreInternalPort < 1 || c.CoreInternalPort > 65535 {
 			return errors.New("CLASHREV_CORE_INTERNAL_PORT must be between 1 and 65535")
 		}
 		if c.CoreInternalPort == c.CoreMixedPort {
 			return errors.New("CLASHREV_CORE_INTERNAL_PORT must differ from CLASHREV_CORE_MIXED_PORT")
+		}
+		switch c.CoreMode {
+		case "rule", "global", "direct":
+		default:
+			return errors.New("CLASHREV_CORE_MODE must be rule, global or direct")
 		}
 		if strings.TrimSpace(c.CoreDownloadBase) == "" {
 			return errors.New("CLASHREV_MIHOMO_DOWNLOAD_BASE must not be empty")

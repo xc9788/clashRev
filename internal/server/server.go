@@ -22,6 +22,7 @@ import (
 	"unicode"
 
 	"clashrev/internal/config"
+	"clashrev/internal/gateway"
 	"clashrev/internal/model"
 	"clashrev/internal/service"
 )
@@ -54,6 +55,11 @@ func New(cfg config.Config, svc *service.Service, logger *slog.Logger, assets fs
 	mux.HandleFunc("POST /api/core/geo/check", s.handleCoreGeoCheck)
 	mux.HandleFunc("POST /api/core/geo/update", s.handleCoreGeoUpdate)
 	mux.HandleFunc("POST /api/core/upgrade", s.handleCoreUpgrade)
+	mux.HandleFunc("GET /api/proxy/settings", s.handleProxySettings)
+	mux.HandleFunc("PUT /api/proxy/settings", s.handleUpdateProxySettings)
+	mux.HandleFunc("GET /api/proxy/stats", s.handleProxyStats)
+	mux.HandleFunc("GET /api/proxy/logs", s.handleProxyLogs)
+	mux.HandleFunc("DELETE /api/proxy/logs", s.handleClearProxyLogs)
 	mux.HandleFunc("GET /api/proxy/users", s.handleProxyUsers)
 	mux.HandleFunc("POST /api/proxy/users", s.handleCreateProxyUser)
 	mux.HandleFunc("PUT /api/proxy/users/{username}", s.handleUpdateProxyUser)
@@ -181,6 +187,43 @@ func (s *Server) handleCoreUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"core": s.svc.CoreStatus()})
+}
+
+func (s *Server) handleProxySettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"proxy": s.svc.ProxySettings()})
+}
+
+func (s *Server) handleUpdateProxySettings(w http.ResponseWriter, r *http.Request) {
+	var input service.ProxySettingsInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	settings, err := s.svc.UpdateProxySettings(input)
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"proxy": settings})
+}
+
+func (s *Server) handleProxyStats(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"stats": s.svc.ProxyStats()})
+}
+
+func (s *Server) handleProxyLogs(w http.ResponseWriter, r *http.Request) {
+	filter := gateway.LogFilter{
+		Limit:  queryInt(r, "limit", 200),
+		User:   strings.TrimSpace(r.URL.Query().Get("user")),
+		Status: strings.TrimSpace(r.URL.Query().Get("status")),
+		Query:  strings.TrimSpace(r.URL.Query().Get("q")),
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"logs": s.svc.ProxyLogs(filter)})
+}
+
+func (s *Server) handleClearProxyLogs(w http.ResponseWriter, r *http.Request) {
+	s.svc.ClearProxyLogs()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleProxyUsers(w http.ResponseWriter, r *http.Request) {

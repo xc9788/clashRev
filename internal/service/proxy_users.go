@@ -101,9 +101,7 @@ func (s *Service) CreateProxyUser(input ProxyUserInput) (ProxyUserView, error) {
 	s.eventLocked("info", fmt.Sprintf("已添加代理用户「%s」", username), "", "")
 	s.persistLocked()
 	s.mu.Unlock()
-	if s.gateway != nil {
-		s.gateway.DropAll()
-	}
+	s.dropProxyConnections()
 	return proxyUserView(user), nil
 }
 
@@ -139,9 +137,7 @@ func (s *Service) UpdateProxyUser(username string, input ProxyUserInput) (ProxyU
 	s.eventLocked("info", fmt.Sprintf("已更新代理用户「%s」", username), "", "")
 	s.persistLocked()
 	s.mu.Unlock()
-	if s.gateway != nil {
-		s.gateway.DropAll()
-	}
+	s.dropProxyConnections()
 	return view, nil
 }
 
@@ -162,9 +158,7 @@ func (s *Service) DeleteProxyUser(username string) error {
 	s.eventLocked("warn", fmt.Sprintf("已删除代理用户「%s」", user.Username), "", "")
 	s.persistLocked()
 	s.mu.Unlock()
-	if s.gateway != nil {
-		s.gateway.DropAll()
-	}
+	s.dropProxyConnections()
 	return nil
 }
 
@@ -181,9 +175,7 @@ func (s *Service) ResetProxyUsage(username string) (ProxyUserView, error) {
 	view := proxyUserView(*user)
 	s.persistLocked()
 	s.mu.Unlock()
-	if s.gateway != nil {
-		s.gateway.DropAll()
-	}
+	s.dropProxyConnections()
 	return view, nil
 }
 
