@@ -257,7 +257,7 @@ func (m *Manager) startLocked(ctx context.Context) error {
 		CIDR:       cidr,
 		TProxyPort: m.opts.TProxyPort,
 		DNSPort:    m.opts.DNSPort,
-	})); err != nil {
+	}), "-f", "-"); err != nil {
 		m.restoreForwarding()
 		return fmt.Errorf("安装 nftables 规则失败: %w", err)
 	}
