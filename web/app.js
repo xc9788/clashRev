@@ -200,6 +200,7 @@
     proxyFilters: { user: "", status: "", q: "" },
     proxySearchTimer: null,
     searchTimer: null,
+    groupEditorTimer: null,
     pollTimer: null,
     refreshingAll: false,
     preview: null,
@@ -337,7 +338,7 @@
         const editor = state.preview?.groupEditor;
         if (editor) {
           editor.query = event.target.value;
-          renderGroupEditorNodeList();
+          scheduleGroupEditorListRender();
         }
       }
       if (event.target.matches("[data-group-name]")) {
@@ -348,21 +349,21 @@
         const editor = state.preview?.groupEditor;
         if (editor) {
           editor.keywords = event.target.value;
-          renderGroupEditorNodeList();
+          scheduleGroupEditorListRender();
         }
       }
       if (event.target.matches("[data-group-exclude]")) {
         const editor = state.preview?.groupEditor;
         if (editor) {
           editor.exclude = event.target.value;
-          renderGroupEditorNodeList();
+          scheduleGroupEditorListRender();
         }
       }
       if (event.target.matches("[data-group-pattern]")) {
         const editor = state.preview?.groupEditor;
         if (editor) {
           editor.pattern = event.target.value;
-          renderGroupEditorNodeList();
+          scheduleGroupEditorListRender();
         }
       }
       if (event.target.matches("[data-proxy-log-user]")) {
@@ -3450,7 +3451,7 @@
     requestAnimationFrame(() => {
       const input = $("[data-group-keywords]", $("#modal-root"));
       if (input) input.focus();
-      $("#group-editor")?.scrollIntoView({ block: "start", behavior: "smooth" });
+      $("#group-editor")?.scrollIntoView({ block: "start" });
     });
   }
 
@@ -3479,6 +3480,14 @@
     if (allNote) allNote.hidden = !editor.all;
   }
 
+  function scheduleGroupEditorListRender() {
+    clearTimeout(state.groupEditorTimer);
+    state.groupEditorTimer = window.setTimeout(() => {
+      state.groupEditorTimer = null;
+      renderGroupEditorNodeList();
+    }, 120);
+  }
+
   function renderGroupEditorNodeList() {
     const request = state.preview;
     if (!request?.groupEditor) return;
@@ -3487,8 +3496,10 @@
     const filtered = groupEditorFilteredNodes(request);
     const list = $("[data-group-node-list]", $("#modal-root"));
     if (list) {
+      const scrollTop = list.scrollTop;
       const rows = filtered.slice(0, 300).map((node) => groupEditorNodeRow(node, editor, context));
       list.innerHTML = rows.length ? rows.join("") : `<div class="table-empty">没有匹配的节点，换个关键字试试。</div>`;
+      list.scrollTop = scrollTop;
     }
     updateGroupEditorStats(context);
     $$("[data-group-keyword]", $("#modal-root")).forEach((button) => {
@@ -3713,7 +3724,7 @@
     if (manualGroups.length >= 20) return fail("手动分组最多 20 个，请先移除一个再新增。");
     editor.saving = true;
     editor.error = "";
-    renderPreviewModal();
+    setBusy($('[data-action="group-add-save"]', $("#modal-root")), true, "保存中…");
     try {
       const manualGroup = {
         name,
@@ -3753,15 +3764,20 @@
     }
   }
 
-  function renderPreviewModal() {
+  function renderPreviewModal({ resetScroll = false } = {}) {
     const request = state.preview;
     const modal = $("#modal-root .modal");
     if (!request || !modal) return;
+    const previousScrollTop = modal.scrollTop;
+    const paint = (html) => {
+      modal.innerHTML = html;
+      modal.scrollTop = resetScroll ? 0 : previousScrollTop;
+    };
     const profile = request.data?.profile || state.data.profiles.find((item) => item.id === request.id);
     const title = esc(profile?.name || "配置预览");
     const closeButton = `<button class="icon-btn modal-close" data-action="close-modal" type="button" aria-label="关闭">${ICONS.close}</button>`;
     if (request.error) {
-      modal.innerHTML = `
+      paint(`
         <div class="modal-head"><div><h2>${title}</h2><p>配置预览</p></div>${closeButton}</div>
         <div class="modal-body">
           <div class="empty-state" style="min-height:240px">
@@ -3771,13 +3787,13 @@
             <button class="btn btn-primary" data-action="preview-profile" data-id="${esc(request.id)}" type="button">重试</button>
           </div>
         </div>
-        <div class="modal-foot"><button class="btn" data-action="close-modal" type="button">关闭</button></div>`;
+        <div class="modal-foot"><button class="btn" data-action="close-modal" type="button">关闭</button></div>`);
       return;
     }
     if (!request.data) {
-      modal.innerHTML = `
+      paint(`
         <div class="modal-head"><div><h2>${title}</h2><p>实时生成结果 · 分组可编辑</p></div>${closeButton}</div>
-        <div class="modal-body"><div class="loading-panel" style="min-height:260px"><span class="spinner"></span><p>正在生成配置并检查节点…</p></div></div>`;
+        <div class="modal-body"><div class="loading-panel" style="min-height:260px"><span class="spinner"></span><p>正在生成配置并检查节点…</p></div></div>`);
       return;
     }
     const preview = request.data;
@@ -3846,7 +3862,7 @@
         </div>`;
     }
     const generatedHint = request.tab === "rules" ? "离线模拟，不修改配置" : request.tab === "yaml" ? "只读预览" : "分组可编辑";
-    modal.innerHTML = `
+    paint(`
       <div class="modal-head">
         <div><h2>${title}</h2><p>生成于 ${esc(fmtDateTime(preview.generated_at))} · ${generatedHint}</p></div>
         ${closeButton}
@@ -3859,7 +3875,7 @@
         <span class="left"><button class="btn btn-ghost" data-action="download-profile" data-id="${esc(request.id)}" type="button">${ICONS.download} 下载 YAML</button></span>
         <button class="btn" data-action="close-modal" type="button">关闭</button>
         <button class="btn btn-primary" data-action="copy-profile" data-id="${esc(request.id)}" type="button">${ICONS.copy} 复制订阅地址</button>
-      </div>`;
+      </div>`);
   }
 
   async function loadPreviewYAML() {
@@ -3929,6 +3945,8 @@
 
   function closeModal() {
     const callback = state.modalOnClose;
+    clearTimeout(state.groupEditorTimer);
+    state.groupEditorTimer = null;
     state.modalOnClose = null;
     state.modalOpen = false;
     $("#modal-root").innerHTML = "";
@@ -4196,7 +4214,7 @@
       if (tab === "yaml" && !request.yaml && !request.yamlError) {
         await loadPreviewYAML();
       } else {
-        renderPreviewModal();
+        renderPreviewModal({ resetScroll: true });
       }
       return;
     }

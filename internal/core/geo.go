@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,6 +19,20 @@ import (
 
 	"clashrev/internal/model"
 )
+
+const (
+	geoCheckDirectTimeout  = 6 * time.Second
+	geoCheckProxyTimeout   = 10 * time.Second
+	geoDownloadDirectLimit = 2 * time.Minute
+	geoDownloadProxyLimit  = 5 * time.Minute
+)
+
+type geoAttempt struct {
+	name    string
+	proxy   *url.URL
+	env     bool
+	timeout time.Duration
+}
 
 type geoAsset struct {
 	key  string
@@ -59,25 +75,151 @@ func (m *Manager) geoFiles(remote map[string]int64) []model.GeoFile {
 	return out
 }
 
+func hasEnvProxy() bool {
+	for _, key := range []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} {
+		if strings.TrimSpace(os.Getenv(key)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// geoLocalProxy returns the loopback mixed port of the managed kernel when it
+// is actually listening. GEO downloads try the local network first; this proxy
+// is the first compensation path when a direct request is blocked.
+func (m *Manager) geoLocalProxy() *url.URL {
+	if !m.opts.Enabled || !m.isRunning() {
+		return nil
+	}
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(m.opts.InternalPort))
+	conn, err := net.DialTimeout("tcp", addr, 300*time.Millisecond)
+	if err != nil {
+		return nil
+	}
+	_ = conn.Close()
+	return &url.URL{Scheme: "http", Host: addr}
+}
+
+func (m *Manager) geoAttempts(download bool) []geoAttempt {
+	directTimeout := geoCheckDirectTimeout
+	proxyTimeout := geoCheckProxyTimeout
+	if download {
+		directTimeout = geoDownloadDirectLimit
+		proxyTimeout = geoDownloadProxyLimit
+	}
+	attempts := []geoAttempt{{name: "本地直连", timeout: directTimeout}}
+	if proxyURL := m.geoLocalProxy(); proxyURL != nil {
+		attempts = append(attempts, geoAttempt{
+			name:    "本地代理 " + proxyURL.Host,
+			proxy:   proxyURL,
+			timeout: proxyTimeout,
+		})
+	}
+	if hasEnvProxy() {
+		attempts = append(attempts, geoAttempt{name: "环境代理", env: true, timeout: proxyTimeout})
+	}
+	return attempts
+}
+
+func geoTransport(attempt geoAttempt) *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	switch {
+	case attempt.env:
+		transport.Proxy = http.ProxyFromEnvironment
+	case attempt.proxy != nil:
+		transport.Proxy = http.ProxyURL(attempt.proxy)
+	default:
+		transport.Proxy = nil
+	}
+	transport.DialContext = (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	transport.TLSHandshakeTimeout = 10 * time.Second
+	transport.ResponseHeaderTimeout = 20 * time.Second
+	transport.IdleConnTimeout = 30 * time.Second
+	return transport
+}
+
+// withGeoNetwork runs a complete request against each available network path
+// until one succeeds: direct first, then the local mihomo mixed port, then an
+// environment proxy if one is configured. The callback must fully consume the
+// response body so the per-attempt timeout can be released.
+func (m *Manager) withGeoNetwork(ctx context.Context, asset geoAsset, download bool, fn func(context.Context, *http.Client) error) error {
+	var errs []error
+	for index, attempt := range m.geoAttempts(download) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, attempt.timeout)
+		client := &http.Client{Transport: geoTransport(attempt), Timeout: attempt.timeout}
+		err := fn(attemptCtx, client)
+		cancel()
+		client.CloseIdleConnections()
+		if err == nil {
+			if index > 0 {
+				m.log.Info("GEO 请求已通过备用路径完成", "asset", asset.name, "attempt", attempt.name)
+			}
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		errs = append(errs, fmt.Errorf("%s: %w", attempt.name, err))
+		m.log.Warn("GEO 网络请求失败，尝试下一条路径", "asset", asset.name, "attempt", attempt.name, "error", err)
+	}
+	return errors.Join(errs...)
+}
+
+func (m *Manager) remoteSizeOf(ctx context.Context, asset geoAsset) (int64, error) {
+	var size int64
+	err := m.withGeoNetwork(ctx, asset, false, func(attemptCtx context.Context, client *http.Client) error {
+		value, err := remoteSize(attemptCtx, client, asset.url)
+		if err != nil {
+			return err
+		}
+		size = value
+		return nil
+	})
+	return size, err
+}
+
 // CheckGeo compares local file sizes with the configured mirrors.
 func (m *Manager) CheckGeo(ctx context.Context) error {
 	if !m.opts.Enabled {
 		return errors.New("mihomo 内核未启用")
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
-	remote := make(map[string]int64)
-	var errs []string
+	assets := make([]geoAsset, 0, len(m.geoAssets()))
 	for _, asset := range m.geoAssets() {
 		if strings.TrimSpace(asset.url) == "" {
 			continue
 		}
-		size, err := remoteSize(ctx, client, asset.url)
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s: %v", asset.name, err))
+		assets = append(assets, asset)
+	}
+	type checkResult struct {
+		index int
+		size  int64
+		err   error
+	}
+	results := make([]checkResult, len(assets))
+	done := make(chan checkResult, len(assets))
+	for index, asset := range assets {
+		go func(index int, asset geoAsset) {
+			size, err := m.remoteSizeOf(ctx, asset)
+			done <- checkResult{index: index, size: size, err: err}
+		}(index, asset)
+	}
+	for range assets {
+		result := <-done
+		results[result.index] = result
+	}
+	remote := make(map[string]int64)
+	var errs []string
+	for index, result := range results {
+		asset := assets[index]
+		if result.err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", asset.name, result.err))
 			continue
 		}
-		if size > 0 {
-			remote[asset.key] = size
+		if result.size > 0 {
+			remote[asset.key] = result.size
 		}
 	}
 	m.geoMu.Lock()
@@ -115,13 +257,12 @@ func (m *Manager) UpdateGeo(ctx context.Context) error {
 	m.geoMu.Unlock()
 
 	var errs []error
-	client := &http.Client{Timeout: 15 * time.Second}
 	for _, asset := range m.geoAssets() {
 		if strings.TrimSpace(asset.url) == "" {
 			continue
 		}
 		if info, err := os.Stat(asset.path); err == nil {
-			if remote, err := remoteSize(ctx, client, asset.url); err == nil && remote > 0 && remote == info.Size() {
+			if remote, err := m.remoteSizeOf(ctx, asset); err == nil && remote > 0 && remote == info.Size() {
 				continue
 			}
 		}
@@ -207,12 +348,17 @@ func (m *Manager) ensureGeo(ctx context.Context, needGeoSite, needASN bool) erro
 }
 
 func (m *Manager) downloadGeoAsset(ctx context.Context, asset geoAsset) error {
+	return m.withGeoNetwork(ctx, asset, true, func(attemptCtx context.Context, client *http.Client) error {
+		return m.downloadGeoAssetOnce(attemptCtx, client, asset)
+	})
+}
+
+func (m *Manager) downloadGeoAssetOnce(ctx context.Context, client *http.Client, asset geoAsset) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.url, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", "clashrev")
-	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}, Timeout: 5 * time.Minute}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
