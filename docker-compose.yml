@@ -13,6 +13,10 @@ services:
       # Bound to all host interfaces so the panel is reachable as
       # http://<lan-ip>:8787. Only do this with CLASHREV_ADMIN_TOKEN set.
       - "0.0.0.0:8787:8787"
+      # The embedded mihomo mixed proxy is a second port, separate from the
+      # panel on 8787. It is published to the LAN by default; set
+      # CLASHREV_CORE_AUTH or change the left side to 127.0.0.1 to restrict it.
+      - "0.0.0.0:${CLASHREV_CORE_MIXED_PORT:-18787}:${CLASHREV_CORE_MIXED_PORT:-18787}"
     environment:
       # Publishing the port is not enough: the process inside the container
       # defaults to 127.0.0.1:8787 and must listen on all interfaces too.
@@ -26,6 +30,13 @@ services:
       CLASHREV_TRUST_PROXY: ${CLASHREV_TRUST_PROXY:-false}
       CLASHREV_TIMEZONE: ${CLASHREV_TIMEZONE:-Asia/Shanghai}
       CLASHREV_PROBE_CONCURRENCY: ${CLASHREV_PROBE_CONCURRENCY:-64}
+      # Console and proxy are deliberately two ports: 8787 for the panel,
+      # 18787 for the LAN proxy. Authentication is optional (empty = open).
+      CLASHREV_CORE_ENABLED: ${CLASHREV_CORE_ENABLED:-true}
+      CLASHREV_CORE_MIXED_PORT: ${CLASHREV_CORE_MIXED_PORT:-18787}
+      CLASHREV_CORE_BIND_ADDRESS: ${CLASHREV_CORE_BIND_ADDRESS:-0.0.0.0}
+      CLASHREV_CORE_ALLOW_LAN: ${CLASHREV_CORE_ALLOW_LAN:-true}
+      CLASHREV_CORE_AUTH: ${CLASHREV_CORE_AUTH:-}
     volumes:
       - clashrev-data:/data
     healthcheck:

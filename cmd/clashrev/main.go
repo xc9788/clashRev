@@ -66,6 +66,14 @@ func run() int {
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
+	if cfg.AdminToken == "" && !isLoopback(cfg.Addr) {
+		logger.Error("服务监听在非回环地址时必须设置 CLASHREV_ADMIN_TOKEN；已拒绝启动")
+		return 1
+	}
+	if cfg.CoreEnabled && cfg.CoreAllowLAN && cfg.CoreAuth == "" {
+		logger.Warn("内置代理已开放到局域网且未设置 CLASHREV_CORE_AUTH，任何局域网设备都可使用",
+			"port", cfg.CoreMixedPort)
+	}
 
 	st, err := store.Open(cfg.DataDir)
 	if err != nil {
@@ -81,6 +89,7 @@ func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	svc.Start(ctx)
+	defer svc.Close()
 
 	httpServer := &http.Server{
 		Addr:              cfg.Addr,
@@ -109,9 +118,6 @@ func run() int {
 		"data_dir", cfg.DataDir,
 		"admin_auth", cfg.AdminToken != "",
 	)
-	if cfg.AdminToken == "" && !isLoopback(cfg.Addr) {
-		logger.Warn("服务监听在非回环地址且未设置 CLASHREV_ADMIN_TOKEN，控制 API 没有访问保护")
-	}
 
 	select {
 	case <-ctx.Done():

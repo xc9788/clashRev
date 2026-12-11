@@ -65,6 +65,9 @@ func (s *Service) UpdateSource(id string, input SourceInput) (model.Source, erro
 	if existing.IsFile() {
 		updated, err := s.updateFileSourceLocked(existing, input)
 		s.mu.Unlock()
+		if err == nil {
+			s.kickCore()
+		}
 		return updated, err
 	}
 	old := *existing
@@ -97,6 +100,7 @@ func (s *Service) UpdateSource(id string, input SourceInput) (model.Source, erro
 	if urlChanged || proxyChanged || s.snapshot(id) == nil {
 		go s.refreshBackground(id)
 	}
+	s.kickCore()
 	return source, nil
 }
 
@@ -312,6 +316,7 @@ func (s *Service) CreateProfile(input ProfileInput) (model.Profile, error) {
 	s.state.Profiles = append(s.state.Profiles, profile)
 	s.eventLocked("info", fmt.Sprintf("已创建输出配置「%s」", profile.Name), "", profile.ID)
 	s.persistLocked()
+	s.kickCore()
 	return profile, nil
 }
 
@@ -334,6 +339,7 @@ func (s *Service) UpdateProfile(id string, input ProfileInput) (model.Profile, e
 	*existing = profile
 	s.eventLocked("info", fmt.Sprintf("已更新输出配置「%s」", profile.Name), "", profile.ID)
 	s.persistLocked()
+	s.kickCore()
 	return profile, nil
 }
 
@@ -491,6 +497,7 @@ func (s *Service) DeleteProfile(id string) error {
 	delete(s.served, id)
 	s.eventLocked("warn", fmt.Sprintf("已删除输出配置「%s」，旧订阅地址立即失效", profile.Name), "", "")
 	s.persistLocked()
+	s.kickCore()
 	return nil
 }
 

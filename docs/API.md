@@ -102,6 +102,24 @@ curl -H "X-Admin-Token: $TOKEN" \
     "probe_wait_seconds": 8,
     "max_body_mb": 20,
     "default_rules": ["..."]
+  },
+  "core": {
+    "enabled": true,
+    "running": true,
+    "state": "running",
+    "profile_id": "ab12cd34",
+    "profile_name": "我的 Clash 订阅",
+    "mixed_port": 18787,
+    "bind_address": "0.0.0.0",
+    "allow_lan": true,
+    "auth_required": false,
+    "local_proxy": "127.0.0.1:18787",
+    "lan_addresses": ["192.168.1.20:18787"],
+    "version": "1.19.34",
+    "update_available": false,
+    "geo_auto_update": true,
+    "geo_updating": false,
+    "geo": []
   }
 }
 ```
@@ -121,7 +139,7 @@ curl -H "X-Admin-Token: $TOKEN" \
 | --- | --- |
 | `subscription_path` | `/sub/<token>` |
 | `node_count` | 通过筛选的节点总数 |
-| `alive_count` | 其中 TCP 存活数 |
+| `alive_count` | 其中通过真实检测（或 TCP 回退）的节点数 |
 | `included_count` | 最终会写入输出的节点数 |
 | `region_count` | 实际输出的地区数 |
 | `ready` | 是否有可输出节点 |
@@ -158,7 +176,7 @@ GET /api/nodes?q=香港&status=alive&country=HK&source_id=...&limit=500
 - `GET /sub/{token}`：持有订阅 token 的客户端可读取完整 YAML。
 - 本机 `data/snapshots/<source-id>.json` 与 `data/state.json`：权限 `0600`，请按私钥级别保护。
 
-ClashRev 不接管客户端流量，也不运行 Clash 内核，因此后台没有目标域名、连接记录、实时流量或按节点流量明细；它只有订阅拉取结果、TCP 存活检测结果和上次错误。
+ClashRev 内置 mihomo 用于真实协议检测和本地混合代理，但不持久化目标域名、连接记录、实时流量或按节点流量明细；控制台只展示订阅拉取结果、检测结果、内核/GEO 状态和上次错误。
 
 ```json
 {
@@ -214,6 +232,90 @@ GET /api/report
 | `warnings` | 过期、失败、存活率过低、即将到期、换血过多等提醒 |
 
 评分口径：存活率 45%、历史稳定性 25%、中位延迟 20%、最近成功新鲜度 10%，再按失败次数和过期状态扣分。报告不发起网络请求。
+
+## 内核与 GEO
+
+内置 mihomo 的状态会随 `/api/bootstrap` 的 `core` 字段返回，也可以单独读取。
+
+### 读取状态
+
+```http
+GET /api/core
+```
+
+```json
+{
+  "core": {
+    "enabled": true,
+    "running": true,
+    "state": "running",
+    "profile_name": "我的 Clash 订阅",
+    "mixed_port": 18787,
+    "bind_address": "0.0.0.0",
+    "allow_lan": true,
+    "auth_required": false,
+    "local_proxy": "127.0.0.1:18787",
+    "lan_addresses": ["192.168.1.20:18787"],
+    "version": "1.19.34",
+    "latest_version": "1.19.34",
+    "update_available": false,
+    "geo_auto_update": true,
+    "geo_updating": false,
+    "geo": [
+      {
+        "key": "mmdb",
+        "name": "GeoIP MMDB",
+        "exists": true,
+        "size": 7340032,
+        "modified_at": "2026-01-01T00:00:00Z",
+        "remote_size": 7340032,
+        "update_available": false
+      }
+    ]
+  }
+}
+```
+
+代理端口 `18787` 与控制台端口 `8787` 相互独立。`local_proxy` 是回环地址，`lan_addresses` 是当前网卡可用的局域网地址；`auth_required` 表示是否设置了 `CLASHREV_CORE_AUTH`。
+
+`state` 取值：`running`、`starting`、`idle`、`no_profile`、`error`、`disabled`。`geo` 包含 `mmdb`、`geoip`、`geosite`、`asn` 四项。
+
+### 重新加载
+
+```http
+POST /api/core/reload
+```
+
+使用当前启用的输出配置（或 `CLASHREV_CORE_PROFILE` 指定的配置）重建本地代理。立即返回 `202`，实际加载在后台完成，随后可通过 `/api/bootstrap` 观察状态。
+
+### 检测 mihomo 新版本
+
+```http
+POST /api/core/version/check
+```
+
+请求 GitHub Releases API 并写入 `latest_version` / `update_available`。嵌入库不能热升级，需要重新编译：
+
+```bash
+make upgrade-mihomo
+make build
+```
+
+### 检测 GEO 更新
+
+```http
+POST /api/core/geo/check
+```
+
+对配置的 GEO 镜像发 HEAD 或单字节 Range 请求，比较远端大小并在 `geo[].update_available` 中标记。
+
+### 更新 GEO
+
+```http
+POST /api/core/geo/update
+```
+
+异步下载并校验 GeoIP / GeoSite / ASN，立即返回 `202`；`core.geo_updating` 表示进行中，完成后会自动重建内核。下载源可用 `CLASHREV_GEO_MMDB_URL`、`CLASHREV_GEOIP_URL`、`CLASHREV_GEOSITE_URL`、`CLASHREV_GEO_ASN_URL` 覆盖。
 
 ## 订阅源
 
@@ -601,7 +703,7 @@ POST /api/profiles/{id}/simulate
 
 模拟是**纯离线**的：
 
-- 不解析 DNS、不连接目标、不启动 Clash 内核。
+- 不解析 DNS、不连接目标；规则实验室仍是离线模拟，不会把流量送进内核。
 - `GEOIP`、`GEOSITE`、`RULE-SET`、`PROCESS-NAME`、`AND/OR/NOT` 等依赖客户端数据或逻辑组合的规则会标记为 `skipped`，真实客户端仍可能在这些规则处提前命中。
 - `IP-CIDR` 在域名输入且带 `no-resolve` 时按“不匹配”处理；不带 `no-resolve` 时标记为需要 DNS 解析。
 - `select` 组按默认第一项解析，`url-test` 按当前健康缓存中延迟最低的存活节点估算，`fallback` 选择第一个可用成员；客户端手动切换或重新测速后结果可能不同。

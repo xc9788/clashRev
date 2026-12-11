@@ -23,6 +23,17 @@ type Candidate struct {
 	Type        string
 	Server      string
 	Port        int
+	// Proxy is the complete Clash proxy mapping. The embedded mihomo prober
+	// needs the original credentials and protocol options; the TCP checker
+	// ignores it.
+	Proxy map[string]any
+}
+
+// Prober is implemented by both the TCP checker and the embedded mihomo
+// prober. CheckEach must invoke onResult from the calling goroutine.
+type Prober interface {
+	Check(ctx context.Context, candidates []Candidate) map[string]model.Health
+	CheckEach(ctx context.Context, candidates []Candidate, onResult func(Candidate, model.Health)) map[string]model.Health
 }
 
 // Checker runs bounded-concurrency TCP probes.
@@ -108,9 +119,9 @@ func (c *Checker) probe(ctx context.Context, candidate Candidate) (model.Health,
 		return model.Health{}, false
 	}
 	now := time.Now()
-	health := model.Health{CheckedAt: &now}
+	health := model.Health{CheckedAt: &now, Method: "tcp"}
 	typ := strings.ToLower(strings.TrimSpace(candidate.Type))
-	if isUDPOnly(typ) {
+	if IsUDPOnly(typ) {
 		health.Unverified = true
 		health.Error = "UDP 协议无法通过 TCP 探测，标记为未验证"
 		return health, true
@@ -145,7 +156,14 @@ func (c *Checker) probe(ctx context.Context, candidate Candidate) (model.Health,
 	return health, true
 }
 
-func isUDPOnly(typ string) bool {
+// Probe checks a single candidate. It is exported so a composite prober can
+// fall back to TCP without starting another worker pool.
+func (c *Checker) Probe(ctx context.Context, candidate Candidate) (model.Health, bool) {
+	return c.probe(ctx, candidate)
+}
+
+// IsUDPOnly reports whether a protocol cannot be checked with a TCP handshake.
+func IsUDPOnly(typ string) bool {
 	switch typ {
 	case "hysteria", "hysteria2", "tuic", "wireguard", "juicity":
 		return true

@@ -82,6 +82,7 @@ func (s *Service) ImportSource(input FileSourceInput) (model.Source, error) {
 	s.mu.Unlock()
 
 	s.kickHealth()
+	s.kickCore()
 	return source, nil
 }
 
@@ -167,6 +168,7 @@ func (s *Service) ReplaceSourceFile(id string, input FileSourceInput) (model.Sou
 	s.mu.Unlock()
 
 	s.kickHealth()
+	s.kickCore()
 	return updated, nil
 }
 

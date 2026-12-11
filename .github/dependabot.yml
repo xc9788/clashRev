@@ -1,0 +1,15 @@
+version: 2
+
+updates:
+  # Keep the embedded mihomo library current. Upgrading the library requires a
+  # rebuild, so Dependabot opens a normal PR instead of changing the running
+  # process.
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: "github.com/metacubex/mihomo"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "依赖(mihomo)"

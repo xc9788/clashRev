@@ -48,6 +48,11 @@ func New(cfg config.Config, svc *service.Service, logger *slog.Logger, assets fs
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("GET /api/nodes", s.handleNodes)
 	mux.HandleFunc("GET /api/report", s.handleReport)
+	mux.HandleFunc("GET /api/core", s.handleCore)
+	mux.HandleFunc("POST /api/core/reload", s.handleCoreReload)
+	mux.HandleFunc("POST /api/core/version/check", s.handleCoreVersionCheck)
+	mux.HandleFunc("POST /api/core/geo/check", s.handleCoreGeoCheck)
+	mux.HandleFunc("POST /api/core/geo/update", s.handleCoreGeoUpdate)
 	mux.HandleFunc("POST /api/sources", s.handleCreateSource)
 	mux.HandleFunc("GET /api/sources/export", s.handleExportSources)
 	mux.HandleFunc("POST /api/sources/import", s.handleImportSource)
@@ -111,6 +116,51 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.svc.Report())
+}
+
+func (s *Server) handleCore(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"core": s.svc.CoreStatus()})
+}
+
+func (s *Server) handleCoreReload(w http.ResponseWriter, r *http.Request) {
+	s.svc.CoreReload()
+	writeJSON(w, http.StatusAccepted, map[string]any{"core": s.svc.CoreStatus()})
+}
+
+func (s *Server) handleCoreVersionCheck(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	status, err := s.svc.CoreCheckVersion(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"core":  status,
+			"error": map[string]string{"code": "core_version", "message": err.Error()},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"core": status})
+}
+
+func (s *Server) handleCoreGeoCheck(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	status, err := s.svc.CoreCheckGeo(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"core":  status,
+			"error": map[string]string{"code": "core_geo", "message": err.Error()},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"core": status})
+}
+
+func (s *Server) handleCoreGeoUpdate(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.CoreUpdateGeo(); err != nil {
+		writeError(w, http.StatusConflict, "core_geo", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"core": s.svc.CoreStatus()})
 }
 
 func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
