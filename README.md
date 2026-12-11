@@ -1,8 +1,15 @@
 # ClashRev
 
+[![CI](https://github.com/xc9788/clashRev/actions/workflows/ci.yml/badge.svg)](https://github.com/xc9788/clashRev/actions/workflows/ci.yml)
+[![Docker Pulls](https://img.shields.io/docker/pulls/cx9788/clashrev)](https://hub.docker.com/r/cx9788/clashrev)
+[![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![License](https://img.shields.io/badge/license-MIT-46e3b1)](LICENSE)
+
 > 本地优先的 Clash 订阅编排器。把多个带 token 的 Clash 订阅聚合成一条稳定地址，只输出存活节点，并按国家/地区自动分组。
 
 ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换前后端。mihomo 作为**受管外部进程**运行：ClashRev 负责下载、校验、启动、热重启和版本升级，不再把内核静态链接进自身。你给 ClashRev 一个或多个 Clash YAML 订阅地址，它负责拉取、缓存、真实协议检测、去重、筛选和分组，最后提供一个可以长期导入 Clash / Mihomo / Stash 的固定订阅地址；同时在 `18787` 端口提供一个带账号配额的可选认证混合代理（控制台仍是 `8787`）。
+
+控制台、订阅转换、体检报告、规则实验室、节点雷达与本地代理监控都在同一个嵌入式前端里，不需要 Node.js 或额外构建步骤。
 
 界面、刷新策略、过期提醒、节点矩阵和 API 均为本项目原生实现。地区别名与分组命名参考了 [cutethotw/ClashRule](https://github.com/cutethotw/ClashRule) 与 [liandu2024/clash](https://github.com/liandu2024/clash) 的使用习惯。
 
@@ -43,7 +50,7 @@ ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换�
 - **本地网络组**：自动生成只包含 `DIRECT` 的 `🏠 本地网络` 选择组，局域网、私有地址和 SSH 默认直连，不会被代理选择影响。
 - **默认本地网络**：主选择组 `🚀 节点选择` 默认指向 `🏠 本地网络`，新导入的配置不会静默接管全部流量；需要代理时切换到自动选择或地区组。
 - **规则输出**：内置局域网/本地域名直连、SSH（TCP 22）默认直连、中国 GEOIP 直连 + MATCH 兜底；支持自定义规则。
-- **本地管理界面**：中文暗色控制台，无需前端构建工具。
+- **本地管理界面**：中文暗色控制台，内置总览、订阅源、输出订阅、本地代理、节点健康、体检报告六个页面；前端随二进制嵌入，无需构建工具。
 - **安全默认值**：控制台裸机默认只监听 `127.0.0.1`；代理默认开放到局域网但认证可选，可按需收紧。数据文件权限 `0600`，订阅 URL 不写入日志。
 
 ## 快速开始
@@ -121,6 +128,19 @@ CLASHREV_ADMIN_TOKEN='change-me' docker compose up -d
 # 本机浏览器/终端代理：http://127.0.0.1:18787
 # 局域网设备代理：http://<宿主机局域网IP>:18787
 ```
+
+## 控制台导览
+
+| 页面 | 主要能力 |
+| --- | --- |
+| 总览 | 订阅源与节点健康概况、地区覆盖、最近操作动态，以及添加源/创建输出/体检的快捷入口。 |
+| 订阅源 | URL 源与本地文件源列表、刷新/检测/编辑/删除、批量导入和全量备份导出；显示到期时间、剩余流量、拉取代理和最近错误。 |
+| 输出订阅 | 创建/编辑/删除配置，复制或轮换 `/sub/<token>`，刷新引用源，打开幸运节点，进入配置预览。 |
+| 本地代理 | 选择出口订阅，热切换规则/全局/直连，连续切换 `18787-18797` 端口；管理代理账号与配额；查看实时流量曲线、转发连接日志、策略组和整组测速。 |
+| 节点健康 | 国家级世界地图雷达、状态/来源/地区筛选、质量排序、最近 24 次探测趋势，以及针对当前筛选的流式并发检测。 |
+| 体检报告 | 综合评分与等级、机场排行榜、输出订阅状态、地区分布、节点墓地和可行动提醒。 |
+
+总览、订阅源和输出订阅使用 `/api/bootstrap` 的同一份快照渲染；节点健康、体检报告和本地代理按需读取各自的专用接口。刷新和检测在后台进行，完成后页面会自动更新，不需要手动刷新浏览器。前端不引用任何 CDN，图标和地图轮廓随程序提供，字体使用系统字体回退。
 
 ## 终端体检
 
@@ -283,6 +303,17 @@ ClashRev 不再在进程内解析节点，而是把节点写入外部 mihomo 配
 
 自定义规则留空时使用内置规则；填写时由服务自动把 `MATCH` 放到最后。
 
+### 配置预览与规则实验室
+
+在输出订阅卡片点击“预览”会打开配置工作台，包含四个页签：
+
+- **策略组**：查看每个策略组的类型、维度和成员；默认按组折叠，长列表不会一次铺满屏幕。
+- **节点**：查看纳入输出的节点、地区、协议和延迟，用于确认筛选结果。
+- **YAML**：只读查看完整配置，支持复制和下载核对；内容与 `/sub/<token>` 返回一致。
+- **规则实验室**：输入域名、IP 或 URL 与端口，离线模拟会命中哪条规则、落到哪个策略组、最终走哪个节点。
+
+规则实验室不发起 DNS 查询或真实连接，因此依赖 DNS 解析、GeoIP、GeoSite、规则集或进程名的规则会明确标记为“无法离线判定”，而不是给出猜测结果。预览中的“新增分组”和“复制分组”会写入 `manual_groups`，之后每次生成订阅都会重新匹配成员，详见上一节。
+
 ### 拉取代理
 
 有的机场订阅地址只能经由特定网络或本地代理访问。编辑订阅源时，在“高级：拉取代理与自定义请求头”中填写：
@@ -314,17 +345,17 @@ socks5h://user:password@127.0.0.1:1080
 | `CLASHREV_PROBE_CONCURRENCY` | `64` | TCP 回退探测并发，1–512 |
 | `CLASHREV_PROBE_TTL` | `10m` | 健康缓存有效期 |
 | `CLASHREV_PROBE_WAIT` | `8s` | 生成订阅时等待增量探测的上限 |
-| `CLASHREV_HEALTH_INTERVAL` | `5m` | 后台健康巡检间隔 |
-| `CLASHREV_SCHEDULER_INTERVAL` | `15s` | 刷新调度器 tick |
-| `CLASHREV_REFRESH_CONCURRENCY` | `3` | 后台同时拉取的源数量 |
-| `CLASHREV_MAX_BODY_MB` | `20` | 上游响应体上限（MiB） |
+| `CLASHREV_HEALTH_INTERVAL` | `5m` | 后台健康巡检间隔，最小 30s |
+| `CLASHREV_SCHEDULER_INTERVAL` | `15s` | 刷新调度器 tick，最小 5s |
+| `CLASHREV_REFRESH_CONCURRENCY` | `3` | 后台同时拉取的源数量，1–32 |
+| `CLASHREV_MAX_BODY_MB` | `20` | 上游响应体上限（MiB），1–200 |
 | `CLASHREV_ON_DEMAND_TIMEOUT` | `10s` | 按需刷新的等待预算 |
 | `CLASHREV_SHUTDOWN_TIMEOUT` | `10s` | 优雅停机超时 |
 | `CLASHREV_TRUST_PROXY` | `false` | 信任 `X-Forwarded-Proto` 推断公开 URL |
 | `CLASHREV_USER_AGENT` | `clashrev/1.0` | 拉取上游时使用的默认 UA |
-| `CLASHREV_CORE_ENABLED` | `true` | 启用外部 mihomo、真实检测和代理网关 |
-| `CLASHREV_CORE_MIXED_PORT` | `18787` | 公开代理端口，18787-18797 连续可选 |
-| `CLASHREV_CORE_INTERNAL_PORT` | `18786` | mihomo 内部混合端口，仅监听回环 |
+| `CLASHREV_CORE_ENABLED` | `true` | 启用外部 mihomo、真实检测和代理网关；设为 `false` 后只用 TCP 回退 |
+| `CLASHREV_CORE_MIXED_PORT` | `18787` | 公开代理端口，`18787-18797` 连续可选；不能与内部端口相同 |
+| `CLASHREV_CORE_INTERNAL_PORT` | `18786` | mihomo 内部混合端口，仅监听回环；不能与公开端口相同 |
 | `CLASHREV_CORE_MODE` | `rule` | 初始路由模式：`rule` / `global` / `direct`，控制台可改 |
 | `CLASHREV_CORE_BIND_ADDRESS` | `0.0.0.0` | 代理网关监听地址；只本机用可改 `127.0.0.1` |
 | `CLASHREV_CORE_ALLOW_LAN` | `true` | 是否允许局域网访问代理网关 |
@@ -336,11 +367,10 @@ socks5h://user:password@127.0.0.1:1080
 | `CLASHREV_MIHOMO_BIN` | 空 | 外部 mihomo 路径；空则使用 `data/mihomo/bin/mihomo` 并自动下载 |
 | `CLASHREV_MIHOMO_AUTO_DOWNLOAD` | `true` | 数据目录无二进制时自动下载；官方镜像会先使用内置种子 |
 | `CLASHREV_MIHOMO_DOWNLOAD_BASE` | GitHub Releases | 二进制下载镜像前缀 |
-| `CLASHREV_MIHOMO_UPDATE_CHECK` | `true` | 允许检测新版本 |
+| `CLASHREV_MIHOMO_UPDATE_CHECK` | `true` | 允许检测 mihomo 新版本；升级在控制台运行时完成，无需重新编译 |
 | `CLASHREV_GEO_AUTO_UPDATE` | `true` | 定时更新 GEO 数据 |
 | `CLASHREV_GEO_UPDATE_INTERVAL` | `24h` | GEO 自动更新间隔，最小 1h |
 | `CLASHREV_GEO_MMDB_URL` / `CLASHREV_GEOIP_URL` / `CLASHREV_GEOSITE_URL` / `CLASHREV_GEO_ASN_URL` | 官方源 | GEO 下载镜像 |
-| `CLASHREV_MIHOMO_UPDATE_CHECK` | `true` | 允许检测 mihomo 新版本 |
 
 非法的时间、整数或布尔值会阻止启动，而不是静默回退。
 
@@ -399,38 +429,70 @@ CLASHREV_PUBLIC_BASE_URL='https://sub.example.com'
 
 ## API
 
-完整接口、请求示例与错误格式见 [docs/API.md](docs/API.md)。
+完整接口、请求示例与错误格式见 [docs/API.md](docs/API.md)。所有 `/api/*` 接口在设置 `CLASHREV_ADMIN_TOKEN` 后都需要 `X-Admin-Token` 或 Bearer token；`/sub/*` 使用订阅自身的 token。
+
+### 控制台与健康
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `GET` | `/healthz` | 健康检查 |
-| `GET` | `/api/bootstrap` | 控制台一次性聚合数据 |
+| `GET` | `/api/bootstrap` | 控制台一次性聚合数据（源、输出、总览、事件、内核、代理与账号） |
+| `GET` | `/api/events` | 最近操作事件，支持 `limit`（最大 200） |
 | `GET` | `/api/nodes` | 节点矩阵，支持 `q/status/country/source_id/limit`，含质量历史 |
-| `GET` | `/api/report` | 体检报告、机场排行榜、节点墓地与提醒 |
+| `GET` | `/api/report` | 体检报告、机场排行榜、地区分布、节点墓地与提醒 |
+| `POST` | `/api/health/check` | 后台检测全部节点 |
+| `POST` | `/api/health/check/stream` | 按筛选条件流式并发检测节点（NDJSON 进度） |
+
+### 订阅源与输出配置
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
 | `POST` | `/api/sources` | 添加订阅源（URL） |
-| `GET` | `/api/sources/export` | 导出全部订阅源备份 |
+| `GET` | `/api/sources/export` | 导出全部订阅源备份（含文件源快照） |
 | `POST` | `/api/sources/import-bundle` | 导入订阅源备份 |
-| `POST` | `/api/sources/import` | 导入单个订阅文件 |
+| `POST` | `/api/sources/import` | 导入单个本地订阅文件 |
 | `POST` | `/api/sources/{id}/file` | 重新导入本地订阅文件 |
 | `PUT` | `/api/sources/{id}` | 修改订阅源 |
 | `DELETE` | `/api/sources/{id}` | 删除订阅源（被引用时 409） |
 | `POST` | `/api/sources/{id}/refresh` | 强制拉取一个源 |
 | `POST` | `/api/sources/{id}/check` | 检测一个源的节点 |
 | `POST` | `/api/sources/refresh-all` | 后台刷新全部源 |
-| `POST` | `/api/health/check` | 后台检测全部节点 |
-| `POST` | `/api/health/check/stream` | 按筛选条件流式并发检测节点（NDJSON 进度） |
 | `POST` | `/api/profiles` | 创建输出订阅 |
 | `PUT` | `/api/profiles/{id}` | 修改输出订阅 |
 | `DELETE` | `/api/profiles/{id}` | 删除输出订阅 |
 | `POST` | `/api/profiles/{id}/rotate-token` | 轮换订阅 token |
 | `POST` | `/api/profiles/{id}/refresh` | 刷新该配置引用的源并检测 |
-| `GET` | `/api/profiles/{id}/preview` | 预览策略组与节点 |
+| `GET` | `/api/profiles/{id}/preview` | 预览策略组、节点与完整 YAML |
 | `POST` | `/api/profiles/{id}/simulate` | 规则实验室：模拟域名/IP 的分流路径 |
 | `GET` | `/api/profiles/{id}/lucky` | 今日幸运节点与临时订阅路径 |
 | `GET` | `/api/profiles/{id}/config` | 下载 YAML（需管理权限） |
 | `GET` | `/sub/{token}` | **公开订阅地址** |
 | `GET` | `/sub/{token}/meta` | 订阅摘要 JSON |
 | `GET` | `/sub/{token}/lucky` | 今日幸运节点临时订阅 |
+
+### 内核与本地代理
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/core` | 外部 mihomo 状态、版本、GEO 文件与升级进度 |
+| `POST` | `/api/core/reload` | 用当前输出配置重建本地代理（异步） |
+| `POST` | `/api/core/version/check` | 检测 mihomo 新版本 |
+| `POST` | `/api/core/upgrade` | 下载、校验并热升级 mihomo，失败自动回滚 |
+| `POST` | `/api/core/geo/check` | 比对 GEO 远端大小 |
+| `POST` | `/api/core/geo/update` | 更新 GEO 数据并热重启内核（异步） |
+| `GET` | `/api/proxy/settings` | 读取出口订阅、路由模式与公开端口 |
+| `PUT` | `/api/proxy/settings` | 热切换出口订阅、模式或 `18787-18797` 端口 |
+| `GET` | `/api/proxy/stats` | 实时上下行、连接数与最近约 180 秒采样 |
+| `GET` | `/api/proxy/groups` | 内核当前策略组、当前选择和节点 |
+| `PUT` | `/api/proxy/groups/{name}` | 切换 `Selector` 组的节点 |
+| `POST` | `/api/proxy/groups/{name}/test` | 整组节点并发测速 |
+| `GET` | `/api/proxy/logs` | 转发连接日志，支持 `limit/user/status/q` |
+| `DELETE` | `/api/proxy/logs` | 清空内存中的转发日志 |
+| `GET` | `/api/proxy/users` | 代理账号与配额 |
+| `POST` | `/api/proxy/users` | 创建代理账号 |
+| `PUT` | `/api/proxy/users/{username}` | 修改配额、到期时间或启停 |
+| `DELETE` | `/api/proxy/users/{username}` | 删除代理账号 |
+| `POST` | `/api/proxy/users/{username}/reset` | 重置账号已用流量 |
 
 订阅响应包含：
 

@@ -614,7 +614,7 @@
           <div class="panel-body">
             <div class="steps">
               <div class="step"><span class="step-num">01</span><h4>接入源</h4><p>支持带 token 的 Clash 订阅地址，也可以直接导入订阅文件。</p></div>
-              <div class="step"><span class="step-num">02</span><h4>筛选存活</h4><p>通过内置 mihomo 真实请求测试节点，只把通过的节点写入输出配置。</p></div>
+              <div class="step"><span class="step-num">02</span><h4>筛选存活</h4><p>通过受管 mihomo 发起真实代理请求，只把通过的节点写入输出配置。</p></div>
               <div class="step"><span class="step-num">03</span><h4>稳定输出</h4><p>按国家/地区分组，复制订阅地址到 Clash 客户端。</p></div>
             </div>
           </div>
