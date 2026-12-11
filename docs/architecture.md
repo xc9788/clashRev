@@ -1,6 +1,6 @@
 # 架构说明
 
-ClashRev 的目标是把“多个会变化的 Clash 订阅”变成“一条稳定的本地订阅地址”。系统不依赖数据库或代理内核，所有运行状态都可以用普通 JSON 文件表示。
+ClashRev 的目标是把“多个会变化的 Clash 订阅”变成“一条稳定的本地订阅地址”。系统不依赖数据库；mihomo 以内嵌库的方式提供真实协议检测和本地混合代理，所有 ClashRev 自身的运行状态仍可用普通 JSON 文件表示。
 
 ## 1. 组件
 
@@ -12,12 +12,13 @@ internal/fetch/         上游 HTTP 客户端
 internal/parser/        Clash YAML → proxy map
 internal/store/         原子 JSON 持久化
 internal/builder/       过滤、去重、地区分组、YAML 渲染
-internal/health/        受控并发 TCP 探测
+internal/health/        探测接口与 TCP 回退
+internal/core/          嵌入式 mihomo：真实检测、本地代理、GEO/版本
 internal/region/        地区名称识别
 internal/config/        CLASHREV_* 环境变量
 ```
 
-Entrance 是一个静态单二进制：前端文件通过 `go:embed` 编译进程序；YAML 依赖 `gopkg.in/yaml.v3` 已 vendor；构建时 `CGO_ENABLED=0`。
+Entrance 是一个静态单二进制：前端文件通过 `go:embed` 编译进程序；YAML 使用 `gopkg.in/yaml.v3`；mihomo 及其依赖通过 Go module 编译进来；构建时 `CGO_ENABLED=0`。
 
 ## 2. 数据模型
 
@@ -125,23 +126,34 @@ Scheduler
 
 ## 4. 健康探测
 
-探测是 TCP connect：
+探测默认走内置 mihomo 的真实 outbound，TCP 只作为回退：
 
 ```text
-candidate{ fingerprint, type, server, port }
-  └─ UDP-only? → unverified
-  └─ net.Dialer.DialContext("tcp", host:port)
-       ├─ success → alive + latency
-       └─ failure → dead + friendly error
+candidate{ fingerprint, proxy map }
+  ├─ adapter.ParseProxy(proxy)
+  │    ├─ 成功 → proxy.URLTest(testURL) → alive + 真实延迟 (method=mihomo)
+  │    └─ 失败 → TCP connect（method=tcp，UDP-only 且不支持则 unverified）
+  └─ no proxy map → TCP connect
 ```
 
-- 并发上限默认 64，单节点超时 3 秒。
-- 结果写入 `state.Health[fingerprint]`。
-- 后台巡检以 5 分钟为间隔，TTL 10 分钟。
-- 生成订阅时，如果待输出节点缺少健康结果或结果过期，会在 `ProbeWait` 预算内执行增量探测。
-- 超时未完成的节点不会被视为存活。
+- 真实检测使用 `CLASHREV_CORE_TEST_URL`（默认 gstatic 204）和 `CLASHREV_CORE_TEST_TIMEOUT`。
+- 并发上限 `CLASHREV_CORE_CONCURRENCY`（默认 16），避免几百个节点同时打满出口。
+- 真实检测覆盖 Hysteria2/TUIC/WireGuard 等 UDP-only 协议，因此这些节点不再默认被排除。
+- 结果写入 `state.Health[fingerprint]`，并用 `method` 区分真实检测与 TCP 回退。
+- 后台巡检以 5 分钟为间隔，TTL 10 分钟；生成订阅时仍可在 `ProbeWait` 预算内增量探测。
+- 真实检测仍受测试 URL 可达性、节点限速和瞬时波动影响，不能替代带宽/解锁测试。
 
-这是刻意设计的轻量方案：不需要 root、不需要 tun、不需要启动 Clash 内核，适合本地服务。代价是只验证端点可达性，不验证协议握手、认证和流量。UDP-only 协议会被标记为 `Unverified`，默认不输出。
+## 4.1 嵌入式内核生命周期
+
+- `internal/core.Engine` 在 `Service.New` 时创建，`Service.Start` 启动一个去抖 2 秒的重建循环。
+- 选择 `CLASHREV_CORE_PROFILE` 指定的配置；为空时使用第一个启用的输出配置。
+- 重建时用 `builder.Build` 生成 YAML，但强制 `OnlyAlive=false`，让本地代理包含全部节点；mihomo 的 url-test/fallback 组在运行时决定实际出口。
+- 控制台端口（默认 `8787`）与代理端口（默认 `18787`）相互独立。
+- `Engine.Apply` 注入 `mixed-port`、`bind-address`、`allow-lan`、controller 随机端口和随机 secret，再调用 `hub.Parse`；控制器只监听 `127.0.0.1`。
+- 代理默认 `0.0.0.0:18787`、`allow-lan: true`，认证由可选的 `CLASHREV_CORE_AUTH` 决定；不设置时局域网内为无认证代理。
+- 没有启用的配置时 `Engine.Clear` 关闭监听；配置变化、订阅刷新、GEO 更新完成后都会触发重建。
+- 版本通过 `debug.ReadBuildInfo()` 读取模块版本；GEO 文件位于 `data/mihomo/`，由 `component/updater` 下载、校验和热重载。
+- mihomo 的 hub 是进程级单例，因此 ClashRev 不并行运行多个内核实例。
 
 ## 5. 配置生成
 
@@ -203,7 +215,7 @@ YAML (unicode emoji restored)
 ## 7. 安全边界
 
 - 默认回环监听。
-- 管理 API 可选 token；订阅端点为 capability URL。
+- 回环监听时管理 API 的 token 可选；非回环监听时强制要求 token，否则拒绝启动；订阅端点为 capability URL。
 - CSP、X-Frame-Options、nosniff、no-referrer。
 - 日志隐藏订阅 token 和查询参数。
 - 数据目录和文件权限收紧。
@@ -213,7 +225,8 @@ YAML (unicode emoji restored)
 
 ## 8. 可扩展点
 
-- 增加真实协议探测：接入 sing-box/mihomo core 或实现 QUIC/TLS 探测。
+- 增加带宽、流媒体/AI 解锁等主动探测（当前只测真实连通性）。
+- 增加 mihomo 热升级/多内核实例隔离（当前库版本升级需重新编译）。
 - 增加 provider 格式解析。
 - 增加 SQLite 后端（替换 store 即可）。
 - 增加 Prometheus 指标。

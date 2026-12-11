@@ -14,6 +14,7 @@ import (
 
 	"clashrev/internal/builder"
 	"clashrev/internal/config"
+	"clashrev/internal/core"
 	"clashrev/internal/fetch"
 	"clashrev/internal/health"
 	"clashrev/internal/model"
@@ -59,8 +60,10 @@ type Service struct {
 	snapshots map[string]*model.Snapshot
 	served    map[string]time.Time
 
-	fetcher *fetch.Client
-	checker *health.Checker
+	fetcher  *fetch.Client
+	checker  health.Prober
+	core     *core.Engine
+	coreKick chan struct{}
 
 	sourceLocks sync.Map // source id -> *sync.Mutex
 	refreshSem  chan struct{}
@@ -85,11 +88,42 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 		snapshots:  map[string]*model.Snapshot{},
 		served:     map[string]time.Time{},
 		fetcher:    fetch.New(cfg.FetchTimeout, cfg.MaxBodyBytes, cfg.UserAgent),
-		checker:    health.New(cfg.ProbeTimeout, cfg.ProbeConcurrency),
 		refreshSem: make(chan struct{}, maxInt(1, cfg.RefreshConcurrency)),
+		coreKick:   make(chan struct{}, 1),
 		healthLock: make(chan struct{}, 1),
 		healthKick: make(chan struct{}, 1),
 		now:        time.Now,
+	}
+	tcpProber := health.New(cfg.ProbeTimeout, cfg.ProbeConcurrency)
+	s.checker = tcpProber
+	if cfg.CoreEnabled {
+		engine, err := core.New(core.Options{
+			Enabled:           true,
+			MixedPort:         cfg.CoreMixedPort,
+			BindAddress:       cfg.CoreBindAddress,
+			AllowLAN:          cfg.CoreAllowLAN,
+			Auth:              cfg.CoreAuth,
+			Profile:           cfg.CoreProfile,
+			TestURL:           cfg.CoreTestURL,
+			Concurrency:       cfg.CoreConcurrency,
+			TestTimeout:       cfg.CoreTestTimeout,
+			GeoAutoUpdate:     cfg.GeoAutoUpdate,
+			GeoUpdateInterval: cfg.GeoUpdateInterval,
+			GeoIPURL:          cfg.GeoIPURL,
+			GeoSiteURL:        cfg.GeoSiteURL,
+			GeoMMDBURL:        cfg.GeoMMDBURL,
+			GeoASNURL:         cfg.GeoASNURL,
+			VersionCheck:      cfg.MihomoVersionCheck,
+		}, cfg.DataDir, logger)
+		if err != nil {
+			return nil, err
+		}
+		s.core = engine
+		s.checker = core.NewProber(tcpProber, core.Options{
+			TestURL:     cfg.CoreTestURL,
+			Concurrency: cfg.CoreConcurrency,
+			TestTimeout: cfg.CoreTestTimeout,
+		}, logger)
 	}
 	if err := s.load(); err != nil {
 		return nil, err
@@ -189,7 +223,17 @@ func (s *Service) Start(ctx context.Context) {
 	s.startOnce.Do(func() {
 		go s.schedulerLoop(ctx)
 		go s.healthLoop(ctx)
+		if s.core != nil {
+			go s.coreLoop(ctx)
+		}
 	})
+}
+
+// Close stops the embedded mihomo core. It is safe to call more than once.
+func (s *Service) Close() {
+	if s.core != nil {
+		s.core.Close()
+	}
 }
 
 // Version returns the build version.
@@ -644,6 +688,7 @@ func (s *Service) checkAllStale(ctx context.Context, force bool) {
 				Type:        typ,
 				Server:      server,
 				Port:        port,
+				Proxy:       proxy,
 			})
 		}
 	}
@@ -715,6 +760,7 @@ func (s *Service) CheckSource(ctx context.Context, id string) (int, error) {
 			Type:        typ,
 			Server:      server,
 			Port:        port,
+			Proxy:       proxy,
 		})
 	}
 	s.mu.RUnlock()

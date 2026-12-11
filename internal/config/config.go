@@ -33,6 +33,25 @@ type Config struct {
 	ShutdownTimeout    time.Duration
 	OnDemandTimeout    time.Duration
 	TrustProxy         bool
+
+	// Embedded mihomo core. The core is used both as a real protocol prober
+	// and, when a profile is available, as a local mixed proxy.
+	CoreEnabled        bool
+	CoreMixedPort      int
+	CoreBindAddress    string
+	CoreAllowLAN       bool
+	CoreAuth           string
+	CoreProfile        string
+	CoreTestURL        string
+	CoreConcurrency    int
+	CoreTestTimeout    time.Duration
+	GeoAutoUpdate      bool
+	GeoUpdateInterval  time.Duration
+	GeoIPURL           string
+	GeoSiteURL         string
+	GeoMMDBURL         string
+	GeoASNURL          string
+	MihomoVersionCheck bool
 }
 
 // Load reads CLASHREV_* variables and validates them.
@@ -57,6 +76,23 @@ func Load() (Config, error) {
 		ShutdownTimeout:    loader.duration("CLASHREV_SHUTDOWN_TIMEOUT", 10*time.Second),
 		OnDemandTimeout:    loader.duration("CLASHREV_ON_DEMAND_TIMEOUT", 10*time.Second),
 		TrustProxy:         loader.boolean("CLASHREV_TRUST_PROXY", false),
+
+		CoreEnabled:        loader.boolean("CLASHREV_CORE_ENABLED", true),
+		CoreMixedPort:      loader.integer("CLASHREV_CORE_MIXED_PORT", 18787),
+		CoreBindAddress:    env("CLASHREV_CORE_BIND_ADDRESS", "0.0.0.0"),
+		CoreAllowLAN:       loader.boolean("CLASHREV_CORE_ALLOW_LAN", true),
+		CoreAuth:           strings.TrimSpace(os.Getenv("CLASHREV_CORE_AUTH")),
+		CoreProfile:        strings.TrimSpace(os.Getenv("CLASHREV_CORE_PROFILE")),
+		CoreTestURL:        env("CLASHREV_CORE_TEST_URL", "http://www.gstatic.com/generate_204"),
+		CoreConcurrency:    loader.integer("CLASHREV_CORE_CONCURRENCY", 16),
+		CoreTestTimeout:    loader.duration("CLASHREV_CORE_TEST_TIMEOUT", 5*time.Second),
+		GeoAutoUpdate:      loader.boolean("CLASHREV_GEO_AUTO_UPDATE", true),
+		GeoUpdateInterval:  loader.duration("CLASHREV_GEO_UPDATE_INTERVAL", 24*time.Hour),
+		GeoIPURL:           env("CLASHREV_GEOIP_URL", "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat"),
+		GeoSiteURL:         env("CLASHREV_GEOSITE_URL", "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"),
+		GeoMMDBURL:         env("CLASHREV_GEO_MMDB_URL", "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb"),
+		GeoASNURL:          env("CLASHREV_GEO_ASN_URL", "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/GeoLite2-ASN.mmdb"),
+		MihomoVersionCheck: loader.boolean("CLASHREV_MIHOMO_UPDATE_CHECK", true),
 	}
 	if loader.err != nil {
 		return Config{}, loader.err
@@ -102,6 +138,32 @@ func (c Config) Validate() error {
 	}
 	if c.PublicBaseURL != "" && !strings.HasPrefix(c.PublicBaseURL, "http://") && !strings.HasPrefix(c.PublicBaseURL, "https://") {
 		return errors.New("CLASHREV_PUBLIC_BASE_URL must start with http:// or https://")
+	}
+	if c.CoreEnabled {
+		if c.CoreMixedPort < 1 || c.CoreMixedPort > 65535 {
+			return errors.New("CLASHREV_CORE_MIXED_PORT must be between 1 and 65535")
+		}
+		if strings.TrimSpace(c.CoreBindAddress) == "" {
+			return errors.New("CLASHREV_CORE_BIND_ADDRESS must not be empty")
+		}
+		if c.CoreConcurrency < 1 || c.CoreConcurrency > 64 {
+			return errors.New("CLASHREV_CORE_CONCURRENCY must be between 1 and 64")
+		}
+		if c.CoreTestTimeout <= 0 {
+			return errors.New("CLASHREV_CORE_TEST_TIMEOUT must be positive")
+		}
+		if !strings.HasPrefix(c.CoreTestURL, "http://") && !strings.HasPrefix(c.CoreTestURL, "https://") {
+			return errors.New("CLASHREV_CORE_TEST_URL must start with http:// or https://")
+		}
+		if c.GeoUpdateInterval < time.Hour {
+			return errors.New("CLASHREV_GEO_UPDATE_INTERVAL must be at least 1h")
+		}
+		for _, pair := range strings.Split(c.CoreAuth, ",") {
+			pair = strings.TrimSpace(pair)
+			if pair != "" && !strings.Contains(pair, ":") {
+				return errors.New("CLASHREV_CORE_AUTH entries must be user:pass")
+			}
+		}
 	}
 	return nil
 }

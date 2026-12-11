@@ -173,6 +173,7 @@ func SummarizeNode(node model.Node) model.NodeSummary {
 		Country:     node.Country,
 		Alive:       node.Health.Alive,
 		Unverified:  node.Health.Unverified,
+		Method:      node.Health.Method,
 		LatencyMS:   node.Health.LatencyMS,
 		CheckedAt:   node.Health.CheckedAt,
 		Error:       node.Health.Error,

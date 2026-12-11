@@ -202,6 +202,7 @@ func (s *Service) ImportSources(bundle SourceBundle) (BundleImportResult, error)
 		go s.refreshIDs(context.Background(), refreshIDs, true)
 	}
 	s.kickHealth()
+	s.kickCore()
 	return result, nil
 }
 

@@ -267,11 +267,15 @@ type HealthSample struct {
 // history used for stability ranking. Fingerprints are stable across source
 // refreshes because they exclude the display name.
 type Health struct {
-	Alive      bool       `json:"alive"`
-	Unverified bool       `json:"unverified,omitempty"`
-	LatencyMS  int64      `json:"latency_ms,omitempty"`
-	CheckedAt  *time.Time `json:"checked_at,omitempty"`
-	Error      string     `json:"error,omitempty"`
+	Alive      bool  `json:"alive"`
+	Unverified bool  `json:"unverified,omitempty"`
+	LatencyMS  int64 `json:"latency_ms,omitempty"`
+	// Method records how the node was checked: "tcp" for the lightweight
+	// reachability probe or "mihomo" for a real request through the embedded
+	// core. Empty means the result predates method tracking.
+	Method    string     `json:"method,omitempty"`
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
+	Error     string     `json:"error,omitempty"`
 
 	Samples        []HealthSample `json:"samples,omitempty"`
 	Checks         int            `json:"checks,omitempty"`
@@ -495,6 +499,7 @@ type NodeSummary struct {
 	Country     Country    `json:"country"`
 	Alive       bool       `json:"alive"`
 	Unverified  bool       `json:"unverified"`
+	Method      string     `json:"method,omitempty"`
 	LatencyMS   int64      `json:"latency_ms,omitempty"`
 	CheckedAt   *time.Time `json:"checked_at,omitempty"`
 	Error       string     `json:"error,omitempty"`
@@ -590,4 +595,43 @@ type RuleSimulation struct {
 	Skipped     int              `json:"skipped"`
 	Warnings    []string         `json:"warnings"`
 	GeneratedAt time.Time        `json:"generated_at"`
+}
+
+// GeoFile describes one geodata asset used by the embedded mihomo core.
+type GeoFile struct {
+	Key             string     `json:"key"`
+	Name            string     `json:"name"`
+	Exists          bool       `json:"exists"`
+	Size            int64      `json:"size,omitempty"`
+	ModifiedAt      *time.Time `json:"modified_at,omitempty"`
+	RemoteSize      int64      `json:"remote_size,omitempty"`
+	UpdateAvailable bool       `json:"update_available,omitempty"`
+}
+
+// CoreStatus is the public, read-only state of the embedded mihomo core.
+type CoreStatus struct {
+	Enabled          bool       `json:"enabled"`
+	Running          bool       `json:"running"`
+	State            string     `json:"state"`
+	ProfileID        string     `json:"profile_id,omitempty"`
+	ProfileName      string     `json:"profile_name,omitempty"`
+	MixedPort        int        `json:"mixed_port"`
+	BindAddress      string     `json:"bind_address"`
+	AllowLAN         bool       `json:"allow_lan"`
+	AuthRequired     bool       `json:"auth_required"`
+	LocalProxy       string     `json:"local_proxy,omitempty"`
+	LANAddresses     []string   `json:"lan_addresses,omitempty"`
+	Version          string     `json:"version,omitempty"`
+	LatestVersion    string     `json:"latest_version,omitempty"`
+	UpdateAvailable  bool       `json:"update_available"`
+	VersionError     string     `json:"version_error,omitempty"`
+	ReleaseURL       string     `json:"release_url,omitempty"`
+	VersionCheckedAt *time.Time `json:"version_checked_at,omitempty"`
+	Geo              []GeoFile  `json:"geo,omitempty"`
+	GeoAutoUpdate    bool       `json:"geo_auto_update"`
+	GeoUpdating      bool       `json:"geo_updating"`
+	GeoError         string     `json:"geo_error,omitempty"`
+	GeoCheckedAt     *time.Time `json:"geo_checked_at,omitempty"`
+	Error            string     `json:"error,omitempty"`
+	AppliedAt        *time.Time `json:"applied_at,omitempty"`
 }

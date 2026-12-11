@@ -22,6 +22,7 @@ type CheckNodeEvent struct {
 	Type        string        `json:"type"`
 	Country     model.Country `json:"country"`
 	Status      string        `json:"status"`
+	Method      string        `json:"method,omitempty"`
 	LatencyMS   int64         `json:"latency_ms,omitempty"`
 	CheckedAt   *time.Time    `json:"checked_at,omitempty"`
 	Error       string        `json:"error,omitempty"`
@@ -144,6 +145,7 @@ func (s *Service) CheckFilterStream(ctx context.Context, filter NodeFilter, emit
 			summary := candidateMeta.summary
 			summary.Alive = result.Alive
 			summary.Unverified = result.Unverified
+			summary.Method = result.Method
 			summary.LatencyMS = result.LatencyMS
 			summary.CheckedAt = result.CheckedAt
 			summary.Error = result.Error
@@ -155,6 +157,7 @@ func (s *Service) CheckFilterStream(ctx context.Context, filter NodeFilter, emit
 				Type:        summary.Type,
 				Country:     summary.Country,
 				Status:      nodeStatus(summary),
+				Method:      result.Method,
 				LatencyMS:   result.LatencyMS,
 				CheckedAt:   result.CheckedAt,
 				Error:       result.Error,
@@ -254,6 +257,7 @@ func (s *Service) checkCandidates(filter NodeFilter) []checkCandidate {
 				Country:     country,
 				Alive:       h.Alive,
 				Unverified:  h.Unverified,
+				Method:      h.Method,
 				LatencyMS:   h.LatencyMS,
 				CheckedAt:   h.CheckedAt,
 				Error:       h.Error,
@@ -279,6 +283,7 @@ func (s *Service) checkCandidates(filter NodeFilter) []checkCandidate {
 					Type:        typ,
 					Server:      server,
 					Port:        port,
+					Proxy:       proxy,
 				},
 				summary: summary,
 			})

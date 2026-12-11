@@ -532,6 +532,8 @@
         ${statCard("覆盖地区", overview.regions, "按节点名称识别", `${overview.pending} 个节点待检测`, ICONS.globe, "is-amber")}
       </div>
 
+      ${corePanelTemplate()}
+
       <div class="layout-2">
         <section class="panel">
           <div class="panel-head">
@@ -567,12 +569,98 @@
           <div class="panel-body">
             <div class="steps">
               <div class="step"><span class="step-num">01</span><h4>接入源</h4><p>支持带 token 的 Clash 订阅地址，也可以直接导入订阅文件。</p></div>
-              <div class="step"><span class="step-num">02</span><h4>筛选存活</h4><p>TCP 探测节点，只把通过的节点写入输出配置。</p></div>
+              <div class="step"><span class="step-num">02</span><h4>筛选存活</h4><p>通过内置 mihomo 真实请求测试节点，只把通过的节点写入输出配置。</p></div>
               <div class="step"><span class="step-num">03</span><h4>稳定输出</h4><p>按国家/地区分组，复制订阅地址到 Clash 客户端。</p></div>
             </div>
           </div>
         </section>
       </div>`;
+  }
+
+  function corePanelTemplate() {
+    const core = state.data?.core;
+    if (!core) return "";
+    const labels = {
+      running: ["运行中", "ok"],
+      starting: ["正在加载", "pending"],
+      idle: ["等待配置", "pending"],
+      no_profile: ["没有可用配置", "warn"],
+      error: ["加载失败", "error"],
+      disabled: ["未启用", "disabled"],
+    };
+    const [label, tone] = labels[core.state] || [core.state || "未知", "pending"];
+    const proxyPort = core.mixed_port || 18787;
+    const proxy = core.local_proxy || `127.0.0.1:${proxyPort}`;
+    // When the panel is opened via a LAN IP (bare metal or Docker host), that
+    // address is more useful than the kernel's container-side interface.
+    const panelHost = window.location.hostname;
+    const panelIsIP = /^[0-9.]+$/.test(panelHost) || (panelHost.includes(":") && /^[0-9a-fA-F:]+$/.test(panelHost));
+    const lan = core.allow_lan
+      ? (panelIsIP && panelHost !== "127.0.0.1" && panelHost !== "::1"
+        ? `${panelHost}:${proxyPort}`
+        : ((core.lan_addresses || [])[0] || ""))
+      : "";
+    const geo = Array.isArray(core.geo) ? core.geo : [];
+    const version = core.version && core.version !== "unknown" ? `v${core.version}` : "未知版本";
+    const latest = core.latest_version ? `v${core.latest_version}` : "";
+    const update = core.update_available
+      ? `<div class="core-note is-warn">发现新版本 <b>${esc(latest)}</b>。库升级需要重新编译并重启：<code>make upgrade-mihomo</code>${core.release_url ? ` · <a href="${escAttr(core.release_url)}" target="_blank" rel="noreferrer noopener">查看发布说明</a>` : ""}</div>`
+      : core.version_error
+        ? `<div class="core-note is-warn">版本检测失败：${esc(core.version_error)}</div>`
+        : core.version_checked_at
+          ? `<div class="core-note is-ok">已是最新版本${latest ? `（${esc(latest)}）` : ""}</div>`
+          : "";
+    const geoRows = geo.map((item) => `
+      <div class="geo-row">
+        <span class="geo-name">${esc(item.name)}</span>
+        <span class="geo-size">${item.exists ? `${fmtBytes(item.size)} · ${fmtDateTime(item.modified_at)}` : "缺失"}</span>
+        ${item.update_available ? `<span class="badge warn">可更新</span>` : ""}
+      </div>`).join("");
+    return `
+      <section class="panel core-panel">
+        <div class="panel-head">
+          <div><h3>本地代理内核</h3><p>嵌入式 mihomo · 独立于控制台端口 · 代理端口 ${core.mixed_port || 18787}</p></div>
+          <span class="badge ${tone}"><span class="status-dot"></span>${esc(label)}</span>
+        </div>
+        <div class="panel-body">
+          <div class="core-grid">
+            <div class="core-main">
+              <span class="core-state-dot is-${tone}" aria-hidden="true"></span>
+              <div>
+                <strong>${core.running ? esc(proxy) : "本地代理未监听"}</strong>
+                <p>${core.running ? `由「${esc(core.profile_name || "输出配置")}」提供节点 · 监听 ${esc(core.bind_address || "0.0.0.0")}` : esc(core.error || "创建并启用一个输出订阅后会自动加载")}</p>
+                ${core.running && lan ? `<p class="core-lan">局域网地址 <code>${esc(lan)}</code>${(core.lan_addresses || []).length > 1 ? ` 等 ${core.lan_addresses.length} 个网卡地址` : ""}</p>` : ""}
+              </div>
+            </div>
+            <div class="core-actions">
+              ${core.running ? `<button class="btn btn-small" data-action="copy-core" type="button">复制本机地址</button>` : ""}
+              ${core.running && lan ? `<button class="btn btn-small" data-action="copy-core-lan" data-address="${escAttr(lan)}" type="button">复制局域网地址</button>` : ""}
+              <button class="btn btn-small" data-action="core-reload" type="button" ${core.enabled ? "" : "disabled"}>重新加载</button>
+              <button class="btn btn-small" data-action="core-check-version" type="button" ${core.enabled ? "" : "disabled"}>检测版本</button>
+            </div>
+          </div>
+          <div class="core-meta">
+            <span>mihomo <b>${esc(version)}</b></span>
+            <span>代理端口 <b>${core.mixed_port || 18787}</b></span>
+            <span>认证 <b>${core.auth_required ? "已开启" : "未设置"}</b></span>
+            <span>GEO 自动更新 <b>${core.geo_auto_update ? "已启用" : "已关闭"}</b></span>
+          </div>
+          ${update}
+          ${core.allow_lan && !core.auth_required && (core.lan_addresses || []).length ? `<div class="core-note is-warn">局域网代理未设置认证，同一网络内任何设备都可直接使用；如需限制，请设置 <code>CLASHREV_CORE_AUTH=user:pass</code>。</div>` : ""}
+          ${core.error ? `<div class="core-note is-error">${esc(core.error)}</div>` : ""}
+          <div class="core-geo">
+            <div class="core-geo-head">
+              <div><strong>GEO 数据</strong><small>${core.geo_checked_at ? `上次检测 ${fmtDateTime(core.geo_checked_at)}` : "GeoIP / GeoSite / ASN"}</small></div>
+              <div class="core-actions">
+                <button class="btn btn-small" data-action="core-check-geo" type="button" ${core.enabled ? "" : "disabled"}>检测更新</button>
+                <button class="btn btn-small btn-primary" data-action="core-update-geo" type="button" ${core.geo_updating ? "disabled" : ""}>${core.geo_updating ? "更新中…" : "更新 GEO"}</button>
+              </div>
+            </div>
+            <div class="geo-list">${geoRows || `<p class="form-note">暂无 GEO 文件信息。</p>`}</div>
+            ${core.geo_error ? `<div class="core-note is-warn">${esc(core.geo_error)}</div>` : ""}
+          </div>
+        </div>
+      </section>`;
   }
 
   function statCard(label, value, foot, note, icon, extra) {
@@ -1732,12 +1820,15 @@
     node.latency_ms = update.latency_ms || 0;
     node.checked_at = update.checked_at || new Date().toISOString();
     node.error = update.error || "";
+    node.method = update.method || node.method || "";
     state.countryAggVersion += 1;
     state.countryAggCache = null;
     const row = document.querySelector(`tr[data-fingerprint="${CSS.escape(update.fingerprint)}"]`);
     if (!row) return;
     const statusCell = row.querySelector("[data-live-status]");
     if (statusCell) statusCell.innerHTML = statusBadge(update.status, STATUS_LABELS);
+    const methodCell = row.querySelector("[data-live-method]");
+    if (methodCell) methodCell.textContent = node.method === "mihomo" ? "真实" : node.method === "tcp" ? "TCP" : "";
     const latencyCell = row.querySelector("[data-live-latency]");
     if (latencyCell) {
       latencyCell.textContent = update.latency_ms ? `${update.latency_ms} ms` : "—";
@@ -1809,7 +1900,7 @@
               <td><span class="node-name"><span>${esc(node.name)}</span></span>${node.error ? `<span class="node-sub" title="${esc(node.error)}">${esc(truncate(node.error, 36))}</span>` : ""}</td>
               <td><button class="country-cell" data-action="filter-country" data-code="${esc(node.country?.code || "XX")}" type="button">${esc(node.country?.flag || "🌐")} ${esc(node.country?.name || "其他")}</button></td>
               <td title="${esc(node.source_name)}">${esc(truncate(node.source_name, 16))}</td>
-              <td class="mono">${esc(node.type)}</td>
+              <td class="mono">${esc(node.type)}${node.method ? `<small class="method-tag" data-live-method>${node.method === "mihomo" ? "真实" : "TCP"}</small>` : `<small class="method-tag" data-live-method></small>`}</td>
               <td class="mono">${esc(node.server)}:${node.port}</td>
               <td class="latency ${latencyClass}" data-live-latency>${latency}</td>
               <td class="node-quality" title="${esc(qualityTitle)}">
@@ -2302,11 +2393,11 @@
             <label class="field"><span>排除节点正则（可选）</span><input name="exclude" type="text" spellcheck="false" placeholder="例如：(官网|流量|过期)" value="${escAttr(profile?.exclude || "")}"><small>在包含规则之后再排除。</small></label>
             <div class="span-2">
               <div class="switch-row">
-                <div class="switch-copy"><strong>仅输出存活节点</strong><small>订阅被读取时对缓存过期的节点执行 TCP 探测，只把通过检测的节点写入配置。</small></div>
+                <div class="switch-copy"><strong>仅输出存活节点</strong><small>订阅被读取时对缓存过期的节点执行真实代理检测，只把通过检测的节点写入配置。</small></div>
                 <label class="switch"><input name="only_alive" type="checkbox" ${onlyAlive ? "checked" : ""}><span></span></label>
               </div>
               <div class="switch-row" data-unverified-row>
-                <div class="switch-copy"><strong>包含未验证的 UDP 节点</strong><small>Hysteria2、TUIC、WireGuard 等 UDP 协议无法用 TCP 探测，开启后会把它们视作可用；这不能保证节点真实可用。</small></div>
+                <div class="switch-copy"><strong>包含内核不支持的节点</strong><small>Hysteria2、TUIC、WireGuard 等协议已可由内核真实检测；仅 mihomo 也不支持的协议会标记为未验证，开启后仍会写入配置，但不保证可用。</small></div>
                 <label class="switch"><input name="allow_unverified" type="checkbox" ${allowUnverified ? "checked" : ""}><span></span></label>
               </div>
               <div class="switch-row">
@@ -3384,6 +3475,20 @@
 
   /* ---------------- actions ---------------- */
 
+  async function runCoreAction(path, success) {
+    try {
+      const payload = await api(path, { method: "POST" });
+      if (payload?.core) {
+        state.data.core = payload.core;
+        renderApp();
+      }
+      toast(success, "success");
+    } catch (error) {
+      toast(error.message, "error");
+      loadData({ silent: true });
+    }
+  }
+
   async function handleActionClick(event) {
     const target = event.target.closest("[data-action]");
     if (!target) return;
@@ -3436,6 +3541,38 @@
     }
     if (action === "retry") {
       boot();
+      return;
+    }
+    if (action === "copy-core") {
+      await copyText(state.data?.core?.local_proxy || "", {
+        success: "本机代理地址已复制",
+        failure: "复制失败，请手动选择地址",
+      });
+      return;
+    }
+    if (action === "copy-core-lan") {
+      await copyText(target.dataset.address || "", {
+        success: "局域网代理地址已复制",
+        failure: "复制失败，请手动选择地址",
+      });
+      return;
+    }
+    if (action === "core-reload") {
+      await runCoreAction("/api/core/reload", "已请求重新加载内核");
+      window.setTimeout(() => loadData({ silent: true }), 1800);
+      return;
+    }
+    if (action === "core-check-version") {
+      await runCoreAction("/api/core/version/check", "版本检测完成");
+      return;
+    }
+    if (action === "core-check-geo") {
+      await runCoreAction("/api/core/geo/check", "GEO 检测完成");
+      return;
+    }
+    if (action === "core-update-geo") {
+      await runCoreAction("/api/core/geo/update", "已开始更新 GEO 数据，完成后会自动重新加载");
+      window.setTimeout(() => loadData({ silent: true }), 2000);
       return;
     }
     if (action === "edit-source") {

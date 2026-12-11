@@ -118,6 +118,7 @@ func (s *Service) RefreshSource(ctx context.Context, id string, force bool) (mod
 	s.mu.Unlock()
 
 	s.kickHealth()
+	s.kickCore()
 	return updated, nil
 }
 
