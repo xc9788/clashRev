@@ -14,11 +14,11 @@ func TestRenderNFTContainsGatewayRules(t *testing.T) {
 		DNSPort:    1053,
 	})
 	for _, want := range []string{
-		"table inet clashrev",
+		"table ip clashrev",
 		`iifname "br-lan" ip daddr 192.168.10.2 return`,
 		`iifname "br-lan" meta l4proto { tcp, udp } th dport 53 return`,
-		`iifname "br-lan" meta nfproto ipv4 meta l4proto { tcp, udp } tproxy to :18785 meta mark set 0x1 accept`,
-		`iifname "br-lan" meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 redirect to :1053`,
+		`iifname "br-lan" meta l4proto { tcp, udp } tproxy to :18785 meta mark set 0x1 accept`,
+		`iifname "br-lan" meta l4proto { tcp, udp } th dport 53 redirect to :1053`,
 		`iifname "br-lan" ip daddr != { 10.0.0.0/8`,
 		"masquerade",
 		"policy accept",

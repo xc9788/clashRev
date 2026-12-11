@@ -39,7 +39,7 @@ func RenderNFT(cfg RuleConfig) string {
 		cfg.DNSPort = 1053
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "table inet clashrev {\n")
+	fmt.Fprintf(&b, "table ip clashrev {\n")
 	fmt.Fprintf(&b, "  chain prerouting {\n")
 	fmt.Fprintf(&b, "    type filter hook prerouting priority mangle; policy accept;\n")
 	if ip != "" {
@@ -52,11 +52,11 @@ func RenderNFT(cfg RuleConfig) string {
 	// Do not filter on the host's own LAN CIDR: a downstream router may route
 	// its clients' private addresses without NAT, and those packets still need
 	// to reach the transparent listener.
-	fmt.Fprintf(&b, "    iifname %q meta nfproto ipv4 meta l4proto { tcp, udp } tproxy to :%d meta mark set 0x1 accept\n", iface, cfg.TProxyPort)
+	fmt.Fprintf(&b, "    iifname %q meta l4proto { tcp, udp } tproxy to :%d meta mark set 0x1 accept\n", iface, cfg.TProxyPort)
 	fmt.Fprintf(&b, "  }\n")
 	fmt.Fprintf(&b, "  chain dns_redirect {\n")
 	fmt.Fprintf(&b, "    type nat hook prerouting priority dstnat; policy accept;\n")
-	fmt.Fprintf(&b, "    iifname %q meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 redirect to :%d\n", iface, cfg.DNSPort)
+	fmt.Fprintf(&b, "    iifname %q meta l4proto { tcp, udp } th dport 53 redirect to :%d\n", iface, cfg.DNSPort)
 	fmt.Fprintf(&b, "  }\n")
 	fmt.Fprintf(&b, "  chain postrouting {\n")
 	fmt.Fprintf(&b, "    type nat hook postrouting priority srcnat; policy accept;\n")

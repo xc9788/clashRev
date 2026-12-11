@@ -250,7 +250,7 @@ func (m *Manager) startLocked(ctx context.Context) error {
 	m.prevForward = forward
 
 	// Recreate our own table only. Other firewall tables are never touched.
-	_, _ = run(ctx, nft, "delete", "table", "inet", "clashrev")
+	_, _ = run(ctx, nft, "delete", "table", "ip", "clashrev")
 	if _, err := runInput(ctx, nft, RenderNFT(RuleConfig{
 		Interface:  iface,
 		IP:         ip,
@@ -287,7 +287,7 @@ func (m *Manager) stopLocked() {
 		m.cleanupLocked(ctx, nft, ipCmd)
 	} else {
 		if nftErr == nil {
-			_, _ = run(ctx, nft, "delete", "table", "inet", "clashrev")
+			_, _ = run(ctx, nft, "delete", "table", "ip", "clashrev")
 		}
 		if ipErr == nil {
 			_, _ = run(ctx, ipCmd, "-4", "rule", "del", "pref", "1000")
@@ -302,7 +302,7 @@ func (m *Manager) stopLocked() {
 }
 
 func (m *Manager) cleanupLocked(ctx context.Context, nft, ipCmd string) {
-	_, _ = run(ctx, nft, "delete", "table", "inet", "clashrev")
+	_, _ = run(ctx, nft, "delete", "table", "ip", "clashrev")
 	_, _ = run(ctx, ipCmd, "-4", "rule", "del", "pref", "1000")
 	_, _ = run(ctx, ipCmd, "-4", "route", "flush", "table", "100")
 	m.restoreForwarding()
@@ -453,7 +453,7 @@ func (m *Manager) cleanupIfPossible() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if nft, err := commandPath("nft"); err == nil {
-		_, _ = run(ctx, nft, "delete", "table", "inet", "clashrev")
+		_, _ = run(ctx, nft, "delete", "table", "ip", "clashrev")
 	}
 	if ipCmd, err := commandPath("ip"); err == nil {
 		_, _ = run(ctx, ipCmd, "-4", "rule", "del", "pref", "1000")
