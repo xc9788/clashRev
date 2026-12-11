@@ -113,7 +113,7 @@ docker compose pull && docker compose up -d
 
 Compose 部署时配置由 `environment:` 注入；镜像内没有 `.env`，所以自动加载 `.env` 不会影响容器。宿主机 `.env` 只用于 Compose 变量插值，并且已被 `.dockerignore` 排除，不会进入 Docker 构建上下文。
 
-Compose 默认使用名为 `clashrev-data` 的数据卷，把面板端口发布到宿主机 `8787`，并发布 `18787-18797` 整个代理端口段。这是两个独立端口组：`8787` 是控制台，`18787-18797` 是可在控制台切换的代理；mihomo 的内部混合端口 `18788` 只监听容器回环，不对外发布。首次启动会从 GitHub Releases 下载 mihomo 到数据卷；离线环境可把已有二进制挂载进容器，并设置 `CLASHREV_MIHOMO_BIN` 指向它。
+Compose 默认使用名为 `clashrev-data` 的数据卷，把面板端口发布到宿主机 `8787`，并发布 `18787`、`18789-18797` 代理端口段（`18788` 保留给 mihomo 内部端口）。`8787` 是控制台，`18787`/`18789-18797` 是可在控制台切换的代理；mihomo 的内部混合端口 `18788` 只监听容器回环，不对外发布。首次启动会从 GitHub Releases 下载 mihomo 到数据卷；离线环境可把已有二进制挂载进容器，并设置 `CLASHREV_MIHOMO_BIN` 指向它。
 
 ```bash
 # Compose 强制要求管理令牌；没有它不会启动
@@ -225,7 +225,7 @@ ClashRev 不再在进程内解析节点，而是把节点写入外部 mihomo 配
 只要存在启用的输出配置，ClashRev 就会把该配置的节点、策略组和规则加载进外部内核：
 
 - **控制台端口**：`8787`（保持原有行为，裸机默认只监听 `127.0.0.1`）；
-- **代理端口**：默认 `18787`，可在控制台切换为 `18787-18797`；由 ClashRev 网关提供 HTTP/SOCKS5 认证与配额，再转发到 `127.0.0.1:18788` 的 mihomo；
+- **代理端口**：默认 `18787`，可在控制台切换为 `18787-18797`（`18788` 保留给内核内部端口）；由 ClashRev 网关提供 HTTP/SOCKS5 认证与配额，再转发到 `127.0.0.1:18788` 的 mihomo；
 - 代理默认监听 `0.0.0.0:18787`，局域网设备可直接使用；
 - 默认使用第一个启用的输出配置，可用 `CLASHREV_CORE_PROFILE=<ID 或名称>` 固定；
 - **出口订阅与模式**：可在“本地代理”页选择任一启用的输出订阅作为出口，并切换 `规则 / 全局 / 直连` 三种模式；
@@ -322,7 +322,7 @@ socks5h://user:password@127.0.0.1:1080
 | `CLASHREV_TRUST_PROXY` | `false` | 信任 `X-Forwarded-Proto` 推断公开 URL |
 | `CLASHREV_USER_AGENT` | `clashrev/1.0` | 拉取上游时使用的默认 UA |
 | `CLASHREV_CORE_ENABLED` | `true` | 启用外部 mihomo、真实检测和代理网关 |
-| `CLASHREV_CORE_MIXED_PORT` | `18787` | 公开代理端口，可在 18787-18797 间切换 |
+| `CLASHREV_CORE_MIXED_PORT` | `18787` | 公开代理端口，18787-18797，18788 保留 |
 | `CLASHREV_CORE_INTERNAL_PORT` | `18788` | mihomo 内部混合端口，仅监听回环 |
 | `CLASHREV_CORE_MODE` | `rule` | 初始路由模式：`rule` / `global` / `direct`，控制台可改 |
 | `CLASHREV_CORE_BIND_ADDRESS` | `0.0.0.0` | 代理网关监听地址；只本机用可改 `127.0.0.1` |

@@ -770,7 +770,7 @@
                 <input data-proxy-port type="number" min="${minPort}" max="${maxPort}" value="${port}" inputmode="numeric">
                 <button class="btn btn-small btn-primary" data-action="save-proxy-port" type="button">应用端口</button>
               </div>
-              <small>支持 ${minPort}-${maxPort}；Docker 已发布该端口段，切换后请同步调整客户端代理地址。</small>
+              <small>支持 ${minPort}-${maxPort}，其中 18788 保留给内核内部端口；Docker 已发布可用端口段。</small>
             </label>
           </div>
           <div class="core-meta">

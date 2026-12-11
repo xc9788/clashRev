@@ -33,7 +33,7 @@ ENV CLASHREV_ADDR=0.0.0.0:8787 \
     CLASHREV_CORE_BIND_ADDRESS=0.0.0.0 \
     CLASHREV_CORE_ALLOW_LAN=true \
     CLASHREV_MIHOMO_AUTO_DOWNLOAD=true
-EXPOSE 8787 18787-18797
+EXPOSE 8787 18787 18789-18797
 VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s \
     CMD wget -qO- http://127.0.0.1:8787/healthz >/dev/null || exit 1
