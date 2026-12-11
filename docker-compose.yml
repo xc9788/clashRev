@@ -16,9 +16,11 @@ services:
       # The embedded mihomo mixed proxy is a second port, separate from the
       # panel on 8787. It is published to the LAN by default; set
       # CLASHREV_CORE_AUTH or change the left side to 127.0.0.1 to restrict it.
-      # Publish the whole allowed range so the port can be changed from the
-      # console without recreating the container.
-      - "0.0.0.0:18787-18797:18787-18797"
+      # 18788 is reserved for mihomo's internal loopback port. Publish the
+      # public range around it so the port can be changed without recreating
+      # the container.
+      - "0.0.0.0:18787:18787"
+      - "0.0.0.0:18789-18797:18789-18797"
     environment:
       # Publishing the port is not enough: the process inside the container
       # defaults to 127.0.0.1:8787 and must listen on all interfaces too.
