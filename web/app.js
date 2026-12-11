@@ -269,6 +269,10 @@
       if (event.target.matches("[data-rule-input]")) {
         syncRuleLabField(event.target);
       }
+      if (event.target.matches("[data-health-source]")) {
+        state.nodeFilter.source_id = event.target.value;
+        loadNodes();
+      }
     });
   }
 
