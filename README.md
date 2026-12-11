@@ -48,7 +48,7 @@ ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换�
 
 ## 快速开始
 
-要求：Go 1.22+。ClashRev 自身只依赖 `gopkg.in/yaml.v3`；mihomo 在首次启动时从 GitHub Releases 下载（离线时可用 `CLASHREV_MIHOMO_BIN` 指定已有二进制）。国内构建可设置 `GOPROXY=https://goproxy.cn,direct`；下载 mihomo 也可配置镜像。
+要求：Go 1.22+。ClashRev 自身只依赖 `gopkg.in/yaml.v3`。官方 Docker 镜像已内置 mihomo，离线也能启动；裸机运行首次启动会从 GitHub Releases 下载，离线时可用 `CLASHREV_MIHOMO_BIN` 指定已有二进制。国内构建可设置 `GOPROXY=https://goproxy.cn,direct`；下载 mihomo 也可配置镜像。
 
 ```bash
 git clone <this-repo> clashRev
@@ -113,7 +113,7 @@ docker compose pull && docker compose up -d
 
 Compose 部署时配置由 `environment:` 注入；镜像内没有 `.env`，所以自动加载 `.env` 不会影响容器。宿主机 `.env` 只用于 Compose 变量插值，并且已被 `.dockerignore` 排除，不会进入 Docker 构建上下文。
 
-Compose 默认使用名为 `clashrev-data` 的数据卷，把面板端口发布到宿主机 `8787`，并发布完整的 `18787-18797` 代理端口段。`8787` 是控制台，`18787-18797` 是可在控制台连续切换的代理；mihomo 的内部混合端口 `18786` 只监听容器回环，不对外发布。首次启动会从 GitHub Releases 下载 mihomo 到数据卷；离线环境可把已有二进制挂载进容器，并设置 `CLASHREV_MIHOMO_BIN` 指向它。
+Compose 默认使用名为 `clashrev-data` 的数据卷，把面板端口发布到宿主机 `8787`，并发布完整的 `18787-18797` 代理端口段。`8787` 是控制台，`18787-18797` 是可在控制台连续切换的代理；mihomo 的内部混合端口 `18786` 只监听容器回环，不对外发布。官方镜像已内置 mihomo，首次启动会把只读种子复制到数据卷，因此无外网也能启动；后续在控制台升级内核时才需要外网，离线升级可挂载新二进制并设置 `CLASHREV_MIHOMO_BIN`。构建镜像时可用 `--build-arg MIHOMO_VERSION=v1.19.34` 固定内置版本。
 
 ```bash
 # Compose 强制要求管理令牌；没有它不会启动
@@ -240,7 +240,7 @@ ClashRev 不再在进程内解析节点，而是把节点写入外部 mihomo 配
 
 ### 版本与 GEO 数据
 
-- **版本检测与升级**：界面显示当前外部 mihomo 版本；点击「检测版本」查询 GitHub Releases，发现新版本后点击「升级内核」下载、校验、替换并热重启。升级失败自动回滚旧二进制，无需重新编译 ClashRev。
+- **版本检测与升级**：界面显示当前外部 mihomo 版本；点击「检测版本」查询 GitHub Releases，发现新版本后点击「升级内核」下载、校验、替换并热重启。升级失败自动回滚旧二进制，无需重新编译 ClashRev；无外网时继续使用镜像内置/数据卷中的二进制。
 - **GEO 数据**：GeoIP（MMDB）、GeoSite、ASN 文件存放在 `data/mihomo/`，界面可查看文件大小与更新时间，并支持远程大小比对和在线更新。首次启动遇到 `GEOIP`/`GEOSITE` 规则且文件缺失时会自动下载。
 - 默认下载源是 `MetaCubeX/meta-rules-dat`。国内网络可通过 `CLASHREV_GEO_MMDB_URL`、`CLASHREV_GEOIP_URL`、`CLASHREV_GEOSITE_URL`、`CLASHREV_GEO_ASN_URL` 换成镜像。
 - 自动更新默认开启，每 24 小时检查一次，可用 `CLASHREV_GEO_AUTO_UPDATE=false` 关闭，或用 `CLASHREV_GEO_UPDATE_INTERVAL=6h` 调整。
@@ -334,7 +334,7 @@ socks5h://user:password@127.0.0.1:1080
 | `CLASHREV_CORE_CONCURRENCY` | `16` | 真实检测并发，1–64 |
 | `CLASHREV_CORE_TEST_TIMEOUT` | `5s` | 单节点真实检测超时 |
 | `CLASHREV_MIHOMO_BIN` | 空 | 外部 mihomo 路径；空则使用 `data/mihomo/bin/mihomo` 并自动下载 |
-| `CLASHREV_MIHOMO_AUTO_DOWNLOAD` | `true` | 缺少二进制时自动从 GitHub Releases 下载 |
+| `CLASHREV_MIHOMO_AUTO_DOWNLOAD` | `true` | 数据目录无二进制时自动下载；官方镜像会先使用内置种子 |
 | `CLASHREV_MIHOMO_DOWNLOAD_BASE` | GitHub Releases | 二进制下载镜像前缀 |
 | `CLASHREV_MIHOMO_UPDATE_CHECK` | `true` | 允许检测新版本 |
 | `CLASHREV_GEO_AUTO_UPDATE` | `true` | 定时更新 GEO 数据 |

@@ -11,9 +11,9 @@ ClashRev manages the following external program at runtime:
 
 mihomo is not linked into the ClashRev Go binary, but ClashRev downloads and
 executes it. Distributing ClashRev together with a mihomo binary (including a
-Docker image that bundles one) still requires complying with GPL-3.0: provide the
-corresponding source code, keep copyright and license notices, and make the
-license text available. A copy of GPL-3.0 is bundled at
+Docker image) still requires complying with GPL-3.0: provide the corresponding
+source code, keep copyright and license notices, and make the license text
+available. A copy of GPL-3.0 is bundled at
 `LICENSES/GPL-3.0.txt` and inside the Docker image under
 `/usr/local/share/clashrev/`. The original ClashRev source remains under the MIT
 license in `LICENSE`.

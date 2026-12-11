@@ -106,3 +106,30 @@ func TestAssetName(t *testing.T) {
 		t.Fatal("empty asset name")
 	}
 }
+
+func TestCopyExecutable(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source")
+	target := filepath.Join(dir, "bin", "mihomo")
+	content := []byte("#!/bin/sh\necho mihomo\n")
+	if err := os.WriteFile(source, content, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyExecutable(source, target); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(content) {
+		t.Fatalf("copied content = %q", got)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&0o111 == 0 {
+		t.Fatalf("target is not executable: %v", info.Mode())
+	}
+}

@@ -72,8 +72,34 @@ func (m *Manager) ensureBinary(ctx context.Context) error {
 			return nil
 		}
 	}
+	// Images published by the project bundle mihomo at /usr/local/bin/mihomo.
+	// Seed it into the writable data directory so offline deployments start
+	// without GitHub access, while runtime upgrades still target the data copy.
+	if bundled := findBundledBinary(bin); bundled != "" {
+		target := filepath.Join(m.home, "bin", "mihomo")
+		if err := copyExecutable(bundled, target); err == nil {
+			if version, err := binaryVersion(target); err == nil {
+				m.mu.Lock()
+				m.bin = target
+				m.status.Version = version
+				m.mu.Unlock()
+				m.log.Info("已使用镜像内置的 mihomo 二进制", "source", bundled, "target", target, "version", version)
+				return nil
+			}
+			_ = os.Remove(target)
+		} else {
+			m.log.Warn("复制内置 mihomo 失败，尝试直接使用内置二进制", "source", bundled, "error", err)
+			if version, err := binaryVersion(bundled); err == nil {
+				m.mu.Lock()
+				m.bin = bundled
+				m.status.Version = version
+				m.mu.Unlock()
+				return nil
+			}
+		}
+	}
 	if !m.opts.AutoDownload {
-		return fmt.Errorf("找不到可用的 mihomo 可执行文件 %s；请设置 CLASHREV_MIHOMO_BIN 或开启自动下载", bin)
+		return fmt.Errorf("找不到可用的 mihomo 可执行文件 %s；请设置 CLASHREV_MIHOMO_BIN、放入 data/mihomo/bin/mihomo，或使用内置内核镜像", bin)
 	}
 	tag, err := m.latestTag(ctx)
 	if err != nil {
@@ -91,6 +117,58 @@ func (m *Manager) ensureBinary(ctx context.Context) error {
 	m.status.Version = version
 	m.mu.Unlock()
 	return nil
+}
+
+func findBundledBinary(configured string) string {
+	candidates := []string{"/usr/local/bin/mihomo", "/usr/bin/mihomo", "/opt/mihomo/mihomo"}
+	if path, err := exec.LookPath("mihomo"); err == nil {
+		candidates = append(candidates, path)
+	}
+	seen := map[string]struct{}{filepath.Clean(configured): {}}
+	for _, path := range candidates {
+		clean := filepath.Clean(path)
+		if _, exists := seen[clean]; exists {
+			continue
+		}
+		seen[clean] = struct{}{}
+		if info, err := os.Stat(clean); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return clean
+		}
+	}
+	return ""
+}
+
+func copyExecutable(source, target string) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".mihomo-copy-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := io.Copy(tmp, in); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o755); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, target)
 }
 
 // CheckLatestVersion checks GitHub for the newest release.

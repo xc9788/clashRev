@@ -7,6 +7,7 @@ services:
       context: .
       args:
         VERSION: ${CLASHREV_VERSION:-dev}
+        MIHOMO_VERSION: ${MIHOMO_VERSION:-v1.19.34}
     container_name: clashrev
     restart: unless-stopped
     ports:
