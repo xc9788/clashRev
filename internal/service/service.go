@@ -107,6 +107,13 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 	if err := s.load(); err != nil {
 		return nil, err
 	}
+	// The public proxy range must stay continuous. Older .env files may still
+	// set the internal port to 18788; relocate it outside the range.
+	if s.cfg.CoreInternalPort >= model.ProxyPortMin && s.cfg.CoreInternalPort <= model.ProxyPortMax {
+		logger.Warn("内核内部端口落在公开代理范围内，已自动改为 18786",
+			"configured", s.cfg.CoreInternalPort)
+		s.cfg.CoreInternalPort = 18786
+	}
 	// Persisted proxy settings override environment defaults so a port/profile/
 	// mode change survives a restart.
 	s.mu.Lock()
@@ -119,7 +126,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 		s.state.Proxy.Port = cfg.CoreMixedPort
 		proxyChanged = true
 	}
-	if s.state.Proxy.Port < model.ProxyPortMin || s.state.Proxy.Port > model.ProxyPortMax || s.state.Proxy.Port == cfg.CoreInternalPort {
+	if s.state.Proxy.Port < model.ProxyPortMin || s.state.Proxy.Port > model.ProxyPortMax || s.state.Proxy.Port == s.cfg.CoreInternalPort {
 		s.state.Proxy.Port = cfg.CoreMixedPort
 		proxyChanged = true
 	}
@@ -139,8 +146,8 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 			BinaryPath:        cfg.CoreBinary,
 			DownloadBase:      cfg.CoreDownloadBase,
 			AutoDownload:      cfg.CoreAutoDownload,
-			InternalPort:      cfg.CoreInternalPort,
-			Mode:              cfg.CoreMode,
+			InternalPort:      s.cfg.CoreInternalPort,
+			Mode:              s.cfg.CoreMode,
 			TestURL:           cfg.CoreTestURL,
 			Concurrency:       cfg.CoreConcurrency,
 			TestTimeout:       cfg.CoreTestTimeout,
@@ -159,7 +166,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 		s.gwAuth = &gatewayAuth{svc: s}
 		s.gateway = gateway.New(gateway.Options{
 			ListenAddr:   proxyListenAddr(s.cfg),
-			UpstreamAddr: fmt.Sprintf("127.0.0.1:%d", cfg.CoreInternalPort),
+			UpstreamAddr: fmt.Sprintf("127.0.0.1:%d", s.cfg.CoreInternalPort),
 			Auth:         s.gwAuth,
 		}, logger)
 		s.checker = core.NewProber(manager, tcpProber, cfg.CoreTestURL, cfg.CoreTestTimeout, cfg.CoreConcurrency, logger)

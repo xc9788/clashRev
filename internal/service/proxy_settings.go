@@ -160,7 +160,7 @@ func (s *Service) rebindGateway(port int) error {
 	}
 	replacement := gateway.New(gateway.Options{
 		ListenAddr:   proxyListenAddrFor(cfg, port),
-		UpstreamAddr: fmt.Sprintf("127.0.0.1:%d", cfg.CoreInternalPort),
+		UpstreamAddr: fmt.Sprintf("127.0.0.1:%d", s.cfg.CoreInternalPort),
 		Auth:         s.gwAuth,
 	}, s.log)
 	go func() {
