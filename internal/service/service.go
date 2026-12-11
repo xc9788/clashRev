@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"clashrev/internal/health"
 	"clashrev/internal/model"
 	"clashrev/internal/store"
+	"clashrev/internal/traffic"
 )
 
 var (
@@ -67,6 +69,7 @@ type Service struct {
 	core      *core.Manager
 	gateway   *gateway.Server
 	gwAuth    *gatewayAuth
+	traffic   *traffic.Store
 	coreKick  chan struct{}
 	gatewayMu sync.RWMutex
 	proxyMu   sync.Mutex
@@ -168,7 +171,19 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 			ListenAddr:   proxyListenAddr(s.cfg),
 			UpstreamAddr: fmt.Sprintf("127.0.0.1:%d", s.cfg.CoreInternalPort),
 			Auth:         s.gwAuth,
+			OnLog:        s.recordTraffic,
 		}, logger)
+		trafficStore, trafficErr := traffic.Open(traffic.Options{
+			Dir:      st.Dir(),
+			GeoSite:  filepath.Join(st.Dir(), "mihomo", "GeoSite.dat"),
+			Logger:   logger,
+			Location: cfg.Location,
+		})
+		if trafficErr != nil {
+			logger.Warn("流量记录未启用", "error", trafficErr)
+		} else {
+			s.traffic = trafficStore
+		}
 		s.checker = core.NewProber(manager, tcpProber, cfg.CoreTestURL, cfg.CoreTestTimeout, cfg.CoreConcurrency, logger)
 	}
 	if cfg.CoreEnabled && cfg.CoreAllowLAN && cfg.CoreAuth == "" && len(s.state.ProxyUsers) == 0 {
@@ -296,6 +311,11 @@ func (s *Service) Close() {
 	}
 	if s.core != nil {
 		s.core.Close()
+	}
+	if s.traffic != nil {
+		if err := s.traffic.Close(); err != nil {
+			s.log.Warn("关闭流量记录失败", "error", err)
+		}
 	}
 	s.mu.Lock()
 	if s.usageDirty {

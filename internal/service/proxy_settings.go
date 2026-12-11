@@ -162,6 +162,7 @@ func (s *Service) rebindGateway(port int) error {
 		ListenAddr:   proxyListenAddrFor(cfg, port),
 		UpstreamAddr: fmt.Sprintf("127.0.0.1:%d", s.cfg.CoreInternalPort),
 		Auth:         s.gwAuth,
+		OnLog:        s.recordTraffic,
 	}, s.log)
 	go func() {
 		if err := replacement.Start(ctx); err != nil {

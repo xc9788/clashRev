@@ -454,6 +454,123 @@ DELETE /api/proxy/logs
 
 清空内存中的转发日志。
 
+### 持久化流量记录
+
+内存日志只保留最近 1000 条；持久化记录由 SQLite（`data/traffic.db`）提供，逐条明细保留 **24 小时**，按小时聚合保留 **7 天**。记录只保存客户端 IP、目标 host、站点分类、状态和上下行字节，不保存 URL 路径、查询串或密码。
+
+```http
+GET /api/proxy/traffic?days=1&ip=192.168.1.23&site=douyin&limit=200
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `days` | 查询窗口，1–7 天，默认 1 |
+| `from` / `to` | RFC3339 时间，优先于 `days` |
+| `ip` | 精确匹配客户端 IP（可带端口） |
+| `site` | 站点 id，例如 `douyin`、`bilibili`、`other` |
+| `user` | 精确匹配代理用户名 |
+| `status` | `ok` / `quota` / `auth_failed` / `upstream_error` / `error` |
+| `q` | 在用户、目标、站点、状态中模糊搜索 |
+| `limit` | 返回条数，默认 200，最大 1000 |
+
+响应：
+
+```json
+{
+  "days": 1,
+  "count": 1,
+  "logs": [
+    {
+      "ts": "2026-01-01T12:00:00Z",
+      "user": "alice",
+      "client_ip": "192.168.1.23",
+      "host": "www.douyin.com",
+      "site": "douyin",
+      "status": "ok",
+      "up": 1024,
+      "down": 8388608,
+      "duration_ms": 1520
+    }
+  ]
+}
+```
+
+按站点、客户端或自然日汇总：
+
+```http
+GET /api/proxy/traffic/summary?days=7&group_by=site&ip=192.168.1.23
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `days` | 1–7，默认 7 |
+| `group_by` | `site`（默认）/ `ip` / `day` |
+| `ip` | 只统计某个客户端 |
+| `site` | 只统计某个站点 |
+
+`group_by=site` 时 `items` 为：
+
+```json
+[
+  {"site": "douyin", "name": "抖音", "up": 20480, "down": 104857600, "conns": 42, "errors": 0},
+  {"site": "bilibili", "name": "哔哩哔哩", "up": 8192, "down": 52428800, "conns": 18, "errors": 0}
+]
+```
+
+`group_by=ip` 返回 `ip/up/down/conns/errors`，`group_by=day` 返回 `day/up/down/conns/errors`。
+
+```http
+DELETE /api/proxy/traffic
+```
+
+删除全部明细与汇总，并截断 WAL。
+
+### 站点规则
+
+站点分类按域名后缀匹配，优先使用 `data/traffic-sites.json` 和远端规则，内置规则兜底；随后合并 `data/mihomo/GeoSite.dat` 中与站点 id 同名的分类（`douyin` → `DOUYIN`、`bilibili` → `BILIBILI`），因此现有 GEO 更新会同步更新分类。
+
+```http
+GET /api/proxy/traffic/sites
+```
+
+```json
+{
+  "sites": [
+    {"id": "douyin", "name": "抖音", "domains": ["douyin.com", "douyinvod.com"], "geosite": "DOUYIN"},
+    {"id": "custom", "name": "自定义", "domains": ["=exact.example.com"]}
+  ],
+  "remote_url": "https://example.com/traffic-sites.json",
+  "refresh_hours": 24
+}
+```
+
+字段说明：
+
+| 字段 | 说明 |
+| --- | --- |
+| `id` | 小写字母、数字、`-`、`_`，最长 40 |
+| `name` | 显示名称 |
+| `domains` | 默认按后缀匹配；`=host` 精确匹配；`*.host` 等价后缀 |
+| `geosite` | GeoSite.dat 分类名，默认取 `id` 的大写 |
+| `disabled` | 设为 `true` 可隐藏内置站点 |
+| `remote_url` | 远端 JSON 地址，支持 ETag；留空只用本地 |
+| `refresh_hours` | 远端刷新间隔，默认 24，最小 1 |
+
+```http
+PUT /api/proxy/traffic/sites
+Content-Type: application/json
+```
+
+请求体与 GET 响应同构。保存后立即重建分类器并异步拉取远端（如已配置）。
+
+```http
+POST /api/proxy/traffic/sites/refresh
+```
+
+立即拉取远端规则，失败时保留上次缓存，不影响代理。
+
+> 当前 GEO 存储管理的是 `GeoSite.dat`（protobuf）、`GeoIP.dat`、`geoip.metadb` 和 `ASN.mmdb`，并不管理 mihomo 的 `.mrs` 规则集。站点分类复用 `GeoSite.dat` 已足够且无需额外下载；如需读取自定义 `.mrs`，可先用内核的 `convert-ruleset domain mrs <in> <out>` 转成文本，再写入站点规则。
+
 ## 代理用户与配额
 
 代理账号用于 `18787` 的 HTTP / SOCKS5 认证。所有接口都需要管理权限。账号、密码、配额、启停和到期时间变更后，新连接立即生效，现有连接会被断开。

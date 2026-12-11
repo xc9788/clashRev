@@ -35,6 +35,10 @@ type Options struct {
 	UpstreamAddr string
 	Auth         Authenticator
 	Logger       *slog.Logger
+	// OnLog receives a summary for every finished connection. It is invoked
+	// from the connection goroutine, so implementations must not block; the
+	// traffic recorder only enqueues.
+	OnLog func(LogEntry)
 }
 
 // Status is a read-only snapshot for the control panel.
@@ -258,13 +262,6 @@ func (s *Server) handle(conn net.Conn) {
 
 	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
 	reader := bufio.NewReaderSize(conn, 32<<10)
-	if !s.authRequired() {
-		info.user = "anonymous"
-		info.target = "raw"
-		_ = conn.SetDeadline(time.Time{})
-		s.rawForward(conn, reader, info)
-		return
-	}
 	first, err := reader.Peek(1)
 	if err != nil {
 		info.set("error", err.Error())
@@ -272,6 +269,17 @@ func (s *Server) handle(conn net.Conn) {
 	}
 	if first[0] == 0x05 {
 		s.handleSOCKS5(conn, reader, info)
+		return
+	}
+	// Without proxy authentication the port still accepts arbitrary TCP
+	// streams for compatibility. The first byte of every standard HTTP method
+	// is one of these letters; everything else (TLS, SSH, Redis, ...) is
+	// forwarded untouched.
+	if !s.authRequired() && !isHTTPMethodStart(first[0]) {
+		info.user = "anonymous"
+		info.target = "raw"
+		_ = conn.SetDeadline(time.Time{})
+		s.rawForward(conn, reader, info)
 		return
 	}
 	s.handleHTTP(conn, reader, info)
@@ -328,11 +336,14 @@ func (s *Server) handleHTTP(client net.Conn, reader *bufio.Reader, info *connInf
 		return
 	}
 	info.target = parseHTTPTarget(requestLine)
-	username, err := s.authenticateHTTP(headers)
-	if err != nil {
-		info.set("auth_failed", err.Error())
-		writeHTTPError(client, 407, "Proxy Authentication Required", "Basic realm=\"ClashRev\"")
-		return
+	username := "anonymous"
+	if s.authRequired() {
+		username, err = s.authenticateHTTP(headers)
+		if err != nil {
+			info.set("auth_failed", err.Error())
+			writeHTTPError(client, 407, "Proxy Authentication Required", "Basic realm=\"ClashRev\"")
+			return
+		}
 	}
 	info.user = username
 	upstream, err := net.DialTimeout("tcp", s.opts.UpstreamAddr, 5*time.Second)
@@ -350,6 +361,24 @@ func (s *Server) handleHTTP(client net.Conn, reader *bufio.Reader, info *connInf
 	info.up.Add(int64(len(header)))
 	s.upBytes.Add(int64(len(header)))
 	s.relay(client, reader, upstream, username, info)
+}
+
+func hasMethod(methods []byte, want byte) bool {
+	for _, method := range methods {
+		if method == want {
+			return true
+		}
+	}
+	return false
+}
+
+func isHTTPMethodStart(first byte) bool {
+	switch first {
+	case 'G', 'P', 'C', 'H', 'D', 'O', 'T':
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Server) authenticateHTTP(headers map[string]string) (string, error) {
@@ -388,58 +417,111 @@ func (s *Server) handleSOCKS5(client net.Conn, reader *bufio.Reader, info *connI
 		info.set("error", err.Error())
 		return
 	}
-	hasUserPass := false
-	for _, method := range methods {
+	username := "anonymous"
+	if s.authRequired() {
+		hasUserPass := false
+		for _, method := range methods {
+			if method == 0x02 {
+				hasUserPass = true
+				break
+			}
+		}
+		if !hasUserPass {
+			_, _ = client.Write([]byte{0x05, 0xff})
+			info.set("auth_failed", "client does not support username/password auth")
+			return
+		}
+		if _, err := client.Write([]byte{0x05, 0x02}); err != nil {
+			info.set("error", err.Error())
+			return
+		}
+	} else {
+		hasNoAuth := hasMethod(methods, 0x00)
+		hasUserPass := hasMethod(methods, 0x02)
+		if !hasNoAuth && !hasUserPass {
+			_, _ = client.Write([]byte{0x05, 0xff})
+			info.set("auth_failed", "client does not offer a supported auth method")
+			return
+		}
+		method := byte(0x00)
+		if !hasNoAuth {
+			method = 0x02
+		}
+		if _, err := client.Write([]byte{0x05, method}); err != nil {
+			info.set("error", err.Error())
+			return
+		}
 		if method == 0x02 {
-			hasUserPass = true
-			break
+			// Credentials are accepted but ignored when authentication is off;
+			// this keeps clients that always offer username/password working.
+			version, err := reader.ReadByte()
+			if err != nil || version != 0x01 {
+				info.set("auth_failed", "invalid SOCKS auth version")
+				return
+			}
+			userLen, err := reader.ReadByte()
+			if err != nil {
+				info.set("error", err.Error())
+				return
+			}
+			if _, err := io.CopyN(io.Discard, reader, int64(userLen)); err != nil {
+				info.set("error", err.Error())
+				return
+			}
+			passLen, err := reader.ReadByte()
+			if err != nil {
+				info.set("error", err.Error())
+				return
+			}
+			if _, err := io.CopyN(io.Discard, reader, int64(passLen)); err != nil {
+				info.set("error", err.Error())
+				return
+			}
+			if _, err := client.Write([]byte{0x01, 0x00}); err != nil {
+				info.set("error", err.Error())
+				return
+			}
 		}
 	}
-	if !hasUserPass {
-		_, _ = client.Write([]byte{0x05, 0xff})
-		info.set("auth_failed", "client does not support username/password auth")
-		return
-	}
-	if _, err := client.Write([]byte{0x05, 0x02}); err != nil {
-		info.set("error", err.Error())
-		return
-	}
-	authVersion, err := reader.ReadByte()
-	if err != nil || authVersion != 0x01 {
-		info.set("auth_failed", "invalid SOCKS auth version")
-		return
-	}
-	userLen, err := reader.ReadByte()
-	if err != nil {
-		info.set("error", err.Error())
-		return
-	}
-	user := make([]byte, int(userLen))
-	if _, err := io.ReadFull(reader, user); err != nil {
-		info.set("error", err.Error())
-		return
-	}
-	passLen, err := reader.ReadByte()
-	if err != nil {
-		info.set("error", err.Error())
-		return
-	}
-	pass := make([]byte, int(passLen))
-	if _, err := io.ReadFull(reader, pass); err != nil {
-		info.set("error", err.Error())
-		return
-	}
-	username, authErr := s.opts.Auth.Authenticate(string(user), string(pass))
-	if authErr != nil {
-		_, _ = client.Write([]byte{0x01, 0x01})
-		info.set("auth_failed", authErr.Error())
-		return
+	if s.authRequired() {
+		authVersion, err := reader.ReadByte()
+		if err != nil || authVersion != 0x01 {
+			info.set("auth_failed", "invalid SOCKS auth version")
+			return
+		}
+		userLen, err := reader.ReadByte()
+		if err != nil {
+			info.set("error", err.Error())
+			return
+		}
+		user := make([]byte, int(userLen))
+		if _, err := io.ReadFull(reader, user); err != nil {
+			info.set("error", err.Error())
+			return
+		}
+		passLen, err := reader.ReadByte()
+		if err != nil {
+			info.set("error", err.Error())
+			return
+		}
+		pass := make([]byte, int(passLen))
+		if _, err := io.ReadFull(reader, pass); err != nil {
+			info.set("error", err.Error())
+			return
+		}
+		authed, authErr := s.opts.Auth.Authenticate(string(user), string(pass))
+		if authErr != nil {
+			_, _ = client.Write([]byte{0x01, 0x01})
+			info.set("auth_failed", authErr.Error())
+			return
+		}
+		username = authed
+		if _, err := client.Write([]byte{0x01, 0x00}); err != nil {
+			info.set("error", err.Error())
+			return
+		}
 	}
 	info.user = username
-	if _, err := client.Write([]byte{0x01, 0x00}); err != nil {
-		info.set("error", err.Error())
-		return
-	}
 	request, target, err := readSOCKSRequest(reader)
 	if err != nil {
 		info.set("error", err.Error())
@@ -520,6 +602,7 @@ func readSOCKSRequest(reader *bufio.Reader) ([]byte, string, error) {
 }
 
 func (s *Server) relay(client net.Conn, clientReader *bufio.Reader, upstream net.Conn, username string, info *connInfo) {
+	enforceQuota := s.authRequired()
 	type result struct{}
 	done := make(chan struct{}, 2)
 	copyDirection := func(dst net.Conn, src io.Reader, upload bool) {
@@ -528,7 +611,7 @@ func (s *Server) relay(client net.Conn, clientReader *bufio.Reader, upstream net
 		for {
 			n, err := src.Read(buf)
 			if n > 0 {
-				if !s.opts.Auth.AddUsage(username, int64(n)) {
+				if enforceQuota && !s.opts.Auth.AddUsage(username, int64(n)) {
 					info.set("quota", "流量配额已用尽")
 					return
 				}
@@ -593,6 +676,19 @@ func (s *Server) finishConnection(info *connInfo) {
 		s.logs = append([]LogEntry(nil), s.logs[len(s.logs)-1000:]...)
 	}
 	s.logMu.Unlock()
+	s.emitLog(entry)
+}
+
+func (s *Server) emitLog(entry LogEntry) {
+	if s.opts.OnLog == nil {
+		return
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			s.log.Error("转发日志回调异常", "error", recovered)
+		}
+	}()
+	s.opts.OnLog(entry)
 }
 
 func (s *Server) sampleLoop(ctx context.Context) {
