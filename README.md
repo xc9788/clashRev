@@ -21,7 +21,7 @@ ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换�
 - **断点续传式缓存**：使用 `ETag` / `If-Modified-Since` 条件请求；上游临时故障时保留最近一次成功快照。
 - **真实协议检测**：节点默认交给外部 mihomo 的 outbound 实现，通过真实代理请求测试 URL，验证握手、认证和出口链路，而不只是 TCP 端口可达；不支持的协议自动回退 TCP 并在结果中标注。
 - **UDP 协议可验证**：Hysteria / Hysteria2 / TUIC / WireGuard 等 TCP 探测无法判断的节点，现在可以通过内核控制器真实测速；仅 mihomo 也不支持的协议才标记为“未验证”。
-- **本地/局域网混合代理**：公开端口 `18787` 由 ClashRev 网关持有，转发到仅监听回环的 mihomo `18788`；浏览器、终端或局域网设备可把 HTTP/SOCKS5 代理指向它。
+- **本地/局域网混合代理**：公开端口 `18787` 由 ClashRev 网关持有，转发到仅监听回环的 mihomo `18786`；浏览器、终端或局域网设备可把 HTTP/SOCKS5 代理指向它。
 - **代理用户与配额**：支持后台添加/停用账号、设置流量配额和到期时间；认证、配额、账号变更立即生效，无需重启代理。密码只保存加盐哈希。
 - **内核热版本升级**：界面检测到新版本后可下载对应平台二进制、校验 SHA256、原子替换并重启内核；公开代理端口保持监听，升级失败自动回滚旧二进制。
 - **GEO 数据管理**：GeoIP / GeoSite / ASN 文件支持状态查看、远程大小比对和在线更新，镜像地址可替换；更新后内核热重启加载新数据。
@@ -113,7 +113,7 @@ docker compose pull && docker compose up -d
 
 Compose 部署时配置由 `environment:` 注入；镜像内没有 `.env`，所以自动加载 `.env` 不会影响容器。宿主机 `.env` 只用于 Compose 变量插值，并且已被 `.dockerignore` 排除，不会进入 Docker 构建上下文。
 
-Compose 默认使用名为 `clashrev-data` 的数据卷，把面板端口发布到宿主机 `8787`，并发布 `18787`、`18789-18797` 代理端口段（`18788` 保留给 mihomo 内部端口）。`8787` 是控制台，`18787`/`18789-18797` 是可在控制台切换的代理；mihomo 的内部混合端口 `18788` 只监听容器回环，不对外发布。首次启动会从 GitHub Releases 下载 mihomo 到数据卷；离线环境可把已有二进制挂载进容器，并设置 `CLASHREV_MIHOMO_BIN` 指向它。
+Compose 默认使用名为 `clashrev-data` 的数据卷，把面板端口发布到宿主机 `8787`，并发布完整的 `18787-18797` 代理端口段。`8787` 是控制台，`18787-18797` 是可在控制台连续切换的代理；mihomo 的内部混合端口 `18786` 只监听容器回环，不对外发布。首次启动会从 GitHub Releases 下载 mihomo 到数据卷；离线环境可把已有二进制挂载进容器，并设置 `CLASHREV_MIHOMO_BIN` 指向它。
 
 ```bash
 # Compose 强制要求管理令牌；没有它不会启动
@@ -225,7 +225,7 @@ ClashRev 不再在进程内解析节点，而是把节点写入外部 mihomo 配
 只要存在启用的输出配置，ClashRev 就会把该配置的节点、策略组和规则加载进外部内核：
 
 - **控制台端口**：`8787`（保持原有行为，裸机默认只监听 `127.0.0.1`）；
-- **代理端口**：默认 `18787`，可在控制台切换为 `18787-18797`（`18788` 保留给内核内部端口）；由 ClashRev 网关提供 HTTP/SOCKS5 认证与配额，再转发到 `127.0.0.1:18788` 的 mihomo；
+- **代理端口**：默认 `18787`，可在控制台连续切换为 `18787-18797`；由 ClashRev 网关提供 HTTP/SOCKS5 认证与配额，再转发到 `127.0.0.1:18786` 的 mihomo；
 - 代理默认监听 `0.0.0.0:18787`，局域网设备可直接使用；
 - 默认使用第一个启用的输出配置，可用 `CLASHREV_CORE_PROFILE=<ID 或名称>` 固定；
 - **出口订阅与模式**：可在“本地代理”页选择任一启用的输出订阅作为出口，并切换 `规则 / 全局 / 直连` 三种模式；
@@ -322,8 +322,8 @@ socks5h://user:password@127.0.0.1:1080
 | `CLASHREV_TRUST_PROXY` | `false` | 信任 `X-Forwarded-Proto` 推断公开 URL |
 | `CLASHREV_USER_AGENT` | `clashrev/1.0` | 拉取上游时使用的默认 UA |
 | `CLASHREV_CORE_ENABLED` | `true` | 启用外部 mihomo、真实检测和代理网关 |
-| `CLASHREV_CORE_MIXED_PORT` | `18787` | 公开代理端口，18787-18797，18788 保留 |
-| `CLASHREV_CORE_INTERNAL_PORT` | `18788` | mihomo 内部混合端口，仅监听回环 |
+| `CLASHREV_CORE_MIXED_PORT` | `18787` | 公开代理端口，18787-18797 连续可选 |
+| `CLASHREV_CORE_INTERNAL_PORT` | `18786` | mihomo 内部混合端口，仅监听回环 |
 | `CLASHREV_CORE_MODE` | `rule` | 初始路由模式：`rule` / `global` / `direct`，控制台可改 |
 | `CLASHREV_CORE_BIND_ADDRESS` | `0.0.0.0` | 代理网关监听地址；只本机用可改 `127.0.0.1` |
 | `CLASHREV_CORE_ALLOW_LAN` | `true` | 是否允许局域网访问代理网关 |

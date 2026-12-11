@@ -117,8 +117,8 @@ func (s *Service) UpdateProxySettings(input ProxySettingsInput) (ProxySettingsVi
 		if port < model.ProxyPortMin || port > model.ProxyPortMax {
 			return current, invalid("代理端口必须在 %d-%d 之间", model.ProxyPortMin, model.ProxyPortMax)
 		}
-		if port == 18788 || port == s.cfg.CoreInternalPort {
-			return current, invalid("代理端口 %d 不可用：18788 保留给 mihomo 内部端口", port)
+		if port == s.cfg.CoreInternalPort {
+			return current, invalid("代理端口 %d 与 mihomo 内部端口冲突，请选择其他端口", port)
 		}
 	}
 

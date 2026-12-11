@@ -682,7 +682,7 @@
           <div class="core-meta">
             <span>mihomo <b>${esc(version)}</b></span>
             <span>代理端口 <b>${core.mixed_port || 18787}</b></span>
-            <span>内核端口 <b>${core.internal_port || 18788}</b></span>
+            <span>内核端口 <b>${core.internal_port || 18786}</b></span>
             <span>认证 <b>${core.auth_required ? "已开启" : "未设置"}</b></span>
             <span>GEO 自动更新 <b>${core.geo_auto_update ? "已启用" : "已关闭"}</b></span>
           </div>
@@ -770,13 +770,13 @@
                 <input data-proxy-port type="number" min="${minPort}" max="${maxPort}" value="${port}" inputmode="numeric">
                 <button class="btn btn-small btn-primary" data-action="save-proxy-port" type="button">应用端口</button>
               </div>
-              <small>支持 ${minPort}-${maxPort}，其中 18788 保留给内核内部端口；Docker 已发布可用端口段。</small>
+              <small>支持 ${minPort}-${maxPort} 连续端口；内核内部端口为 ${state.data?.core?.internal_port || 18786}，不占用该范围。Docker 已发布整个范围。</small>
             </label>
           </div>
           <div class="core-meta">
             <span>控制台 <b>8787</b></span>
             <span>公开代理 <b>${port}</b></span>
-            <span>内部内核 <b>${state.data?.core?.internal_port || 18788}</b></span>
+            <span>内部内核 <b>${state.data?.core?.internal_port || 18786}</b></span>
             <span>认证 <b>${state.data?.core?.auth_required ? "已开启" : "未设置"}</b></span>
             <span>出口订阅 <b>${esc(proxy.profile_name || "自动")}</b></span>
           </div>

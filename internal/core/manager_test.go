@@ -44,7 +44,7 @@ func TestWriteConfigInjectsInternalSettings(t *testing.T) {
 	dir := t.TempDir()
 	m := &Manager{
 		opts: Options{
-			InternalPort:      18788,
+			InternalPort:      18786,
 			GeoUpdateInterval: 24 * time.Hour,
 			GeoIPURL:          "https://example.test/geoip.dat",
 			GeoSiteURL:        "https://example.test/geosite.dat",
@@ -79,7 +79,7 @@ rules:
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg["mixed-port"] != 18788 {
+	if cfg["mixed-port"] != 18786 {
 		t.Fatalf("mixed-port = %v", cfg["mixed-port"])
 	}
 	if cfg["allow-lan"] != false || cfg["bind-address"] != "127.0.0.1" {

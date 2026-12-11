@@ -84,7 +84,7 @@ func Load() (Config, error) {
 
 		CoreEnabled:        loader.boolean("CLASHREV_CORE_ENABLED", true),
 		CoreMixedPort:      loader.integer("CLASHREV_CORE_MIXED_PORT", 18787),
-		CoreInternalPort:   loader.integer("CLASHREV_CORE_INTERNAL_PORT", 18788),
+		CoreInternalPort:   loader.integer("CLASHREV_CORE_INTERNAL_PORT", 18786),
 		CoreMode:           env("CLASHREV_CORE_MODE", "rule"),
 		CoreBindAddress:    env("CLASHREV_CORE_BIND_ADDRESS", "0.0.0.0"),
 		CoreBinary:         strings.TrimSpace(os.Getenv("CLASHREV_MIHOMO_BIN")),
@@ -152,9 +152,6 @@ func (c Config) Validate() error {
 	if c.CoreEnabled {
 		if c.CoreMixedPort < 18787 || c.CoreMixedPort > 18797 {
 			return errors.New("CLASHREV_CORE_MIXED_PORT must be between 18787 and 18797")
-		}
-		if c.CoreMixedPort == 18788 {
-			return errors.New("CLASHREV_CORE_MIXED_PORT 18788 is reserved for the internal mihomo port")
 		}
 		if c.CoreInternalPort < 1 || c.CoreInternalPort > 65535 {
 			return errors.New("CLASHREV_CORE_INTERNAL_PORT must be between 1 and 65535")

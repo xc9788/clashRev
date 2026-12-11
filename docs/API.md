@@ -119,7 +119,7 @@ curl -H "X-Admin-Token: $TOKEN" \
     "profile_id": "ab12cd34",
     "profile_name": "我的 Clash 订阅",
     "mixed_port": 18787,
-    "internal_port": 18788,
+    "internal_port": 18786,
     "bind_address": "0.0.0.0",
     "allow_lan": true,
     "auth_required": true,
@@ -265,7 +265,7 @@ GET /api/core
     "state": "running",
     "profile_name": "我的 Clash 订阅",
     "mixed_port": 18787,
-    "internal_port": 18788,
+    "internal_port": 18786,
     "bind_address": "0.0.0.0",
     "allow_lan": true,
     "auth_required": true,
@@ -363,7 +363,7 @@ Content-Type: application/json
 }
 ```
 
-字段均可省略；端口限制为 `18787-18797`，其中 `18788` 保留给 mihomo 内部端口。修改出口订阅或模式会热重启内核，修改端口会先绑定新端口再关闭旧端口；端口启动失败时保留原监听。Docker Compose 已发布整个 `18787-18797` 端口段，无需重建容器。
+字段均可省略；端口限制为连续的 `18787-18797`。mihomo 内部端口默认 `18786`，不会占用该范围。修改出口订阅或模式会热重启内核，修改端口会先绑定新端口再关闭旧端口；端口启动失败时保留原监听。Docker Compose 已发布整个 `18787-18797` 端口段，无需重建容器。
 
 ### 实时流量
 
