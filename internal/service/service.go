@@ -21,6 +21,7 @@ import (
 	"clashrev/internal/gateway"
 	"clashrev/internal/health"
 	"clashrev/internal/model"
+	"clashrev/internal/netgate"
 	"clashrev/internal/store"
 	"clashrev/internal/traffic"
 )
@@ -64,16 +65,18 @@ type Service struct {
 	snapshots map[string]*model.Snapshot
 	served    map[string]time.Time
 
-	fetcher   *fetch.Client
-	checker   health.Prober
-	core      *core.Manager
-	gateway   *gateway.Server
-	gwAuth    *gatewayAuth
-	traffic   *traffic.Store
-	coreKick  chan struct{}
-	gatewayMu sync.RWMutex
-	proxyMu   sync.Mutex
-	startCtx  context.Context
+	fetcher     *fetch.Client
+	checker     health.Prober
+	core        *core.Manager
+	gateway     *gateway.Server
+	gwAuth      *gatewayAuth
+	traffic     *traffic.Store
+	netgate     *netgate.Manager
+	transparent transparentMonitor
+	coreKick    chan struct{}
+	gatewayMu   sync.RWMutex
+	proxyMu     sync.Mutex
+	startCtx    context.Context
 
 	usageDirty    bool
 	lastUsageSave time.Time
@@ -93,19 +96,20 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 		logger = slog.Default()
 	}
 	s := &Service{
-		cfg:        cfg,
-		store:      st,
-		log:        logger,
-		version:    version,
-		state:      model.State{Version: model.StateVersion, Health: map[string]model.Health{}},
-		snapshots:  map[string]*model.Snapshot{},
-		served:     map[string]time.Time{},
-		fetcher:    fetch.New(cfg.FetchTimeout, cfg.MaxBodyBytes, cfg.UserAgent),
-		refreshSem: make(chan struct{}, maxInt(1, cfg.RefreshConcurrency)),
-		coreKick:   make(chan struct{}, 1),
-		healthLock: make(chan struct{}, 1),
-		healthKick: make(chan struct{}, 1),
-		now:        time.Now,
+		cfg:         cfg,
+		store:       st,
+		log:         logger,
+		version:     version,
+		state:       model.State{Version: model.StateVersion, Health: map[string]model.Health{}},
+		snapshots:   map[string]*model.Snapshot{},
+		served:      map[string]time.Time{},
+		fetcher:     fetch.New(cfg.FetchTimeout, cfg.MaxBodyBytes, cfg.UserAgent),
+		refreshSem:  make(chan struct{}, maxInt(1, cfg.RefreshConcurrency)),
+		coreKick:    make(chan struct{}, 1),
+		healthLock:  make(chan struct{}, 1),
+		healthKick:  make(chan struct{}, 1),
+		transparent: newTransparentMonitor(),
+		now:         time.Now,
 	}
 	if err := s.load(); err != nil {
 		return nil, err
@@ -161,11 +165,23 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 			GeoMMDBURL:        cfg.GeoMMDBURL,
 			GeoASNURL:         cfg.GeoASNURL,
 			VersionCheck:      cfg.MihomoVersionCheck,
+			GatewayEnabled:    cfg.GatewayEnabled,
+			GatewayIP:         cfg.GatewayIP,
+			GatewayTProxyPort: cfg.GatewayTProxyPort,
+			GatewayDNSPort:    cfg.GatewayDNSPort,
 		}, logger)
 		if err != nil {
 			return nil, err
 		}
 		s.core = manager
+		s.netgate = netgate.New(netgate.Options{
+			Enabled:    cfg.GatewayEnabled,
+			IP:         cfg.GatewayIP,
+			Interface:  cfg.GatewayInterface,
+			TProxyPort: cfg.GatewayTProxyPort,
+			DNSPort:    cfg.GatewayDNSPort,
+			Firewall:   cfg.GatewayFirewall,
+		}, logger)
 		s.gwAuth = &gatewayAuth{svc: s}
 		s.gateway = gateway.New(gateway.Options{
 			ListenAddr:   proxyListenAddr(s.cfg),
@@ -298,6 +314,9 @@ func (s *Service) Start(ctx context.Context) {
 		if s.core != nil {
 			go s.coreLoop(ctx)
 		}
+		if s.netgate != nil && s.netgate.Status().Enabled {
+			go s.transparentLoop(ctx)
+		}
 	})
 }
 
@@ -308,6 +327,9 @@ func (s *Service) Close() {
 	s.gatewayMu.RUnlock()
 	if gatewayServer != nil {
 		_ = gatewayServer.Close()
+	}
+	if s.netgate != nil {
+		s.netgate.Stop()
 	}
 	if s.core != nil {
 		s.core.Close()

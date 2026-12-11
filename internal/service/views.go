@@ -7,6 +7,7 @@ import (
 
 	"clashrev/internal/builder"
 	"clashrev/internal/model"
+	"clashrev/internal/netgate"
 	"clashrev/internal/region"
 )
 
@@ -73,6 +74,7 @@ type Bootstrap struct {
 	Core       model.CoreStatus  `json:"core"`
 	Proxy      ProxySettingsView `json:"proxy"`
 	ProxyUsers []ProxyUserView   `json:"proxy_users"`
+	Gateway    netgate.Status    `json:"gateway"`
 }
 
 // BootstrapData builds a consistent control-panel snapshot without probing the
@@ -121,6 +123,7 @@ func (s *Service) BootstrapData() Bootstrap {
 		Core:       s.CoreStatus(),
 		Proxy:      s.ProxySettings(),
 		ProxyUsers: s.ProxyUsers(),
+		Gateway:    s.GatewayStatus(),
 	}
 }
 

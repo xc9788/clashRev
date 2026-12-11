@@ -46,6 +46,13 @@ type Options struct {
 	GeoMMDBURL        string
 	GeoASNURL         string
 	VersionCheck      bool
+
+	// Optional transparent gateway. The mihomo tproxy listener and DNS server
+	// are enabled only when GatewayEnabled is true.
+	GatewayEnabled    bool
+	GatewayIP         string
+	GatewayTProxyPort int
+	GatewayDNSPort    int
 }
 
 // Manager owns one external mihomo process and its controller API.
@@ -73,6 +80,12 @@ type Manager struct {
 	mode      string
 	modeMu    sync.RWMutex
 	logs      logBuffer
+
+	gatewayMu         sync.RWMutex
+	gatewayEnabled    bool
+	gatewayIP         string
+	gatewayTProxyPort int
+	gatewayDNSPort    int
 
 	geoMu    sync.Mutex
 	geoRunMu sync.Mutex
@@ -128,6 +141,11 @@ func New(opts Options, logger *slog.Logger) (*Manager, error) {
 		secret:     randomHex(24),
 		names:      map[string]string{},
 		mode:       mode,
+
+		gatewayEnabled:    opts.GatewayEnabled,
+		gatewayIP:         strings.TrimSpace(opts.GatewayIP),
+		gatewayTProxyPort: opts.GatewayTProxyPort,
+		gatewayDNSPort:    opts.GatewayDNSPort,
 		status: model.CoreStatus{
 			Enabled:       opts.Enabled,
 			State:         "disabled",
@@ -253,15 +271,35 @@ func (m *Manager) writeConfig(raw []byte) error {
 	if cfg == nil {
 		return errors.New("生成配置为空")
 	}
-	cfg["mixed-port"] = m.opts.InternalPort
 	cfg["port"] = 0
 	cfg["socks-port"] = 0
 	cfg["redir-port"] = 0
-	cfg["tproxy-port"] = 0
-	cfg["allow-lan"] = false
-	cfg["bind-address"] = "127.0.0.1"
 	cfg["external-controller"] = m.controller
 	cfg["secret"] = m.secret
+	gatewayEnabled, tproxyPort, dnsPort := m.gatewaySettings()
+	if gatewayEnabled {
+		// TPROXY needs a non-loopback bind address. Keep the explicit proxy
+		// listener on loopback via a dedicated listener so port 18786 is never
+		// exposed to the LAN.
+		cfg["mixed-port"] = 0
+		cfg["tproxy-port"] = tproxyPort
+		cfg["allow-lan"] = true
+		cfg["bind-address"] = "0.0.0.0"
+		cfg["listeners"] = []map[string]any{{
+			"name":   "clashrev-internal",
+			"type":   "mixed",
+			"port":   m.opts.InternalPort,
+			"listen": "127.0.0.1",
+		}}
+		cfg["dns"] = gatewayDNSConfig(dnsPort)
+	} else {
+		cfg["mixed-port"] = m.opts.InternalPort
+		cfg["tproxy-port"] = 0
+		cfg["allow-lan"] = false
+		cfg["bind-address"] = "127.0.0.1"
+		delete(cfg, "listeners")
+		delete(cfg, "dns")
+	}
 	m.modeMu.RLock()
 	mode := m.mode
 	m.modeMu.RUnlock()

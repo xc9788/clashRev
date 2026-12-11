@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -57,6 +58,15 @@ type Config struct {
 	GeoMMDBURL         string
 	GeoASNURL          string
 	MihomoVersionCheck bool
+
+	// Optional transparent gateway. When enabled, the host forwards LAN
+	// traffic to mihomo's TPROXY listener and offers its own IP as a gateway.
+	GatewayEnabled    bool
+	GatewayIP         string
+	GatewayInterface  string
+	GatewayTProxyPort int
+	GatewayDNSPort    int
+	GatewayFirewall   string
 }
 
 // Load reads CLASHREV_* variables and validates them.
@@ -103,9 +113,23 @@ func Load() (Config, error) {
 		GeoMMDBURL:         env("CLASHREV_GEO_MMDB_URL", "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb"),
 		GeoASNURL:          env("CLASHREV_GEO_ASN_URL", "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/GeoLite2-ASN.mmdb"),
 		MihomoVersionCheck: loader.boolean("CLASHREV_MIHOMO_UPDATE_CHECK", true),
+
+		GatewayEnabled:    loader.boolean("CLASHREV_GATEWAY_ENABLED", false),
+		GatewayIP:         strings.TrimSpace(os.Getenv("CLASHREV_GATEWAY_IP")),
+		GatewayInterface:  strings.TrimSpace(os.Getenv("CLASHREV_GATEWAY_INTERFACE")),
+		GatewayTProxyPort: loader.integer("CLASHREV_GATEWAY_TPROXY_PORT", 18785),
+		GatewayDNSPort:    loader.integer("CLASHREV_GATEWAY_DNS_PORT", 1053),
+		GatewayFirewall:   env("CLASHREV_GATEWAY_FIREWALL", "nftables"),
 	}
 	if loader.err != nil {
 		return Config{}, loader.err
+	}
+	// Gateway mode needs both 127.0.0.1:8787 (for a terminal on the host) and
+	// <lan-ip>:8787 (for the rest of the LAN). Unless the operator pinned an
+	// address explicitly, listen on all interfaces; main refuses to start
+	// without CLASHREV_ADMIN_TOKEN when the address is non-loopback.
+	if cfg.GatewayEnabled && strings.TrimSpace(os.Getenv("CLASHREV_ADDR")) == "" {
+		cfg.Addr = "0.0.0.0:8787"
 	}
 
 	loc, err := time.LoadLocation(cfg.Timezone)
@@ -187,6 +211,34 @@ func (c Config) Validate() error {
 			if pair != "" && !strings.Contains(pair, ":") {
 				return errors.New("CLASHREV_CORE_AUTH entries must be user:pass")
 			}
+		}
+	}
+	if c.GatewayEnabled {
+		if !c.CoreEnabled {
+			return errors.New("CLASHREV_GATEWAY_ENABLED requires CLASHREV_CORE_ENABLED=true")
+		}
+		if c.GatewayIP != "" {
+			ip := net.ParseIP(c.GatewayIP)
+			if ip == nil || ip.To4() == nil {
+				return errors.New("CLASHREV_GATEWAY_IP must be an IPv4 address")
+			}
+		}
+		if c.GatewayTProxyPort < 1 || c.GatewayTProxyPort > 65535 {
+			return errors.New("CLASHREV_GATEWAY_TPROXY_PORT must be between 1 and 65535")
+		}
+		if c.GatewayDNSPort < 1 || c.GatewayDNSPort > 65535 {
+			return errors.New("CLASHREV_GATEWAY_DNS_PORT must be between 1 and 65535")
+		}
+		if c.GatewayTProxyPort == c.CoreInternalPort || c.GatewayTProxyPort == c.CoreMixedPort || c.GatewayTProxyPort == c.GatewayDNSPort {
+			return errors.New("CLASHREV_GATEWAY_TPROXY_PORT conflicts with another listener")
+		}
+		if c.GatewayDNSPort == c.CoreInternalPort || c.GatewayDNSPort == c.CoreMixedPort {
+			return errors.New("CLASHREV_GATEWAY_DNS_PORT conflicts with another listener")
+		}
+		switch strings.ToLower(strings.TrimSpace(c.GatewayFirewall)) {
+		case "", "auto", "nftables", "off", "none", "disabled":
+		default:
+			return errors.New("CLASHREV_GATEWAY_FIREWALL must be nftables or off")
 		}
 	}
 	return nil

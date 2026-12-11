@@ -191,6 +191,7 @@
       }
     })(),
     healthRun: null,
+    proxyTab: "overview",
     proxyStats: null,
     proxyGroups: [],
     proxyGroupName: "",
@@ -326,6 +327,17 @@
     });
     $("#login-form").addEventListener("submit", handleLogin);
     $("#logout-btn").addEventListener("click", logout);
+    document.addEventListener("click", (event) => {
+      const proxyTab = event.target.closest("[data-proxy-tab]");
+      if (!proxyTab) return;
+      const tab = proxyTab.dataset.proxyTab || "overview";
+      if (state.proxyTab === tab) return;
+      state.proxyTab = tab;
+      renderApp();
+      if (tab === "logs" || tab === "overview") loadProxyMonitor({ silent: true });
+      if (tab === "traffic") loadTraffic({ silent: true });
+      if (tab === "accounts") loadProxyGroups({ silent: true });
+    });
     document.addEventListener("click", (event) => {
       const button = event.target.closest("[data-health-status]");
       if (!button) return;
@@ -856,37 +868,66 @@
   }
 
   function proxyTemplate() {
+    const active = state.proxyTab || "overview";
+    const tabs = [
+      ["overview", "概览", "状态与实时流量"],
+      ["gateway", "透明网关", "固定 IP · 转发 · 防火墙"],
+      ["logs", "转发日志", "逐条连接与筛选"],
+      ["traffic", "流量记录", "站点与客户端汇总"],
+      ["accounts", "账号与策略", "配额账号 · 策略组"],
+    ];
+    let body = "";
+    if (active === "gateway") body = gatewayTemplate();
+    else if (active === "logs") body = proxyLogsPanelTemplate();
+    else if (active === "traffic") body = trafficPanelTemplate();
+    else if (active === "accounts") body = `${proxyGroupsTemplate()}${proxyUsersTemplate()}`;
+    else body = `${corePanelTemplate()}${proxySettingsTemplate()}${proxyChartPanelTemplate()}`;
     return `
-      ${corePanelTemplate()}
-      ${proxySettingsTemplate()}
-      ${proxyGroupsTemplate()}
+      <div class="proxy-subnav" role="tablist" aria-label="本地代理功能">
+        ${tabs.map(([key, label, hint]) => `<button class="proxy-subnav-item ${active === key ? "is-active" : ""}" data-proxy-tab="${key}" type="button" role="tab" aria-selected="${active === key}">
+          <b>${label}</b><small>${hint}</small>
+        </button>`).join("")}
+      </div>
+      ${body}`;
+  }
+
+  function proxyChartPanelTemplate() {
+    return `
       <section class="panel proxy-traffic-panel">
         <div class="panel-head">
-          <div><h3>实时流量</h3><p>每秒采样 · 上行 / 下行 / 当前连接数</p></div>
+          <div><h3>实时流量</h3><p>显式代理 + 透明网关 · 每秒采样 · 上行 / 下行 / 当前连接数</p></div>
           <span class="badge blue">LIVE · 1s</span>
         </div>
         <div class="panel-body"><div id="proxy-chart">${proxyChartTemplate()}</div></div>
-      </section>
+      </section>`;
+  }
+
+  function proxyLogsPanelTemplate() {
+    return `
       <section class="panel proxy-log-panel">
         <div class="panel-head">
-          <div><h3>转发日志</h3><p>每条连接的认证、目标、流量与状态，可组合筛选</p></div>
+          <div><h3>转发日志</h3><p>显式代理与透明网关的连接明细，可按来源、状态和目标筛选</p></div>
           <button class="btn btn-small btn-ghost" data-action="clear-proxy-logs" type="button">${ICONS.trash} 清空</button>
         </div>
         <div class="panel-body">
           <div class="proxy-log-filters">
-            <input type="search" data-proxy-log-user placeholder="按用户筛选" value="${escAttr(state.proxyFilters.user)}" autocomplete="off">
+            <input type="search" data-proxy-log-user placeholder="按用户筛选（网关 / 账号）" value="${escAttr(state.proxyFilters.user)}" autocomplete="off">
             <select data-proxy-log-status aria-label="按状态筛选">
               ${[["", "全部状态"], ["ok", "转发正常"], ["quota", "配额用尽"], ["auth_failed", "认证失败"], ["upstream_error", "上游异常"], ["error", "连接异常"]].map(([value, label]) => `<option value="${value}" ${state.proxyFilters.status === value ? "selected" : ""}>${label}</option>`).join("")}
             </select>
-            <input type="search" data-proxy-log-q placeholder="搜索目标 / 客户端 / 错误" value="${escAttr(state.proxyFilters.q)}" autocomplete="off">
+            <input type="search" data-proxy-log-q placeholder="搜索来源 / 目标 / 客户端 / 错误" value="${escAttr(state.proxyFilters.q)}" autocomplete="off">
             <span class="form-note">自动刷新，保留最近 1000 条</span>
           </div>
           <div id="proxy-log-body">${proxyLogsTemplate()}</div>
         </div>
-      </section>
+      </section>`;
+  }
+
+  function trafficPanelTemplate() {
+    return `
       <section class="panel proxy-history-panel">
         <div class="panel-head">
-          <div><h3>流量记录</h3><p>按客户端 IP 与站点汇总近 7 天流量；逐条明细保留 24 小时</p></div>
+          <div><h3>流量记录</h3><p>按客户端 IP 与站点汇总近 7 天流量；逐条明细保留 24 小时，包含透明网关流量</p></div>
           <div class="panel-actions">
             <button class="btn btn-small btn-ghost" data-action="edit-traffic-sites" type="button">${ICONS.globe} 站点规则</button>
             <button class="btn btn-small btn-ghost" data-action="clear-traffic" type="button">${ICONS.trash} 清空</button>
@@ -908,8 +949,49 @@
           <div id="traffic-summary">${trafficSummaryTemplate()}</div>
           <div id="traffic-detail">${trafficDetailTemplate()}</div>
         </div>
-      </section>
-      ${proxyUsersTemplate()}`;
+      </section>`;
+  }
+
+  function gatewayTemplate() {
+    const gw = state.data?.gateway || { enabled: false };
+    const enabled = Boolean(gw.enabled);
+    const running = Boolean(gw.running);
+    const address = gw.ip || "等待检测";
+    const firewall = gw.firewall === "off" ? "关闭（自行管理）" : "nftables · 默认放行";
+    return `
+      <section class="panel proxy-gateway-panel">
+        <div class="panel-head">
+          <div><h3>透明网关</h3><p>把下游路由器的网关 / DNS 指向本机，客户端零配置经 mihomo 透明转发</p></div>
+          <span class="badge ${running ? "ok" : enabled ? "warn" : "muted"}">${running ? "运行中" : enabled ? "未生效" : "未启用"}</span>
+        </div>
+        <div class="panel-body">
+          ${enabled ? `
+          <div class="gateway-summary">
+            <div><small>网关地址</small><b class="mono">${esc(address)}</b></div>
+            <div><small>网卡 / 网段</small><b class="mono">${esc(gw.interface || "自动")} · ${esc(gw.cidr || "—")}</b></div>
+            <div><small>TPROXY / DNS</small><b class="mono">${esc(String(gw.tproxy_port || "—"))} / ${esc(String(gw.dns_port || "—"))}</b></div>
+            <div><small>防火墙</small><b>${esc(firewall)}</b></div>
+          </div>
+          ${gw.error ? `<div class="gateway-warning">${esc(gw.error)}</div>` : ""}
+          <div class="gateway-steps">
+            <p><b>1.</b> 在主路由给本机做 DHCP 静态保留，确保 <code>${esc(address)}</code> 不漂移。</p>
+            <p><b>2.</b> 把下游路由器的 WAN / 默认网关指向 <code>${esc(address)}</code>，DNS 也指向它；下游 LAN 客户端保持自动获取。</p>
+            <p><b>3.</b> 下游路由器的 LAN 网段可以与本机不同（程序按入口网卡透明接管，不依赖同网段）。</p>
+            <p><b>4.</b> 在“转发日志”里按用户 <code>网关</code> 筛选即可查看透明连接；“流量记录”会按站点汇总。</p>
+          </div>
+          <div class="panel-actions">
+            <button class="btn btn-small btn-primary" data-action="apply-gateway" type="button">${ICONS.refresh} 重新应用网关规则</button>
+          </div>` : `
+          <div class="table-empty">透明网关未启用。设置 <code>CLASHREV_GATEWAY_ENABLED=true</code> 后重启服务；不填 IP 时自动选择默认路由网卡，也可以用 <code>CLASHREV_GATEWAY_IP</code> 固定。</div>
+          <div class="gateway-steps">
+            <p><b>IP：</b><code>CLASHREV_GATEWAY_IP=192.168.1.10</code>（留空自动检测）</p>
+            <p><b>网卡：</b><code>CLASHREV_GATEWAY_INTERFACE=eth0</code>（留空自动）</p>
+            <p><b>端口：</b>TPROXY <code>18785</code>，DNS <code>1053</code>；如冲突可用 <code>CLASHREV_GATEWAY_TPROXY_PORT</code> / <code>CLASHREV_GATEWAY_DNS_PORT</code> 调整。</p>
+            <p><b>权限：</b>需要 root 或 CAP_NET_ADMIN，以及 <code>nft</code> / <code>ip</code> 命令；Docker 需 host network + NET_ADMIN。</p>
+          </div>`}
+          <div class="form-note">默认不限制局域网访问：nftables 只做 TPROXY、DNS 重定向和必要的源地址伪装，所有链策略为 accept，不会阻断其他流量。设为 <code>CLASHREV_GATEWAY_FIREWALL=off</code> 可完全交给外部防火墙管理。</div>
+        </div>
+      </section>`;
   }
 
   function proxySettingsTemplate() {
@@ -923,7 +1005,7 @@
       <section class="panel proxy-settings-panel">
         <div class="panel-head">
           <div><h3>代理设置</h3><p>选择出口订阅、路由模式与公开端口，保存后热生效</p></div>
-          <span class="badge ${state.data?.core?.gateway_running ? "ok" : "warn"}">${state.data?.core?.gateway_running ? `监听 ${esc(state.data.core.gateway_addr || "")}` : "网关未监听"}</span>
+          <span class="badge ${state.data?.core?.gateway_running ? "ok" : "warn"}">${state.data?.core?.gateway_running ? `代理监听 ${esc(state.data.core.gateway_addr || "")}` : "代理端口未监听"}</span>
         </div>
         <div class="panel-body">
           <div class="proxy-settings-grid">
@@ -990,20 +1072,21 @@
             <text x="${pad}" y="${pad + 4}" class="proxy-chart-label">峰值 ${fmtBytes(max)}/s</text>
           </svg>
           <div class="proxy-chart-legend"><span class="is-down">下行</span><span class="is-up">上行</span><span>最近 ${samples.length} 秒</span></div>`
-        : `<div class="proxy-chart-empty">等待流量…发起一次代理请求后这里会显示每秒采样曲线。</div>`}
+        : `<div class="proxy-chart-empty">等待流量…发起一次代理或透明网关请求后这里会显示每秒采样曲线。</div>`}
     `;
   }
 
   function proxyLogsTemplate() {
     const logs = state.proxyLogs || [];
     if (!logs.length) {
-      return `<div class="table-empty">暂无转发记录。发起一次代理请求后会显示认证用户、目标、流量和耗时。</div>`;
+      return `<div class="table-empty">暂无转发记录。发起一次代理或透明网关请求后会显示来源、用户、目标、流量和耗时。</div>`;
     }
     const statusLabels = { ok: "正常", quota: "配额用尽", auth_failed: "认证失败", upstream_error: "上游异常", error: "连接异常" };
     return `<div class="node-table-wrap"><table class="node-table proxy-log-table">
-      <thead><tr><th>时间</th><th>用户</th><th>客户端</th><th>目标</th><th>状态</th><th>上行</th><th>下行</th><th>耗时</th></tr></thead>
+      <thead><tr><th>时间</th><th>来源</th><th>用户</th><th>客户端</th><th>目标</th><th>状态</th><th>上行</th><th>下行</th><th>耗时</th></tr></thead>
       <tbody>${logs.map((entry) => `<tr title="${escAttr(entry.error || "")}">
         <td class="mono">${esc(fmtDateTime(entry.at))}</td>
+        <td><span class="badge ${entry.source === "网关" ? "blue" : "muted"}">${esc(entry.source || "代理")}</span></td>
         <td>${esc(entry.user || "—")}</td>
         <td class="mono">${esc(entry.client || "—")}</td>
         <td class="mono">${esc(entry.target || "—")}</td>
@@ -1021,7 +1104,7 @@
       return `<div class="table-empty">流量记录未启用。请确认数据目录可写后重启服务。</div>`;
     }
     if (!items.length) {
-      return `<div class="table-empty">暂无汇总数据。发起代理请求后，这里会按站点累计上下行流量。</div>`;
+      return `<div class="table-empty">暂无汇总数据。发起代理或透明网关请求后，这里会按站点累计上下行流量。</div>`;
     }
     const totalUp = items.reduce((sum, item) => sum + (item.up || 0), 0);
     const totalDown = items.reduce((sum, item) => sum + (item.down || 0), 0);
@@ -1229,6 +1312,23 @@
       if (!silent) toast(error.message, "error");
     } finally {
       state.proxyLoading = false;
+    }
+  }
+
+  async function applyGateway() {
+    try {
+      const result = await api("/api/gateway/apply", { method: "POST" });
+      if (result.gateway) {
+        state.data.gateway = result.gateway;
+        renderApp();
+      }
+      toast("网关规则已重新应用", "success");
+    } catch (error) {
+      if (error instanceof UnauthorizedError) {
+        handleUnauthorized();
+        return;
+      }
+      toast(error.message, "error");
     }
   }
 
@@ -4310,6 +4410,10 @@
     if (action === "core-upgrade") {
       await runCoreAction("/api/core/upgrade", "已开始升级 mihomo，完成后内核会自动重启");
       window.setTimeout(() => loadData({ silent: true }), 2000);
+      return;
+    }
+    if (action === "apply-gateway") {
+      await applyGateway();
       return;
     }
     if (action === "refresh-proxy-groups") {

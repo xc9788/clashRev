@@ -78,6 +78,7 @@ func (s *Service) rebuildCore(ctx context.Context) {
 			message = fmt.Sprintf("找不到已启用的输出订阅 %q，请检查 CLASHREV_CORE_PROFILE", s.cfg.CoreProfile)
 		}
 		s.core.Clear(message)
+		s.stopGateway()
 		return
 	}
 	data := make([]builder.SourceData, 0, len(profile.SourceIDs))
@@ -117,10 +118,24 @@ func (s *Service) rebuildCore(ctx context.Context) {
 		s.core.SetError(fmt.Errorf("生成本地代理探测配置失败: %w", err))
 		return
 	}
+	applied := false
 	if err := s.core.Apply(ctx, raw, profile, names); err != nil {
 		s.log.Warn("完整内核配置加载失败，回退为仅当前输出配置", "error", err)
 		if fallbackErr := s.core.Apply(ctx, result.YAML, profile, activeNames); fallbackErr != nil {
 			s.core.SetError(fmt.Errorf("本地代理加载失败: %w", fallbackErr))
+		} else {
+			applied = true
+		}
+	} else {
+		applied = true
+	}
+	if s.netgate != nil {
+		if applied {
+			if err := s.netgate.Start(ctx); err != nil {
+				s.log.Warn("透明网关规则未生效", "error", err)
+			}
+		} else {
+			s.netgate.Stop()
 		}
 	}
 }

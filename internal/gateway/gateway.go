@@ -71,6 +71,7 @@ type TrafficStats struct {
 type LogEntry struct {
 	ID         int64     `json:"id"`
 	At         time.Time `json:"at"`
+	Source     string    `json:"source,omitempty"`
 	User       string    `json:"user"`
 	Client     string    `json:"client"`
 	Target     string    `json:"target"`
@@ -662,6 +663,7 @@ func (s *Server) finishConnection(info *connInfo) {
 	entry := LogEntry{
 		ID:         s.nextLogID,
 		At:         info.start,
+		Source:     "代理",
 		User:       user,
 		Client:     info.client,
 		Target:     target,

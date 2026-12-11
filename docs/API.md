@@ -431,7 +431,7 @@ GET /api/proxy/stats
 }
 ```
 
-`up`/`down` 为网关累计双向字节，`samples` 为最近约 180 秒的每秒采样。
+`up`/`down` 为显式代理与透明网关合并后的累计双向字节，`samples` 为最近约 180 秒的每秒采样。
 
 ### 转发日志
 
@@ -446,13 +446,43 @@ GET /api/proxy/logs?limit=200&user=alice&status=ok&q=example.com
 | `status` | `ok` / `quota` / `auth_failed` / `upstream_error` / `error` |
 | `q` | 在用户、客户端、目标、状态、错误中模糊搜索 |
 
-每条记录包含时间、用户、客户端 IP、目标 `host:port`、状态、上下行字节、耗时和错误；不含密码或 URL 查询参数。
+每条记录包含时间、来源（`代理` / `网关`）、用户、客户端 IP、目标 `host:port`、状态、上下行字节、耗时和错误；不含密码或 URL 查询参数。透明网关连接在关闭后进入该列表，用户为 `网关`。
 
 ```http
 DELETE /api/proxy/logs
 ```
 
 清空内存中的转发日志。
+
+### 透明网关
+
+```http
+GET /api/gateway
+```
+
+```json
+{
+  "gateway": {
+    "enabled": true,
+    "running": true,
+    "ip": "192.168.1.10",
+    "interface": "eth0",
+    "cidr": "192.168.1.0/24",
+    "tproxy_port": 18785,
+    "dns_port": 1053,
+    "firewall": "nftables",
+    "updated_at": "2026-01-01T00:00:00Z"
+  }
+}
+```
+
+`enabled` 来自配置；`running` 表示 nftables/策略路由已生效。`error` 会说明缺少 root/CAP_NET_ADMIN、`nft`/`ip` 命令或防火墙被设为 `off` 等状态。`/api/bootstrap` 的 `gateway` 字段返回同一结构。
+
+```http
+POST /api/gateway/apply
+```
+
+重新解析 IP 并安装 nftables/策略路由规则，用于修复权限或依赖后重试；成功返回同样的 `gateway` 对象，失败返回 `409` 和具体错误。
 
 ### 持久化流量记录
 

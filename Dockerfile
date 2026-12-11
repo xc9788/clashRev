@@ -24,7 +24,7 @@ RUN apk add --no-cache curl gzip \
     && test "$(stat -c%s /usr/local/bin/mihomo)" -gt 1000000
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata \
+RUN apk add --no-cache ca-certificates tzdata nftables iproute2 \
     && addgroup -S -g 10001 clashrev \
     && adduser -S -D -H -u 10001 -G clashrev clashrev \
     && mkdir -p /data \

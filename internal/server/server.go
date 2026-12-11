@@ -55,6 +55,8 @@ func New(cfg config.Config, svc *service.Service, logger *slog.Logger, assets fs
 	mux.HandleFunc("POST /api/core/geo/check", s.handleCoreGeoCheck)
 	mux.HandleFunc("POST /api/core/geo/update", s.handleCoreGeoUpdate)
 	mux.HandleFunc("POST /api/core/upgrade", s.handleCoreUpgrade)
+	mux.HandleFunc("GET /api/gateway", s.handleGateway)
+	mux.HandleFunc("POST /api/gateway/apply", s.handleApplyGateway)
 	mux.HandleFunc("GET /api/proxy/settings", s.handleProxySettings)
 	mux.HandleFunc("PUT /api/proxy/settings", s.handleUpdateProxySettings)
 	mux.HandleFunc("GET /api/proxy/stats", s.handleProxyStats)
@@ -141,6 +143,20 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCore(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"core": s.svc.CoreStatus()})
+}
+
+func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"gateway": s.svc.GatewayStatus()})
+}
+
+func (s *Server) handleApplyGateway(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	if err := s.svc.ApplyGateway(ctx); err != nil {
+		writeError(w, http.StatusConflict, "gateway", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"gateway": s.svc.GatewayStatus()})
 }
 
 func (s *Server) handleCoreReload(w http.ResponseWriter, r *http.Request) {

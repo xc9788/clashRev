@@ -29,6 +29,7 @@ ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换�
 - **真实协议检测**：节点默认交给外部 mihomo 的 outbound 实现，通过真实代理请求测试 URL，验证握手、认证和出口链路，而不只是 TCP 端口可达；不支持的协议自动回退 TCP 并在结果中标注。
 - **UDP 协议可验证**：Hysteria / Hysteria2 / TUIC / WireGuard 等 TCP 探测无法判断的节点，现在可以通过内核控制器真实测速；仅 mihomo 也不支持的协议才标记为“未验证”。
 - **本地/局域网混合代理**：公开端口 `18787` 由 ClashRev 网关持有，转发到仅监听回环的 mihomo `18786`；浏览器、终端或局域网设备可把 HTTP/SOCKS5 代理指向它。
+- **透明网关模式（实验性）**：在 Linux 主机上自动或固定局域网 IP，用 nftables TPROXY + mihomo DNS 接管下游路由器转发的流量；客户端零配置，透明连接会进入转发日志和流量记录。默认只做 TPROXY / DNS 重定向和必要的源地址伪装，所有 nftables 链策略为 accept，不安装限制性防火墙。
 - **代理用户与配额**：支持后台添加/停用账号、设置流量配额和到期时间；认证、配额、账号变更立即生效，无需重启代理。密码只保存加盐哈希。
 - **内核热版本升级**：界面检测到新版本后可下载对应平台二进制、校验 SHA256、原子替换并重启内核；公开代理端口保持监听，升级失败自动回滚旧二进制。
 - **GEO 数据管理**：GeoIP / GeoSite / ASN 文件支持状态查看、远程大小比对和在线更新，镜像地址可替换；更新后内核热重启加载新数据。
@@ -120,6 +121,8 @@ docker compose pull && docker compose up -d
 
 Compose 部署时配置由 `environment:` 注入；镜像内没有 `.env`，所以自动加载 `.env` 不会影响容器。宿主机 `.env` 只用于 Compose 变量插值，并且已被 `.dockerignore` 排除，不会进入 Docker 构建上下文。
 
+默认镜像以 UID `10001` 运行，适合显式代理；启用透明网关时需要 `network_mode: host`、`cap_add: [NET_ADMIN, NET_RAW]`、`user: "0:0"`（或等价的 capability 配置），并允许容器写 `/proc/sys/net/ipv4/ip_forward`。默认 compose 不启用网关模式。
+
 Compose 默认使用名为 `clashrev-data` 的数据卷，把面板端口发布到宿主机 `8787`，并发布完整的 `18787-18797` 代理端口段。`8787` 是控制台，`18787-18797` 是可在控制台连续切换的代理；mihomo 的内部混合端口 `18786` 只监听容器回环，不对外发布。官方镜像已内置 mihomo，首次启动会把只读种子复制到数据卷，因此无外网也能启动；后续在控制台升级内核时才需要外网，离线升级可挂载新二进制并设置 `CLASHREV_MIHOMO_BIN`。构建镜像时可用 `--build-arg MIHOMO_VERSION=v1.19.34` 固定内置版本。
 
 ```bash
@@ -136,7 +139,7 @@ CLASHREV_ADMIN_TOKEN='change-me' docker compose up -d
 | 总览 | 订阅源与节点健康概况、地区覆盖、最近操作动态，以及添加源/创建输出/体检的快捷入口。 |
 | 订阅源 | URL 源与本地文件源列表、刷新/检测/编辑/删除、批量导入和全量备份导出；显示到期时间、剩余流量、拉取代理和最近错误。 |
 | 输出订阅 | 创建/编辑/删除配置，复制或轮换 `/sub/<token>`，刷新引用源，打开幸运节点，进入配置预览。 |
-| 本地代理 | 选择出口订阅，热切换规则/全局/直连，连续切换 `18787-18797` 端口；管理代理账号与配额；查看实时流量曲线、转发连接日志、策略组和整组测速。 |
+| 本地代理 | 二级菜单分为概览、透明网关、转发日志、流量记录、账号与策略；选择出口订阅、热切换规则/全局/直连、连续切换 `18787-18797` 端口；管理配额账号、策略组和整组测速；透明网关与显式代理的日志和流量统一展示。 |
 | 节点健康 | 国家级世界地图雷达、状态/来源/地区筛选、质量排序、最近 24 次探测趋势，以及针对当前筛选的流式并发检测。 |
 | 体检报告 | 综合评分与等级、机场排行榜、输出订阅状态、地区分布、节点墓地和可行动提醒。 |
 
@@ -261,6 +264,50 @@ ClashRev 不再在进程内解析节点，而是把节点写入外部 mihomo 配
 
 控制台和代理是两个独立监听：修改控制台端口或反向代理不会影响 `18787`，反之亦然。内核热重启/升级期间，`18787` 监听保持；已有连接可能中断，新连接在内核恢复后继续。
 
+### 透明网关模式（实验性）
+
+显式代理（`18787`）需要客户端自己填代理；透明网关则让下游路由器把默认网关/DNS 指向本机，客户端不需要任何配置。
+
+```text
+主路由 / 下游路由器
+   └─ 默认网关 / DNS ──▶ ClashRev 主机（固定 IP）
+                            ├─ nftables TPROXY :18785 ──▶ mihomo
+                            ├─ DNS 重定向 :53 ──▶ mihomo DNS :1053
+                            └─ 内部 mixed 监听 127.0.0.1:18786
+```
+
+启用方式：
+
+```bash
+CLASHREV_GATEWAY_ENABLED=true
+# 可选；留空时自动选择默认路由网卡上的私有 IPv4
+CLASHREV_GATEWAY_IP=192.168.1.10
+# 可选；多网卡时明确指定入口网卡
+CLASHREV_GATEWAY_INTERFACE=eth0
+# 默认值；如端口冲突可调整
+CLASHREV_GATEWAY_TPROXY_PORT=18785
+CLASHREV_GATEWAY_DNS_PORT=1053
+# nftables（默认）或 off（完全交给外部防火墙）
+CLASHREV_GATEWAY_FIREWALL=nftables
+```
+
+要求：
+
+- Linux 主机；需要 root 或 `CAP_NET_ADMIN`，以及 `nft`、`ip` 命令；程序会写入 `net.ipv4.ip_forward=1`，停止时恢复原值。
+- 主机通过 DHCP 获取地址也可以，程序会读取网卡上的实际 IPv4；但建议在主路由做 **DHCP 静态保留**，否则租约变化后网关地址会漂移。也可以用 `CLASHREV_GATEWAY_IP` 指定固定地址。多网卡/VPN/TUN 环境程序会优先物理私网地址并避开 docker/veth/tun/tailscale 等虚拟网卡；仍建议用 `CLASHREV_GATEWAY_INTERFACE` 明确指定入口网卡。
+- 下游路由器的 WAN/默认网关指向该 IP，DNS 也指向它；下游 LAN 客户端保持 DHCP 自动获取。程序按入口网卡透明接管，不按源网段过滤；下游路由器对客户端做 NAT 时不同网段也可用。若下游路由器不做 NAT 且 LAN 与主机不同网段，需要额外添加回程路由（程序不自动添加）。
+- 默认只操作专用的 `inet clashrev` 表：`prerouting` 做 TPROXY、`dns_redirect` 把 53 重定向到 mihomo DNS、`postrouting` 只对公网目标做源地址伪装；所有链 `policy accept`，不会阻断局域网或管理流量。设置 `CLASHREV_GATEWAY_FIREWALL=off` 可完全不改防火墙（包括不写 `ip_forward`），由外部系统自行配置 TPROXY 与转发。
+- 网关模式启用且未显式设置 `CLASHREV_ADDR` 时，控制台默认监听 `0.0.0.0:8787`，因此 `http://<网关IP>:8787` 和本机 `http://127.0.0.1:8787` 都可访问；非回环监听仍强制要求 `CLASHREV_ADMIN_TOKEN`。如果 `.env` 里显式写了 `CLASHREV_ADDR=127.0.0.1:8787`，需要改成 `0.0.0.0:8787` 或具体网关 IP，否则只能本机访问。
+- 控制台“本地代理 → 透明网关”会显示解析到的 IP、网卡/网段、TPROXY/DNS 端口、防火墙状态和错误；“转发日志”中来源为“网关”的记录就是透明流量，连接关闭后落一条明细；“流量记录”会按站点/客户端累计。实时曲线按秒更新，进行中的连接不会提前写入明细。
+
+限制与注意事项：
+
+- 当前只处理 IPv4；IPv6 流量不会被透明接管，建议在网关/下游路由器关闭 IPv6 或单独配置。
+- 依赖 mihomo 的 TPROXY 与 fake-ip DNS。客户端使用 DoH/DoT 绕过 53 端口时，域名规则可能退化为 IP 规则。
+- UDP/QUIC 是否可用取决于订阅节点是否支持 UDP；不支持 UDP 的节点会表现为连接失败或回落。
+- 下游路由器如果再 NAT 一层，会形成双 NAT；主机游戏/端口映射可能需要 DMZ 或改为旁路由网关模式。
+- Docker 部署需要 `network_mode: host`、`cap_add: [NET_ADMIN, NET_RAW]`，并允许容器写 `/proc/sys/net/ipv4/ip_forward`；默认 compose 只发布显式代理端口，不启用网关模式。
+
 ### 版本与 GEO 数据
 
 - **版本检测与升级**：界面显示当前外部 mihomo 版本；点击「检测版本」查询 GitHub Releases，发现新版本后点击「升级内核」下载、校验、替换并热重启。升级失败自动回滚旧二进制，无需重新编译 ClashRev；无外网时继续使用镜像内置/数据卷中的二进制。
@@ -361,6 +408,12 @@ socks5h://user:password@127.0.0.1:1080
 | `CLASHREV_CORE_INTERNAL_PORT` | `18786` | mihomo 内部混合端口，仅监听回环；不能与公开端口相同 |
 | `CLASHREV_CORE_MODE` | `rule` | 初始路由模式：`rule` / `global` / `direct`，控制台可改 |
 | `CLASHREV_CORE_BIND_ADDRESS` | `0.0.0.0` | 代理网关监听地址；只本机用可改 `127.0.0.1` |
+| `CLASHREV_GATEWAY_ENABLED` | `false` | 启用透明网关：nftables TPROXY + mihomo DNS，让下游路由器把网关指向本机 |
+| `CLASHREV_GATEWAY_IP` | 空 | 网关 IPv4；留空自动选择默认路由网卡上的私有地址 |
+| `CLASHREV_GATEWAY_INTERFACE` | 空 | 入口网卡名；多网卡时建议显式指定 |
+| `CLASHREV_GATEWAY_TPROXY_PORT` | `18785` | mihomo TPROXY 监听端口，不能与内部/公开端口冲突 |
+| `CLASHREV_GATEWAY_DNS_PORT` | `1053` | mihomo DNS 监听端口，nftables 会把 53 重定向到这里 |
+| `CLASHREV_GATEWAY_FIREWALL` | `nftables` | `nftables` 安装 TPROXY/NAT 规则；`off` 完全交给外部防火墙 |
 | `CLASHREV_CORE_ALLOW_LAN` | `true` | 是否允许局域网访问代理网关 |
 | `CLASHREV_CORE_AUTH` | 空 | 可选的静态认证 `user:pass`，逗号分隔多个；托管账号优先 |
 | `CLASHREV_CORE_PROFILE` | 空 | 固定使用的输出配置 ID 或名称；空为第一个启用配置 |
@@ -483,6 +536,8 @@ CLASHREV_PUBLIC_BASE_URL='https://sub.example.com'
 | `POST` | `/api/core/upgrade` | 下载、校验并热升级 mihomo，失败自动回滚 |
 | `POST` | `/api/core/geo/check` | 比对 GEO 远端大小 |
 | `POST` | `/api/core/geo/update` | 更新 GEO 数据并热重启内核（异步） |
+| `GET` | `/api/gateway` | 读取透明网关状态（IP、网卡、端口、防火墙、错误） |
+| `POST` | `/api/gateway/apply` | 重新解析 IP 并应用 nftables/策略路由规则 |
 | `GET` | `/api/proxy/settings` | 读取出口订阅、路由模式与公开端口 |
 | `PUT` | `/api/proxy/settings` | 热切换出口订阅、模式或 `18787-18797` 端口 |
 | `GET` | `/api/proxy/stats` | 实时上下行、连接数与最近约 180 秒采样 |

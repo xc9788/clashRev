@@ -15,6 +15,8 @@ internal/builder/       过滤、去重、地区分组、YAML 渲染
 internal/health/        探测接口与 TCP 回退
 internal/core/          外部 mihomo 进程：下载/升级、GEO、控制器探测
 internal/gateway/       18787 代理网关：认证、配额、转发、热重启
+internal/netgate/       可选透明网关：IP/网卡探测、nftables TPROXY、策略路由
+internal/traffic/       SQLite 流量明细/小时聚合、站点分类
 internal/region/        地区名称识别
 internal/config/        CLASHREV_* 环境变量
 ```
@@ -145,7 +147,28 @@ candidate{ fingerprint, proxy map }
 - 完整探测配置启动前会用 `mihomo -t` 校验；校验失败时回退为只包含当前输出配置的内核配置。
 - 真实检测仍受测试 URL 可达性、节点限速和瞬时波动影响。
 
-## 4.1 外部内核与代理网关
+## 4.1 透明网关模式（可选）
+
+`internal/netgate` 负责主机侧的数据面：
+
+- 解析网关 IPv4：优先 `CLASHREV_GATEWAY_IP`，否则按 `CLASHREV_GATEWAY_INTERFACE`/默认路由网卡选择私有地址；DHCP 地址可用，但建议静态保留。
+- 开启 `net.ipv4.ip_forward`（停止时恢复），安装独立的 `inet clashrev` nftables 表：
+  - `prerouting`（mangle）：跳过本机地址、53 端口和私网目标，其余 TCP/UDP `tproxy to :18785` 并打 mark；
+  - `dns_redirect`（dstnat）：把入口网卡的 53 端口重定向到 mihomo DNS `:1053`；
+  - `postrouting`（srcnat）：只对公网目标做 masquerade；所有链 `policy accept`。
+- 添加 `fwmark 0x1 -> table 100` 的 `ip rule` 和 `local 0.0.0.0/0 dev lo table 100`，让 TPROXY 包落到本机。
+- 需要 root 或 `CAP_NET_ADMIN`；失败只影响网关状态，不影响显式代理。
+
+mihomo 侧在网关模式下改为：`tproxy-port=18785`、`allow-lan=true`、`bind-address=0.0.0.0`，并用 `listeners` 把内部 mixed 端口固定到 `127.0.0.1:18786`；`dns` 监听 `0.0.0.0:1053`，使用 fake-ip。网关关闭时保持原来的 `mixed-port=18786` + 回环绑定。
+
+透明流量不经过 18787 网关，因此 `internal/service/gateway_monitor.go` 轮询 mihomo `/connections`：
+
+- 过滤 loopback 和本机网关 IP，避免把 18787 的回环上游连接重复统计；
+- 连接关闭时生成 `gateway.LogEntry`（来源“网关”）写入内存日志，并写入 `traffic.Store`；
+- 每秒按连接字节增量累计上下行和连接数，合并到本地代理页的曲线；
+- 长连接只在关闭时生成明细，实时曲线仍按秒更新。
+
+## 4.2 外部内核与代理网关
 
 - `internal/core.Manager` 管理 mihomo 子进程：写入 `data/mihomo/config.yaml`，注入 `mixed-port=18786`、`bind-address=127.0.0.1`、随机控制器端口和 secret。
 - `internal/gateway.Server` 独占公开端口 `18787`，认证并统计流量后转发到 `127.0.0.1:18786`。内核重启/升级不会解绑公开端口，新连接在内核恢复后继续。

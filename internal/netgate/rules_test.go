@@ -1,0 +1,77 @@
+package netgate
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestRenderNFTContainsGatewayRules(t *testing.T) {
+	script := RenderNFT(RuleConfig{
+		Interface:  "br-lan",
+		IP:         "192.168.10.2",
+		CIDR:       "192.168.10.0/24",
+		TProxyPort: 18785,
+		DNSPort:    1053,
+	})
+	for _, want := range []string{
+		"table inet clashrev",
+		`iifname "br-lan" ip daddr 192.168.10.2 return`,
+		`iifname "br-lan" meta l4proto { tcp, udp } th dport 53 return`,
+		`iifname "br-lan" meta nfproto ipv4 meta l4proto { tcp, udp } tproxy to :18785 meta mark set 0x1 accept`,
+		`iifname "br-lan" meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 redirect to :1053`,
+		`iifname "br-lan" ip daddr != { 10.0.0.0/8`,
+		"masquerade",
+		"policy accept",
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("script missing %q:\n%s", want, script)
+		}
+	}
+}
+
+func TestRenderNFTSkipsPrivateDestinations(t *testing.T) {
+	script := RenderNFT(RuleConfig{Interface: "lan0", IP: "10.0.0.1"})
+	for _, cidr := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "224.0.0.0/4"} {
+		if !strings.Contains(script, cidr) {
+			t.Fatalf("private destination %s missing:\n%s", cidr, script)
+		}
+	}
+	if !strings.Contains(script, "tproxy to :18785") {
+		t.Fatalf("default tproxy port missing:\n%s", script)
+	}
+	if !strings.Contains(script, "redirect to :1053") {
+		t.Fatalf("default dns port missing:\n%s", script)
+	}
+}
+
+func TestNormalizeFirewall(t *testing.T) {
+	cases := map[string]string{
+		"":           FirewallNFTables,
+		"auto":       FirewallNFTables,
+		"nftables":   FirewallNFTables,
+		"off":        FirewallOff,
+		"none":       FirewallOff,
+		"disabled":   FirewallOff,
+		"unexpected": FirewallNFTables,
+	}
+	for input, want := range cases {
+		if got := normalizeFirewall(input); got != want {
+			t.Fatalf("normalizeFirewall(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestFirewallOffDoesNotRequirePrivileges(t *testing.T) {
+	m := New(Options{Enabled: true, Firewall: FirewallOff}, nil)
+	if err := m.Start(nil); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	status := m.Status()
+	if status.Running {
+		t.Fatalf("Running = true with firewall off: %+v", status)
+	}
+	if status.IP == "" || status.Error == "" {
+		t.Fatalf("expected resolved IP and explanatory error: %+v", status)
+	}
+	m.Stop()
+}
