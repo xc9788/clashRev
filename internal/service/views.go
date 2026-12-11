@@ -14,6 +14,7 @@ import (
 // Settings is the public subset of runtime configuration exposed to the UI.
 type Settings struct {
 	AdminRequired       bool     `json:"admin_required"`
+	AdminAddr           string   `json:"admin_addr,omitempty"`
 	PublicBaseURL       string   `json:"public_base_url,omitempty"`
 	Version             string   `json:"version"`
 	Timezone            string   `json:"timezone"`
@@ -66,15 +67,16 @@ type Overview struct {
 
 // Bootstrap is the single payload used to render the control panel.
 type Bootstrap struct {
-	Sources    []SourceView      `json:"sources"`
-	Profiles   []ProfileView     `json:"profiles"`
-	Overview   Overview          `json:"overview"`
-	Events     []model.Event     `json:"events"`
-	Settings   Settings          `json:"settings"`
-	Core       model.CoreStatus  `json:"core"`
-	Proxy      ProxySettingsView `json:"proxy"`
-	ProxyUsers []ProxyUserView   `json:"proxy_users"`
-	Gateway    netgate.Status    `json:"gateway"`
+	Sources         []SourceView        `json:"sources"`
+	Profiles        []ProfileView       `json:"profiles"`
+	Overview        Overview            `json:"overview"`
+	Events          []model.Event       `json:"events"`
+	Settings        Settings            `json:"settings"`
+	Core            model.CoreStatus    `json:"core"`
+	Proxy           ProxySettingsView   `json:"proxy"`
+	ProxyUsers      []ProxyUserView     `json:"proxy_users"`
+	Gateway         netgate.Status      `json:"gateway"`
+	GatewaySettings GatewaySettingsView `json:"gateway_settings"`
 }
 
 // BootstrapData builds a consistent control-panel snapshot without probing the
@@ -115,15 +117,16 @@ func (s *Service) BootstrapData() Bootstrap {
 		events = append(events, state.Events[i])
 	}
 	return Bootstrap{
-		Sources:    sources,
-		Profiles:   profiles,
-		Overview:   overview,
-		Events:     events,
-		Settings:   s.Settings(),
-		Core:       s.CoreStatus(),
-		Proxy:      s.ProxySettings(),
-		ProxyUsers: s.ProxyUsers(),
-		Gateway:    s.GatewayStatus(),
+		Sources:         sources,
+		Profiles:        profiles,
+		Overview:        overview,
+		Events:          events,
+		Settings:        s.Settings(),
+		Core:            s.CoreStatus(),
+		Proxy:           s.ProxySettings(),
+		ProxyUsers:      s.ProxyUsers(),
+		Gateway:         s.GatewayStatus(),
+		GatewaySettings: s.GatewaySettings(),
 	}
 }
 

@@ -71,13 +71,7 @@ func New(opts Options, logger *slog.Logger) *Manager {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	opts.Firewall = normalizeFirewall(opts.Firewall)
-	if opts.TProxyPort < 1 || opts.TProxyPort > 65535 {
-		opts.TProxyPort = 18785
-	}
-	if opts.DNSPort < 1 || opts.DNSPort > 65535 {
-		opts.DNSPort = 1053
-	}
+	opts = normalizeOptions(opts)
 	return &Manager{
 		opts: opts,
 		log:  logger,
@@ -86,8 +80,69 @@ func New(opts Options, logger *slog.Logger) *Manager {
 			TProxyPort: opts.TProxyPort,
 			DNSPort:    opts.DNSPort,
 			Firewall:   opts.Firewall,
+			UpdatedAt:  time.Now(),
 		},
 	}
+}
+
+func normalizeOptions(opts Options) Options {
+	opts.IP = strings.TrimSpace(opts.IP)
+	opts.Interface = strings.TrimSpace(opts.Interface)
+	opts.Firewall = normalizeFirewall(opts.Firewall)
+	if opts.TProxyPort < 1 || opts.TProxyPort > 65535 {
+		opts.TProxyPort = 18785
+	}
+	if opts.DNSPort < 1 || opts.DNSPort > 65535 {
+		opts.DNSPort = 1053
+	}
+	return opts
+}
+
+// Configure updates the desired options without installing or removing rules.
+// It is used when the kernel is not running yet: the console should still show
+// the enabled state, while Apply/Start waits for a working kernel.
+func (m *Manager) Configure(opts Options) {
+	opts = normalizeOptions(opts)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.opts = opts
+	m.status.Enabled = opts.Enabled
+	m.status.TProxyPort = opts.TProxyPort
+	m.status.DNSPort = opts.DNSPort
+	m.status.Firewall = opts.Firewall
+	m.status.UpdatedAt = time.Now()
+}
+
+// SetError records a configuration-level error (for example, "kernel not
+// running") without changing the desired options.
+func (m *Manager) SetError(message string) {
+	m.mu.Lock()
+	m.status.Error = strings.TrimSpace(message)
+	m.status.UpdatedAt = time.Now()
+	m.mu.Unlock()
+}
+
+// Update applies new options. It is used by the console when the operator
+// changes the gateway toggle, address, ports or firewall mode at runtime.
+func (m *Manager) Update(ctx context.Context, opts Options) error {
+	opts = normalizeOptions(opts)
+	m.Stop()
+	m.mu.Lock()
+	m.opts = opts
+	m.status = Status{
+		Enabled:    opts.Enabled,
+		TProxyPort: opts.TProxyPort,
+		DNSPort:    opts.DNSPort,
+		Firewall:   opts.Firewall,
+		UpdatedAt:  time.Now(),
+	}
+	m.applied = false
+	m.mu.Unlock()
+	if !opts.Enabled {
+		m.cleanupIfPossible()
+		return nil
+	}
+	return m.Start(ctx)
 }
 
 func normalizeFirewall(value string) string {

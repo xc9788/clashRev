@@ -149,6 +149,8 @@ candidate{ fingerprint, proxy map }
 
 ## 4.1 透明网关模式（可选）
 
+网关设置持久化在 `state.Gateway`（`state.json`）；`CLASHREV_GATEWAY_*` 只在首次启动时作为默认值。控制台保存设置时，服务会更新 mihomo 的 TPROXY/DNS 配置，并由 `netgate.Manager.Update` 停止旧规则、解析新 IP/网卡后重新安装。
+
 `internal/netgate` 负责主机侧的数据面：
 
 - 解析网关 IPv4：优先 `CLASHREV_GATEWAY_IP`，否则按 `CLASHREV_GATEWAY_INTERFACE`/默认路由网卡选择私有地址；DHCP 地址可用，但建议静态保留。

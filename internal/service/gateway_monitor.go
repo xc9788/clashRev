@@ -286,7 +286,20 @@ func (s *Service) ApplyGateway(ctx context.Context) error {
 	if s.netgate == nil {
 		return fmt.Errorf("网关模式未启用")
 	}
-	return s.netgate.Start(ctx)
+	s.gatewayCfgMu.Lock()
+	defer s.gatewayCfgMu.Unlock()
+	if s.core == nil || !s.core.Status().Running {
+		return fmt.Errorf("本地代理内核未运行，请先创建并启用输出订阅")
+	}
+	settings := s.GatewaySettings().GatewaySettings
+	return s.netgate.Update(ctx, netgate.Options{
+		Enabled:    settings.Enabled,
+		IP:         settings.IP,
+		Interface:  settings.Interface,
+		TProxyPort: settings.TProxyPort,
+		DNSPort:    settings.DNSPort,
+		Firewall:   settings.Firewall,
+	})
 }
 
 func (s *Service) stopGateway() {

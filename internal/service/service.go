@@ -65,18 +65,19 @@ type Service struct {
 	snapshots map[string]*model.Snapshot
 	served    map[string]time.Time
 
-	fetcher     *fetch.Client
-	checker     health.Prober
-	core        *core.Manager
-	gateway     *gateway.Server
-	gwAuth      *gatewayAuth
-	traffic     *traffic.Store
-	netgate     *netgate.Manager
-	transparent transparentMonitor
-	coreKick    chan struct{}
-	gatewayMu   sync.RWMutex
-	proxyMu     sync.Mutex
-	startCtx    context.Context
+	fetcher      *fetch.Client
+	checker      health.Prober
+	core         *core.Manager
+	gateway      *gateway.Server
+	gwAuth       *gatewayAuth
+	traffic      *traffic.Store
+	netgate      *netgate.Manager
+	transparent  transparentMonitor
+	coreKick     chan struct{}
+	gatewayMu    sync.RWMutex
+	gatewayCfgMu sync.Mutex
+	proxyMu      sync.Mutex
+	startCtx     context.Context
 
 	usageDirty    bool
 	lastUsageSave time.Time
@@ -143,6 +144,8 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 	s.cfg.CoreMixedPort = s.state.Proxy.Port
 	s.cfg.CoreMode = s.state.Proxy.Mode
 	s.mu.Unlock()
+
+	s.ensureGatewaySettings()
 
 	tcpProber := health.New(cfg.ProbeTimeout, cfg.ProbeConcurrency)
 	s.checker = tcpProber
@@ -314,7 +317,9 @@ func (s *Service) Start(ctx context.Context) {
 		if s.core != nil {
 			go s.coreLoop(ctx)
 		}
-		if s.netgate != nil && s.netgate.Status().Enabled {
+		if s.netgate != nil {
+			// Start the observer even when gateway mode is currently off: the
+			// console can enable it later without restarting the process.
 			go s.transparentLoop(ctx)
 		}
 	})
@@ -328,9 +333,11 @@ func (s *Service) Close() {
 	if gatewayServer != nil {
 		_ = gatewayServer.Close()
 	}
+	s.gatewayCfgMu.Lock()
 	if s.netgate != nil {
 		s.netgate.Stop()
 	}
+	s.gatewayCfgMu.Unlock()
 	if s.core != nil {
 		s.core.Close()
 	}
@@ -368,6 +375,7 @@ func (s *Service) Version() string { return s.version }
 func (s *Service) Settings() Settings {
 	return Settings{
 		AdminRequired:       s.cfg.AdminToken != "",
+		AdminAddr:           s.cfg.Addr,
 		PublicBaseURL:       s.cfg.PublicBaseURL,
 		Version:             s.version,
 		Timezone:            s.cfg.Timezone,

@@ -276,7 +276,9 @@ ClashRev 不再在进程内解析节点，而是把节点写入外部 mihomo 配
                             └─ 内部 mixed 监听 127.0.0.1:18786
 ```
 
-启用方式：
+控制台“本地代理 → 透明网关”可以直接切换开关、IP、入口网卡、TPROXY/DNS 端口和防火墙模式；保存后热生效并写入 `state.json`。下面的环境变量只作为**首次启动默认值**，之后以控制台保存的持久化设置为准。
+
+首次启用方式（也可以直接在控制台操作）：
 
 ```bash
 CLASHREV_GATEWAY_ENABLED=true
@@ -381,7 +383,7 @@ socks5h://user:password@127.0.0.1:1080
 
 ## 配置
 
-所有配置通过环境变量提供；在项目根目录直接运行时，也会自动读取 `.env`（已有环境变量优先）。带默认值的项目可以直接省略。
+所有配置通过环境变量提供；在项目根目录直接运行时，也会自动读取 `.env`（已有环境变量优先）。带默认值的项目可以直接省略。`CLASHREV_GATEWAY_*` 是透明网关的首次默认值，控制台保存后会写入 `state.json`，后续重启以持久化设置为准。
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -536,7 +538,8 @@ CLASHREV_PUBLIC_BASE_URL='https://sub.example.com'
 | `POST` | `/api/core/upgrade` | 下载、校验并热升级 mihomo，失败自动回滚 |
 | `POST` | `/api/core/geo/check` | 比对 GEO 远端大小 |
 | `POST` | `/api/core/geo/update` | 更新 GEO 数据并热重启内核（异步） |
-| `GET` | `/api/gateway` | 读取透明网关状态（IP、网卡、端口、防火墙、错误） |
+| `GET` | `/api/gateway` | 读取透明网关状态与持久化设置 |
+| `PUT` | `/api/gateway` | 修改开关、IP、网卡、TPROXY/DNS 端口和防火墙模式，保存并热应用 |
 | `POST` | `/api/gateway/apply` | 重新解析 IP 并应用 nftables/策略路由规则 |
 | `GET` | `/api/proxy/settings` | 读取出口订阅、路由模式与公开端口 |
 | `PUT` | `/api/proxy/settings` | 热切换出口订阅、模式或 `18787-18797` 端口 |

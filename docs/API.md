@@ -472,17 +472,42 @@ GET /api/gateway
     "dns_port": 1053,
     "firewall": "nftables",
     "updated_at": "2026-01-01T00:00:00Z"
+  },
+  "settings": {
+    "enabled": true,
+    "ip": "",
+    "interface": "",
+    "tproxy_port": 18785,
+    "dns_port": 1053,
+    "firewall": "nftables",
+    "status": { "enabled": true, "running": true }
   }
 }
 ```
 
-`enabled` 来自配置；`running` 表示 nftables/策略路由已生效。`error` 会说明缺少 root/CAP_NET_ADMIN、`nft`/`ip` 命令或防火墙被设为 `off` 等状态。`/api/bootstrap` 的 `gateway` 字段返回同一结构。
+`gateway` 是实时状态：`enabled` 表示配置开关，`running` 表示 nftables/策略路由已生效，`error` 会说明缺少 root/CAP_NET_ADMIN、`nft`/`ip` 命令或防火墙被设为 `off` 等状态。`settings` 是持久化设置，`ip`/`interface` 为空表示自动检测；`/api/bootstrap` 同时返回 `gateway` 与 `gateway_settings`。
+
+```http
+PUT /api/gateway
+Content-Type: application/json
+
+{
+  "enabled": true,
+  "ip": "",
+  "interface": "",
+  "tproxy_port": 18785,
+  "dns_port": 1053,
+  "firewall": "nftables"
+}
+```
+
+所有字段可选；`ip` 必须是 IPv4 或空字符串，`interface` 必须是本机存在的网卡名，`firewall` 为 `nftables` 或 `off`。保存后写入 `state.json`，并立即重载 mihomo 配置与主机转发规则；如果规则安装失败，设置仍会保留，响应中的 `gateway.error` 会给出原因，可修复权限后调用 apply 重试。`CLASHREV_GATEWAY_*` 只作为首次默认值。
 
 ```http
 POST /api/gateway/apply
 ```
 
-重新解析 IP 并安装 nftables/策略路由规则，用于修复权限或依赖后重试；成功返回同样的 `gateway` 对象，失败返回 `409` 和具体错误。
+重新解析 IP 并安装 nftables/策略路由规则，用于修复权限或依赖后重试；成功返回与 GET 相同的结构，失败返回 `409` 和具体错误。
 
 ### 持久化流量记录
 

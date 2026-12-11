@@ -13,6 +13,7 @@ import (
 
 	"clashrev/internal/builder"
 	"clashrev/internal/model"
+	"clashrev/internal/netgate"
 )
 
 const coreDebounce = 2 * time.Second
@@ -129,15 +130,32 @@ func (s *Service) rebuildCore(ctx context.Context) {
 	} else {
 		applied = true
 	}
+	s.gatewayCfgMu.Lock()
 	if s.netgate != nil {
-		if applied {
-			if err := s.netgate.Start(ctx); err != nil {
+		settings := s.GatewaySettings().GatewaySettings
+		if applied && settings.Enabled {
+			opts := netgate.Options{
+				Enabled:    true,
+				IP:         settings.IP,
+				Interface:  settings.Interface,
+				TProxyPort: settings.TProxyPort,
+				DNSPort:    settings.DNSPort,
+				Firewall:   settings.Firewall,
+			}
+			var err error
+			if !s.netgate.Status().Enabled {
+				err = s.netgate.Update(ctx, opts)
+			} else {
+				err = s.netgate.Start(ctx)
+			}
+			if err != nil {
 				s.log.Warn("透明网关规则未生效", "error", err)
 			}
 		} else {
 			s.netgate.Stop()
 		}
 	}
+	s.gatewayCfgMu.Unlock()
 }
 
 // buildKernelConfig appends every snapshot node that is not part of the active

@@ -56,6 +56,7 @@ func New(cfg config.Config, svc *service.Service, logger *slog.Logger, assets fs
 	mux.HandleFunc("POST /api/core/geo/update", s.handleCoreGeoUpdate)
 	mux.HandleFunc("POST /api/core/upgrade", s.handleCoreUpgrade)
 	mux.HandleFunc("GET /api/gateway", s.handleGateway)
+	mux.HandleFunc("PUT /api/gateway", s.handleUpdateGateway)
 	mux.HandleFunc("POST /api/gateway/apply", s.handleApplyGateway)
 	mux.HandleFunc("GET /api/proxy/settings", s.handleProxySettings)
 	mux.HandleFunc("PUT /api/proxy/settings", s.handleUpdateProxySettings)
@@ -146,7 +147,35 @@ func (s *Server) handleCore(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"gateway": s.svc.GatewayStatus()})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"gateway":  s.svc.GatewayStatus(),
+		"settings": s.svc.GatewaySettings(),
+	})
+}
+
+func (s *Server) handleUpdateGateway(w http.ResponseWriter, r *http.Request) {
+	var input service.GatewaySettingsInput
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&input); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid", "网关设置 JSON 无效")
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	settings, err := s.svc.UpdateGatewaySettings(ctx, input)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"gateway":  settings.Status,
+			"settings": settings,
+			"error":    map[string]string{"code": "gateway", "message": err.Error()},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"gateway":  settings.Status,
+		"settings": settings,
+	})
 }
 
 func (s *Server) handleApplyGateway(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +185,10 @@ func (s *Server) handleApplyGateway(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "gateway", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"gateway": s.svc.GatewayStatus()})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"gateway":  s.svc.GatewayStatus(),
+		"settings": s.svc.GatewaySettings(),
+	})
 }
 
 func (s *Server) handleCoreReload(w http.ResponseWriter, r *http.Request) {

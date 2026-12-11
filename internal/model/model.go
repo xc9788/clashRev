@@ -472,8 +472,21 @@ type State struct {
 	NodeHistory map[string]NodeRecord `json:"node_history,omitempty"`
 	ProxyUsers  []ProxyUser           `json:"proxy_users,omitempty"`
 	Proxy       ProxySettings         `json:"proxy,omitempty"`
+	Gateway     *GatewaySettings      `json:"gateway,omitempty"`
 	Events      []Event               `json:"events"`
 	UpdatedAt   time.Time             `json:"updated_at"`
+}
+
+// GatewaySettings are runtime-editable settings for the transparent gateway.
+// A nil pointer on State means "not configured yet"; the service initializes it
+// from CLASHREV_GATEWAY_* defaults on first load.
+type GatewaySettings struct {
+	Enabled    bool   `json:"enabled"`
+	IP         string `json:"ip,omitempty"`
+	Interface  string `json:"interface,omitempty"`
+	TProxyPort int    `json:"tproxy_port,omitempty"`
+	DNSPort    int    `json:"dns_port,omitempty"`
+	Firewall   string `json:"firewall,omitempty"`
 }
 
 // ProxySettings are runtime-editable settings for the public proxy gateway.

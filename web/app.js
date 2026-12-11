@@ -953,11 +953,23 @@
   }
 
   function gatewayTemplate() {
-    const gw = state.data?.gateway || { enabled: false };
-    const enabled = Boolean(gw.enabled);
-    const running = Boolean(gw.running);
-    const address = gw.ip || "等待检测";
-    const firewall = gw.firewall === "off" ? "关闭（自行管理）" : "nftables · 默认放行";
+    const status = state.data?.gateway || {};
+    const settings = state.data?.gateway_settings || {};
+    const enabled = Boolean(settings.enabled ?? status.enabled);
+    const running = Boolean(status.running);
+    const address = status.ip || "等待检测";
+    const adminAddr = state.data?.settings?.admin_addr || "127.0.0.1:8787";
+    const lanAdmin = !/^(127\.|localhost|\[::1\]|::1)/i.test(adminAddr);
+    const tproxyPort = settings.tproxy_port || status.tproxy_port || 18785;
+    const dnsPort = settings.dns_port || status.dns_port || 1053;
+    const firewall = settings.firewall || status.firewall || "nftables";
+    const summary = enabled ? `
+      <div class="gateway-summary">
+        <div><small>网关地址</small><b class="mono">${esc(address)}</b></div>
+        <div><small>网卡 / 网段</small><b class="mono">${esc(status.interface || settings.interface || "自动")} · ${esc(status.cidr || "—")}</b></div>
+        <div><small>TPROXY / DNS</small><b class="mono">${esc(String(tproxyPort))} / ${esc(String(dnsPort))}</b></div>
+        <div><small>防火墙</small><b>${firewall === "off" ? "关闭（自行管理）" : "nftables · 默认放行"}</b></div>
+      </div>` : `<div class="table-empty">透明网关当前未启用。打开下面的开关并保存后，程序会立即解析本机 IP、重载 mihomo 并安装转发规则。</div>`;
     return `
       <section class="panel proxy-gateway-panel">
         <div class="panel-head">
@@ -965,31 +977,51 @@
           <span class="badge ${running ? "ok" : enabled ? "warn" : "muted"}">${running ? "运行中" : enabled ? "未生效" : "未启用"}</span>
         </div>
         <div class="panel-body">
-          ${enabled ? `
-          <div class="gateway-summary">
-            <div><small>网关地址</small><b class="mono">${esc(address)}</b></div>
-            <div><small>网卡 / 网段</small><b class="mono">${esc(gw.interface || "自动")} · ${esc(gw.cidr || "—")}</b></div>
-            <div><small>TPROXY / DNS</small><b class="mono">${esc(String(gw.tproxy_port || "—"))} / ${esc(String(gw.dns_port || "—"))}</b></div>
-            <div><small>防火墙</small><b>${esc(firewall)}</b></div>
+          ${summary}
+          ${status.error ? `<div class="gateway-warning">${esc(status.error)}</div>` : ""}
+          ${enabled && !lanAdmin ? `<div class="gateway-warning">控制台当前监听 <code>${esc(adminAddr)}</code>，局域网设备无法通过 IP:8787 访问。请把 <code>CLASHREV_ADDR</code> 设为 <code>0.0.0.0:8787</code> 并重启服务；本机仍可用 127.0.0.1:8787。</div>` : ""}
+          <div class="gateway-form">
+            <label class="gateway-toggle-row">
+              <input type="checkbox" data-gateway-enabled ${enabled ? "checked" : ""}>
+              <span><b>启用透明网关</b><small>保存后热生效；关闭会移除 TPROXY/策略路由并恢复 ip_forward。</small></span>
+            </label>
+            <div class="proxy-settings-grid gateway-grid">
+              <label class="field"><span>网关 IP</span>
+                <input data-gateway-ip type="text" inputmode="decimal" placeholder="留空自动检测" value="${escAttr(settings.ip || "")}">
+                <small>留空自动选择；建议在主路由做 DHCP 静态保留。</small>
+              </label>
+              <label class="field"><span>入口网卡</span>
+                <input data-gateway-interface type="text" placeholder="留空自动，例如 eth0" value="${escAttr(settings.interface || "")}">
+                <small>多网卡 / VPN / TUN 环境建议显式指定。</small>
+              </label>
+              <label class="field"><span>TPROXY 端口</span>
+                <input data-gateway-tproxy type="number" min="1" max="65535" inputmode="numeric" value="${escAttr(String(tproxyPort))}">
+                <small>mihomo 透明代理监听端口。</small>
+              </label>
+              <label class="field"><span>DNS 端口</span>
+                <input data-gateway-dns type="number" min="1" max="65535" inputmode="numeric" value="${escAttr(String(dnsPort))}">
+                <small>nftables 会把入口网卡的 53 重定向到该端口。</small>
+              </label>
+              <label class="field"><span>防火墙</span>
+                <select data-gateway-firewall>
+                  <option value="nftables" ${firewall !== "off" ? "selected" : ""}>nftables（默认放行）</option>
+                  <option value="off" ${firewall === "off" ? "selected" : ""}>关闭（自行配置 TPROXY）</option>
+                </select>
+                <small>默认只做重定向和源地址伪装，不安装限制性规则。</small>
+              </label>
+            </div>
+            <div class="panel-actions">
+              <button class="btn btn-small btn-primary" data-action="save-gateway" type="button">${ICONS.check} 保存并应用</button>
+              ${enabled ? `<button class="btn btn-small btn-ghost" data-action="apply-gateway" type="button">${ICONS.refresh} 重新应用规则</button>` : ""}
+            </div>
           </div>
-          ${gw.error ? `<div class="gateway-warning">${esc(gw.error)}</div>` : ""}
           <div class="gateway-steps">
-            <p><b>1.</b> 在主路由给本机做 DHCP 静态保留，确保 <code>${esc(address)}</code> 不漂移。</p>
-            <p><b>2.</b> 把下游路由器的 WAN / 默认网关指向 <code>${esc(address)}</code>，DNS 也指向它；下游 LAN 客户端保持自动获取。</p>
-            <p><b>3.</b> 下游路由器的 LAN 网段可以与本机不同（程序按入口网卡透明接管，不依赖同网段）。</p>
-            <p><b>4.</b> 在“转发日志”里按用户 <code>网关</code> 筛选即可查看透明连接；“流量记录”会按站点汇总。</p>
+            <p><b>1.</b> 给本机在路由器上做 DHCP 静态保留，确保网关 IP 不漂移。</p>
+            <p><b>2.</b> 把下游路由器的 WAN/默认网关指向 <code>${esc(address)}</code>，DNS 也指向它；下游 LAN 客户端保持 DHCP 自动获取。</p>
+            <p><b>3.</b> 下游路由器对客户端做 NAT 时不同网段也可用；不做 NAT 且不同网段时，需要主机有回程路由。</p>
+            <p><b>4.</b> 在“转发日志”里按来源“网关”筛选查看透明连接；“流量记录”会按站点和客户端汇总。</p>
           </div>
-          <div class="panel-actions">
-            <button class="btn btn-small btn-primary" data-action="apply-gateway" type="button">${ICONS.refresh} 重新应用网关规则</button>
-          </div>` : `
-          <div class="table-empty">透明网关未启用。设置 <code>CLASHREV_GATEWAY_ENABLED=true</code> 后重启服务；不填 IP 时自动选择默认路由网卡，也可以用 <code>CLASHREV_GATEWAY_IP</code> 固定。</div>
-          <div class="gateway-steps">
-            <p><b>IP：</b><code>CLASHREV_GATEWAY_IP=192.168.1.10</code>（留空自动检测）</p>
-            <p><b>网卡：</b><code>CLASHREV_GATEWAY_INTERFACE=eth0</code>（留空自动）</p>
-            <p><b>端口：</b>TPROXY <code>18785</code>，DNS <code>1053</code>；如冲突可用 <code>CLASHREV_GATEWAY_TPROXY_PORT</code> / <code>CLASHREV_GATEWAY_DNS_PORT</code> 调整。</p>
-            <p><b>权限：</b>需要 root 或 CAP_NET_ADMIN，以及 <code>nft</code> / <code>ip</code> 命令；Docker 需 host network + NET_ADMIN。</p>
-          </div>`}
-          <div class="form-note">默认不限制局域网访问：nftables 只做 TPROXY、DNS 重定向和必要的源地址伪装，所有链策略为 accept，不会阻断其他流量。设为 <code>CLASHREV_GATEWAY_FIREWALL=off</code> 可完全交给外部防火墙管理。</div>
+          <div class="form-note">默认不限制局域网访问：nftables 只做 TPROXY、DNS 重定向和必要的源地址伪装，所有链策略为 accept。环境变量 <code>CLASHREV_GATEWAY_*</code> 只作为首次默认值，控制台保存后以持久化设置为准。</div>
         </div>
       </section>`;
   }
@@ -1315,11 +1347,60 @@
     }
   }
 
+  async function saveGateway() {
+    const payload = {
+      enabled: Boolean($("[data-gateway-enabled]")?.checked),
+      ip: ($("[data-gateway-ip]")?.value || "").trim(),
+      interface: ($("[data-gateway-interface]")?.value || "").trim(),
+      tproxy_port: Number($("[data-gateway-tproxy]")?.value || 0),
+      dns_port: Number($("[data-gateway-dns]")?.value || 0),
+      firewall: $("[data-gateway-firewall]")?.value || "nftables",
+    };
+    try {
+      const result = await api("/api/gateway", { method: "PUT", body: payload });
+      if (state.data) {
+        state.data.gateway = result.gateway || state.data.gateway;
+        state.data.gateway_settings = result.settings || state.data.gateway_settings;
+      }
+      renderApp();
+      if (result.gateway?.error) {
+        toast(`设置已保存，但网关未生效：${result.gateway.error}`, "warn");
+      } else {
+        toast(payload.enabled ? "透明网关已启用" : "透明网关已关闭", "success");
+      }
+    } catch (error) {
+      if (error instanceof UnauthorizedError) {
+        handleUnauthorized();
+        return;
+      }
+      toast(error.message, "error");
+      await loadGateway({ silent: true });
+    }
+  }
+
+  async function loadGateway({ silent = false } = {}) {
+    try {
+      const data = await api("/api/gateway");
+      if (state.data) {
+        state.data.gateway = data.gateway || state.data.gateway;
+        state.data.gateway_settings = data.settings || state.data.gateway_settings;
+      }
+      if (state.tab === "proxy") renderApp();
+    } catch (error) {
+      if (error instanceof UnauthorizedError) {
+        handleUnauthorized();
+        return;
+      }
+      if (!silent) toast(error.message, "error");
+    }
+  }
+
   async function applyGateway() {
     try {
       const result = await api("/api/gateway/apply", { method: "POST" });
       if (result.gateway) {
         state.data.gateway = result.gateway;
+        state.data.gateway_settings = result.settings || state.data.gateway_settings;
         renderApp();
       }
       toast("网关规则已重新应用", "success");
@@ -4410,6 +4491,10 @@
     if (action === "core-upgrade") {
       await runCoreAction("/api/core/upgrade", "已开始升级 mihomo，完成后内核会自动重启");
       window.setTimeout(() => loadData({ silent: true }), 2000);
+      return;
+    }
+    if (action === "save-gateway") {
+      await saveGateway();
       return;
     }
     if (action === "apply-gateway") {
