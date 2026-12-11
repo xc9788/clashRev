@@ -14,7 +14,7 @@ services:
       # Bound to all host interfaces so the panel is reachable as
       # http://<lan-ip>:8787. Only do this with CLASHREV_ADMIN_TOKEN set.
       - "0.0.0.0:8787:8787"
-      # The embedded mihomo mixed proxy is a second port, separate from the
+      # The managed mihomo mixed proxy is a second port, separate from the
       # panel on 8787. It is published to the LAN by default; set
       # CLASHREV_CORE_AUTH or change the left side to 127.0.0.1 to restrict it.
       # Publish the whole continuous public range so the port can be changed
