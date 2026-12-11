@@ -65,12 +65,13 @@ type Overview struct {
 
 // Bootstrap is the single payload used to render the control panel.
 type Bootstrap struct {
-	Sources  []SourceView     `json:"sources"`
-	Profiles []ProfileView    `json:"profiles"`
-	Overview Overview         `json:"overview"`
-	Events   []model.Event    `json:"events"`
-	Settings Settings         `json:"settings"`
-	Core     model.CoreStatus `json:"core"`
+	Sources    []SourceView     `json:"sources"`
+	Profiles   []ProfileView    `json:"profiles"`
+	Overview   Overview         `json:"overview"`
+	Events     []model.Event    `json:"events"`
+	Settings   Settings         `json:"settings"`
+	Core       model.CoreStatus `json:"core"`
+	ProxyUsers []ProxyUserView  `json:"proxy_users"`
 }
 
 // BootstrapData builds a consistent control-panel snapshot without probing the
@@ -111,12 +112,13 @@ func (s *Service) BootstrapData() Bootstrap {
 		events = append(events, state.Events[i])
 	}
 	return Bootstrap{
-		Sources:  sources,
-		Profiles: profiles,
-		Overview: overview,
-		Events:   events,
-		Settings: s.Settings(),
-		Core:     s.CoreStatus(),
+		Sources:    sources,
+		Profiles:   profiles,
+		Overview:   overview,
+		Events:     events,
+		Settings:   s.Settings(),
+		Core:       s.CoreStatus(),
+		ProxyUsers: s.ProxyUsers(),
 	}
 }
 

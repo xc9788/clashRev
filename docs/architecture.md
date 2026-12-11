@@ -1,6 +1,6 @@
 # 架构说明
 
-ClashRev 的目标是把“多个会变化的 Clash 订阅”变成“一条稳定的本地订阅地址”。系统不依赖数据库；mihomo 以内嵌库的方式提供真实协议检测和本地混合代理，所有 ClashRev 自身的运行状态仍可用普通 JSON 文件表示。
+ClashRev 的目标是把“多个会变化的 Clash 订阅”变成“一条稳定的本地订阅地址”。系统不依赖数据库；mihomo 以受管外部进程运行，ClashRev 负责下载、校验、启动、重启与版本升级，并通过代理网关提供带认证/配额的局域网入口。所有 ClashRev 自身的运行状态仍可用普通 JSON 文件表示。
 
 ## 1. 组件
 
@@ -13,12 +13,13 @@ internal/parser/        Clash YAML → proxy map
 internal/store/         原子 JSON 持久化
 internal/builder/       过滤、去重、地区分组、YAML 渲染
 internal/health/        探测接口与 TCP 回退
-internal/core/          嵌入式 mihomo：真实检测、本地代理、GEO/版本
+internal/core/          外部 mihomo 进程：下载/升级、GEO、控制器探测
+internal/gateway/       18787 代理网关：认证、配额、转发、热重启
 internal/region/        地区名称识别
 internal/config/        CLASHREV_* 环境变量
 ```
 
-Entrance 是一个静态单二进制：前端文件通过 `go:embed` 编译进程序；YAML 使用 `gopkg.in/yaml.v3`；mihomo 及其依赖通过 Go module 编译进来；构建时 `CGO_ENABLED=0`。
+ClashRev 是静态单二进制：前端通过 `go:embed` 编译进程序，YAML 使用 `gopkg.in/yaml.v3`，构建时 `CGO_ENABLED=0`。mihomo 不参与编译，首次运行按平台下载到 `data/mihomo/bin/mihomo`。
 
 ## 2. 数据模型
 
@@ -126,34 +127,35 @@ Scheduler
 
 ## 4. 健康探测
 
-探测默认走内置 mihomo 的真实 outbound，TCP 只作为回退：
+探测默认走外部 mihomo 的控制器，TCP 只作为回退：
 
 ```text
 candidate{ fingerprint, proxy map }
-  ├─ adapter.ParseProxy(proxy)
-  │    ├─ 成功 → proxy.URLTest(testURL) → alive + 真实延迟 (method=mihomo)
-  │    └─ 失败 → TCP connect（method=tcp，UDP-only 且不支持则 unverified）
-  └─ no proxy map → TCP connect
+  ├─ 内核运行中且有对应代理名 → GET /proxies/{name}/delay
+  │    ├─ 200 + delay → alive + 真实延迟 (method=mihomo)
+  │    └─ 404/不可达 → TCP connect（method=tcp）
+  └─ 内核未运行 → TCP connect
 ```
 
+- 所有源节点都会写入内核配置：当前输出配置的节点保留原名，其他源节点使用 `__probe_<fingerprint>` 别名，仅用于检测，不被策略组引用。
 - 真实检测使用 `CLASHREV_CORE_TEST_URL`（默认 gstatic 204）和 `CLASHREV_CORE_TEST_TIMEOUT`。
-- 并发上限 `CLASHREV_CORE_CONCURRENCY`（默认 16），避免几百个节点同时打满出口。
-- 真实检测覆盖 Hysteria2/TUIC/WireGuard 等 UDP-only 协议，因此这些节点不再默认被排除。
+- 并发上限 `CLASHREV_CORE_CONCURRENCY`（默认 16）。
+- 真实检测覆盖 Hysteria2/TUIC/WireGuard 等 UDP-only 协议。
 - 结果写入 `state.Health[fingerprint]`，并用 `method` 区分真实检测与 TCP 回退。
-- 后台巡检以 5 分钟为间隔，TTL 10 分钟；生成订阅时仍可在 `ProbeWait` 预算内增量探测。
-- 真实检测仍受测试 URL 可达性、节点限速和瞬时波动影响，不能替代带宽/解锁测试。
+- 完整探测配置启动前会用 `mihomo -t` 校验；校验失败时回退为只包含当前输出配置的内核配置。
+- 真实检测仍受测试 URL 可达性、节点限速和瞬时波动影响。
 
-## 4.1 嵌入式内核生命周期
+## 4.1 外部内核与代理网关
 
-- `internal/core.Engine` 在 `Service.New` 时创建，`Service.Start` 启动一个去抖 2 秒的重建循环。
+- `internal/core.Manager` 管理 mihomo 子进程：写入 `data/mihomo/config.yaml`，注入 `mixed-port=18788`、`bind-address=127.0.0.1`、随机控制器端口和 secret。
+- `internal/gateway.Server` 独占公开端口 `18787`，认证并统计流量后转发到 `127.0.0.1:18788`。内核重启/升级不会解绑公开端口，新连接在内核恢复后继续。
+- 控制台端口（默认 `8787`）与代理端口（默认 `18787`）相互独立；mihomo 内部端口默认 `18788` 仅监听回环。
 - 选择 `CLASHREV_CORE_PROFILE` 指定的配置；为空时使用第一个启用的输出配置。
-- 重建时用 `builder.Build` 生成 YAML，但强制 `OnlyAlive=false`，让本地代理包含全部节点；mihomo 的 url-test/fallback 组在运行时决定实际出口。
-- 控制台端口（默认 `8787`）与代理端口（默认 `18787`）相互独立。
-- `Engine.Apply` 注入 `mixed-port`、`bind-address`、`allow-lan`、controller 随机端口和随机 secret，再调用 `hub.Parse`；控制器只监听 `127.0.0.1`。
-- 代理默认 `0.0.0.0:18787`、`allow-lan: true`，认证由可选的 `CLASHREV_CORE_AUTH` 决定；不设置时局域网内为无认证代理。
-- 没有启用的配置时 `Engine.Clear` 关闭监听；配置变化、订阅刷新、GEO 更新完成后都会触发重建。
-- 版本通过 `debug.ReadBuildInfo()` 读取模块版本；GEO 文件位于 `data/mihomo/`，由 `component/updater` 下载、校验和热重载。
-- mihomo 的 hub 是进程级单例，因此 ClashRev 不并行运行多个内核实例。
+- 配置变化、订阅刷新、GEO 更新完成后通过控制器 `PUT /configs` 热重载；失败则重启内核进程。
+- 代理账号存储在 `state.json`，密码为加盐 SHA-256；网关按连接双向字节累计配额，账号停用/配额用尽/删除时断开现有连接。
+- 版本升级：查询 GitHub Release → 选择平台资产 → 下载 → 校验 SHA256 → `mihomo -v` 自检 → 停止旧进程 → 替换二进制 → 启动 → 失败回滚。
+- GEO 文件位于 `data/mihomo/`，下载到临时文件并做基本格式校验后原子替换，随后热重启内核。
+- 旧版本二进制保留为 `data/mihomo/bin/mihomo.bak`，便于人工回滚。
 
 ## 5. 配置生成
 
@@ -226,7 +228,8 @@ YAML (unicode emoji restored)
 ## 8. 可扩展点
 
 - 增加带宽、流媒体/AI 解锁等主动探测（当前只测真实连通性）。
-- 增加 mihomo 热升级/多内核实例隔离（当前库版本升级需重新编译）。
+- 增加内核日志面板与连接级明细（当前只保留最近进程输出）。
+- 增加多内核实例隔离与按账号限速/并发限制。
 - 增加 provider 格式解析。
 - 增加 SQLite 后端（替换 store 即可）。
 - 增加 Prometheus 指标。

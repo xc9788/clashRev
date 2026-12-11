@@ -3,10 +3,15 @@ package service
 import (
 	"context"
 	"fmt"
+	"net"
+	"sort"
+	"strconv"
+	"strings"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"clashrev/internal/builder"
-	"clashrev/internal/core"
 	"clashrev/internal/model"
 )
 
@@ -93,23 +98,6 @@ func (s *Service) rebuildCore(ctx context.Context) {
 		return
 	}
 	builder.ApplyHealth(collection.Nodes, state.Health)
-	valid := collection.Nodes[:0]
-	skipped := 0
-	var firstSkip error
-	for _, node := range collection.Nodes {
-		if err := core.ValidateProxy(node.Proxy); err != nil {
-			skipped++
-			if firstSkip == nil {
-				firstSkip = fmt.Errorf("%s: %w", node.Name, err)
-			}
-			continue
-		}
-		valid = append(valid, node)
-	}
-	collection.Nodes = valid
-	if skipped > 0 {
-		s.log.Warn("本地代理跳过无法解析的节点", "count", skipped, "first", firstSkip)
-	}
 	// The local proxy should carry every configured node, including nodes whose
 	// cached health is stale or currently failing: mihomo's own url-test groups
 	// make the runtime decision. Output subscriptions still honor OnlyAlive.
@@ -120,9 +108,77 @@ func (s *Service) rebuildCore(ctx context.Context) {
 		s.core.SetError(fmt.Errorf("生成本地代理配置失败: %w", err))
 		return
 	}
-	if err := s.core.Apply(ctx, result.YAML, profile); err != nil {
-		s.log.Warn("本地代理加载失败", "profile", profile.Name, "error", err)
+	activeNames := make(map[string]string, len(collection.Nodes))
+	for _, node := range collection.Nodes {
+		activeNames[node.Fingerprint] = node.Name
 	}
+	raw, names, err := s.buildKernelConfig(result.YAML, collection.Nodes, snapshots)
+	if err != nil {
+		s.core.SetError(fmt.Errorf("生成本地代理探测配置失败: %w", err))
+		return
+	}
+	if err := s.core.Apply(ctx, raw, profile, names); err != nil {
+		s.log.Warn("完整内核配置加载失败，回退为仅当前输出配置", "error", err)
+		if fallbackErr := s.core.Apply(ctx, result.YAML, profile, activeNames); fallbackErr != nil {
+			s.core.SetError(fmt.Errorf("本地代理加载失败: %w", fallbackErr))
+		}
+	}
+}
+
+// buildKernelConfig appends every snapshot node that is not part of the active
+// profile as an unreferenced proxy with a stable alias. Health checks address
+// these aliases through the mihomo controller delay API, so all sources can be
+// tested by one kernel even though the local proxy only routes the active
+// profile.
+func (s *Service) buildKernelConfig(raw []byte, active []model.Node, snapshots map[string]*model.Snapshot) ([]byte, map[string]string, error) {
+	var cfg map[string]any
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		return nil, nil, err
+	}
+	proxies, _ := cfg["proxies"].([]any)
+	names := make(map[string]string, len(active))
+	used := make(map[string]struct{}, len(proxies))
+	for _, proxy := range proxies {
+		mapping, _ := proxy.(map[string]any)
+		if name, _ := mapping["name"].(string); name != "" {
+			used[name] = struct{}{}
+		}
+	}
+	for _, node := range active {
+		names[node.Fingerprint] = node.Name
+	}
+	for _, snapshot := range snapshots {
+		for _, proxy := range snapshot.Proxies {
+			fingerprint := builder.Fingerprint(proxy)
+			if _, exists := names[fingerprint]; exists {
+				continue
+			}
+			alias := "__probe_" + fingerprint
+			if len(alias) > 60 {
+				alias = alias[:60]
+			}
+			for {
+				if _, exists := used[alias]; !exists {
+					break
+				}
+				alias += "_"
+			}
+			clone := make(map[string]any, len(proxy)+1)
+			for key, value := range proxy {
+				clone[key] = value
+			}
+			clone["name"] = alias
+			used[alias] = struct{}{}
+			names[fingerprint] = alias
+			proxies = append(proxies, clone)
+		}
+	}
+	cfg["proxies"] = proxies
+	rendered, err := yaml.Marshal(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	return rendered, names, nil
 }
 
 func (s *Service) coreProfile(state model.State) (model.Profile, bool) {
@@ -152,39 +208,38 @@ func sourceByID(sources []model.Source, id string) (model.Source, bool) {
 	return model.Source{}, false
 }
 
-func (s *Service) autoUpdateGeo(ctx context.Context) {
-	if s.core == nil {
-		return
-	}
-	updateCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
-	defer cancel()
-	if err := s.core.UpdateGeo(updateCtx); err != nil {
-		s.addEvent("warn", fmt.Sprintf("GEO 数据自动更新失败：%s", err.Error()))
-		return
-	}
-	s.addEvent("info", "GEO 数据自动更新完成，正在重新加载本地代理")
-	s.kickCore()
-}
-
-func (s *Service) addEvent(level, message string) {
-	s.mu.Lock()
-	s.eventLocked(level, message, "", "")
-	s.persistLocked()
-	s.mu.Unlock()
-}
-
-// CoreStatus returns the current embedded core state for the UI.
+// CoreStatus returns the external kernel and public gateway state.
 func (s *Service) CoreStatus() model.CoreStatus {
 	if s.core == nil {
 		return model.CoreStatus{Enabled: false, State: "disabled"}
 	}
-	return s.core.Status()
+	status := s.core.Status()
+	status.Enabled = true
+	status.MixedPort = s.cfg.CoreMixedPort
+	status.BindAddress = s.cfg.CoreBindAddress
+	status.AllowLAN = s.cfg.CoreAllowLAN
+	status.LocalProxy = fmt.Sprintf("127.0.0.1:%d", s.cfg.CoreMixedPort)
+	status.InternalPort = s.cfg.CoreInternalPort
+	status.AuthRequired = s.ProxyAuthRequired()
+	status.AuthUsers = s.ProxyUserCount()
+	if s.cfg.CoreAllowLAN && bindAllowsLAN(s.cfg.CoreBindAddress) {
+		status.LANAddresses = lanProxyAddresses(s.cfg.CoreMixedPort)
+	}
+	if s.gateway != nil {
+		gw := s.gateway.Status()
+		status.GatewayRunning = gw.Running
+		status.GatewayAddr = gw.Addr
+		status.GatewayError = gw.Error
+		status.GatewayConns = gw.Connections
+		if gw.Addr != "" {
+			status.LocalProxy = "127.0.0.1:" + portOf(gw.Addr, s.cfg.CoreMixedPort)
+		}
+	}
+	return status
 }
 
 // CoreReload schedules a rebuild from the current state.
-func (s *Service) CoreReload() {
-	s.kickCore()
-}
+func (s *Service) CoreReload() { s.kickCore() }
 
 // CoreCheckVersion checks GitHub for a newer mihomo release.
 func (s *Service) CoreCheckVersion(ctx context.Context) (model.CoreStatus, error) {
@@ -192,9 +247,9 @@ func (s *Service) CoreCheckVersion(ctx context.Context) (model.CoreStatus, error
 		return model.CoreStatus{Enabled: false, State: "disabled"}, fmt.Errorf("mihomo 内核未启用")
 	}
 	if err := s.core.CheckLatestVersion(ctx); err != nil {
-		return s.core.Status(), err
+		return s.CoreStatus(), err
 	}
-	return s.core.Status(), nil
+	return s.CoreStatus(), nil
 }
 
 // CoreCheckGeo compares local geodata with the configured mirrors.
@@ -203,13 +258,12 @@ func (s *Service) CoreCheckGeo(ctx context.Context) (model.CoreStatus, error) {
 		return model.CoreStatus{Enabled: false, State: "disabled"}, fmt.Errorf("mihomo 内核未启用")
 	}
 	if err := s.core.CheckGeo(ctx); err != nil {
-		return s.core.Status(), err
+		return s.CoreStatus(), err
 	}
-	return s.core.Status(), nil
+	return s.CoreStatus(), nil
 }
 
-// CoreUpdateGeo starts an asynchronous geodata update. Progress is exposed
-// through CoreStatus.GeoUpdating; the UI polls /api/bootstrap.
+// CoreUpdateGeo starts an asynchronous geodata update.
 func (s *Service) CoreUpdateGeo() error {
 	if s.core == nil {
 		return fmt.Errorf("mihomo 内核未启用")
@@ -221,8 +275,99 @@ func (s *Service) CoreUpdateGeo() error {
 			s.addEvent("warn", fmt.Sprintf("GEO 数据更新失败：%s", err.Error()))
 			return
 		}
-		s.addEvent("info", "GEO 数据更新完成，正在重新加载本地代理")
-		s.kickCore()
+		s.addEvent("info", "GEO 数据更新完成，内核已热重启")
 	}()
 	return nil
+}
+
+// CoreUpgrade downloads and installs the requested mihomo version. An empty
+// target means the latest release. The public gateway listener stays bound
+// while the kernel process is restarted.
+func (s *Service) CoreUpgrade(target string) error {
+	if s.core == nil {
+		return fmt.Errorf("mihomo 内核未启用")
+	}
+	if s.core.Status().Upgrading {
+		return fmt.Errorf("mihomo 正在升级")
+	}
+	go func() {
+		upgradeCtx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		defer cancel()
+		label := target
+		if label == "" {
+			label = "最新版本"
+		}
+		if err := s.core.Upgrade(upgradeCtx, target); err != nil {
+			s.addEvent("warn", fmt.Sprintf("mihomo 升级失败：%s", err.Error()))
+			return
+		}
+		s.addEvent("info", fmt.Sprintf("mihomo 已升级到 %s", label))
+	}()
+	return nil
+}
+
+func (s *Service) autoUpdateGeo(ctx context.Context) {
+	if s.core == nil {
+		return
+	}
+	updateCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+	if err := s.core.UpdateGeo(updateCtx); err != nil {
+		s.addEvent("warn", fmt.Sprintf("GEO 数据自动更新失败：%s", err.Error()))
+		return
+	}
+	s.addEvent("info", "GEO 数据自动更新完成，内核已热重启")
+}
+
+func (s *Service) addEvent(level, message string) {
+	s.mu.Lock()
+	s.eventLocked(level, message, "", "")
+	s.persistLocked()
+	s.mu.Unlock()
+}
+
+func bindAllowsLAN(bind string) bool {
+	host := strings.TrimSpace(bind)
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return !ip.IsLoopback()
+	}
+	return !strings.EqualFold(host, "localhost")
+}
+
+func lanProxyAddresses(port int) []string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	out := make([]string, 0, 2)
+	for _, addr := range addrs {
+		ipNet, ok := addr.(*net.IPNet)
+		if !ok || ipNet.IP.IsLoopback() || ipNet.IP.IsLinkLocalUnicast() {
+			continue
+		}
+		ip := ipNet.IP.To4()
+		if ip == nil {
+			continue
+		}
+		value := net.JoinHostPort(ip.String(), strconv.Itoa(port))
+		if _, exists := seen[value]; exists {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func portOf(address string, fallback int) string {
+	_, port, err := net.SplitHostPort(address)
+	if err != nil || port == "" {
+		return strconv.Itoa(fallback)
+	}
+	return port
 }

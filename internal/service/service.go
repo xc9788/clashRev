@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"clashrev/internal/config"
 	"clashrev/internal/core"
 	"clashrev/internal/fetch"
+	"clashrev/internal/gateway"
 	"clashrev/internal/health"
 	"clashrev/internal/model"
 	"clashrev/internal/store"
@@ -62,8 +64,13 @@ type Service struct {
 
 	fetcher  *fetch.Client
 	checker  health.Prober
-	core     *core.Engine
+	core     *core.Manager
+	gateway  *gateway.Server
+	gwAuth   *gatewayAuth
 	coreKick chan struct{}
+
+	usageDirty    bool
+	lastUsageSave time.Time
 
 	sourceLocks sync.Map // source id -> *sync.Mutex
 	refreshSem  chan struct{}
@@ -97,13 +104,13 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 	tcpProber := health.New(cfg.ProbeTimeout, cfg.ProbeConcurrency)
 	s.checker = tcpProber
 	if cfg.CoreEnabled {
-		engine, err := core.New(core.Options{
+		manager, err := core.New(core.Options{
 			Enabled:           true,
-			MixedPort:         cfg.CoreMixedPort,
-			BindAddress:       cfg.CoreBindAddress,
-			AllowLAN:          cfg.CoreAllowLAN,
-			Auth:              cfg.CoreAuth,
-			Profile:           cfg.CoreProfile,
+			DataDir:           cfg.DataDir,
+			BinaryPath:        cfg.CoreBinary,
+			DownloadBase:      cfg.CoreDownloadBase,
+			AutoDownload:      cfg.CoreAutoDownload,
+			InternalPort:      cfg.CoreInternalPort,
 			TestURL:           cfg.CoreTestURL,
 			Concurrency:       cfg.CoreConcurrency,
 			TestTimeout:       cfg.CoreTestTimeout,
@@ -114,19 +121,24 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 			GeoMMDBURL:        cfg.GeoMMDBURL,
 			GeoASNURL:         cfg.GeoASNURL,
 			VersionCheck:      cfg.MihomoVersionCheck,
-		}, cfg.DataDir, logger)
+		}, logger)
 		if err != nil {
 			return nil, err
 		}
-		s.core = engine
-		s.checker = core.NewProber(tcpProber, core.Options{
-			TestURL:     cfg.CoreTestURL,
-			Concurrency: cfg.CoreConcurrency,
-			TestTimeout: cfg.CoreTestTimeout,
+		s.core = manager
+		s.gwAuth = &gatewayAuth{svc: s}
+		s.gateway = gateway.New(gateway.Options{
+			ListenAddr:   proxyListenAddr(cfg),
+			UpstreamAddr: fmt.Sprintf("127.0.0.1:%d", cfg.CoreInternalPort),
+			Auth:         s.gwAuth,
 		}, logger)
+		s.checker = core.NewProber(manager, tcpProber, cfg.CoreTestURL, cfg.CoreTestTimeout, cfg.CoreConcurrency, logger)
 	}
 	if err := s.load(); err != nil {
 		return nil, err
+	}
+	if cfg.CoreEnabled && cfg.CoreAllowLAN && cfg.CoreAuth == "" && len(s.state.ProxyUsers) == 0 {
+		logger.Warn("局域网代理未配置账号，任何设备都可直接使用", "port", cfg.CoreMixedPort)
 	}
 	return s, nil
 }
@@ -223,6 +235,13 @@ func (s *Service) Start(ctx context.Context) {
 	s.startOnce.Do(func() {
 		go s.schedulerLoop(ctx)
 		go s.healthLoop(ctx)
+		if s.gateway != nil {
+			go func() {
+				if err := s.gateway.Start(ctx); err != nil {
+					s.log.Error("局域网代理启动失败", "error", err)
+				}
+			}()
+		}
 		if s.core != nil {
 			go s.coreLoop(ctx)
 		}
@@ -231,9 +250,28 @@ func (s *Service) Start(ctx context.Context) {
 
 // Close stops the embedded mihomo core. It is safe to call more than once.
 func (s *Service) Close() {
+	if s.gateway != nil {
+		_ = s.gateway.Close()
+	}
 	if s.core != nil {
 		s.core.Close()
 	}
+	s.mu.Lock()
+	if s.usageDirty {
+		s.persistLocked()
+	}
+	s.mu.Unlock()
+}
+
+func proxyListenAddr(cfg config.Config) string {
+	host := strings.TrimSpace(cfg.CoreBindAddress)
+	if !cfg.CoreAllowLAN {
+		host = "127.0.0.1"
+	}
+	if host == "" {
+		host = "0.0.0.0"
+	}
+	return net.JoinHostPort(host, fmt.Sprint(cfg.CoreMixedPort))
 }
 
 // Version returns the build version.
