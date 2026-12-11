@@ -62,12 +62,15 @@ type Service struct {
 	snapshots map[string]*model.Snapshot
 	served    map[string]time.Time
 
-	fetcher  *fetch.Client
-	checker  health.Prober
-	core     *core.Manager
-	gateway  *gateway.Server
-	gwAuth   *gatewayAuth
-	coreKick chan struct{}
+	fetcher   *fetch.Client
+	checker   health.Prober
+	core      *core.Manager
+	gateway   *gateway.Server
+	gwAuth    *gatewayAuth
+	coreKick  chan struct{}
+	gatewayMu sync.RWMutex
+	proxyMu   sync.Mutex
+	startCtx  context.Context
 
 	usageDirty    bool
 	lastUsageSave time.Time
@@ -101,6 +104,32 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 		healthKick: make(chan struct{}, 1),
 		now:        time.Now,
 	}
+	if err := s.load(); err != nil {
+		return nil, err
+	}
+	// Persisted proxy settings override environment defaults so a port/profile/
+	// mode change survives a restart.
+	s.mu.Lock()
+	proxyChanged := false
+	if s.state.Proxy.Mode == "" {
+		s.state.Proxy.Mode = cfg.CoreMode
+		proxyChanged = true
+	}
+	if s.state.Proxy.Port == 0 {
+		s.state.Proxy.Port = cfg.CoreMixedPort
+		proxyChanged = true
+	}
+	if s.state.Proxy.Port < model.ProxyPortMin || s.state.Proxy.Port > model.ProxyPortMax {
+		s.state.Proxy.Port = cfg.CoreMixedPort
+		proxyChanged = true
+	}
+	if proxyChanged {
+		s.persistLocked()
+	}
+	s.cfg.CoreMixedPort = s.state.Proxy.Port
+	s.cfg.CoreMode = s.state.Proxy.Mode
+	s.mu.Unlock()
+
 	tcpProber := health.New(cfg.ProbeTimeout, cfg.ProbeConcurrency)
 	s.checker = tcpProber
 	if cfg.CoreEnabled {
@@ -111,6 +140,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 			DownloadBase:      cfg.CoreDownloadBase,
 			AutoDownload:      cfg.CoreAutoDownload,
 			InternalPort:      cfg.CoreInternalPort,
+			Mode:              cfg.CoreMode,
 			TestURL:           cfg.CoreTestURL,
 			Concurrency:       cfg.CoreConcurrency,
 			TestTimeout:       cfg.CoreTestTimeout,
@@ -128,17 +158,14 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 		s.core = manager
 		s.gwAuth = &gatewayAuth{svc: s}
 		s.gateway = gateway.New(gateway.Options{
-			ListenAddr:   proxyListenAddr(cfg),
+			ListenAddr:   proxyListenAddr(s.cfg),
 			UpstreamAddr: fmt.Sprintf("127.0.0.1:%d", cfg.CoreInternalPort),
 			Auth:         s.gwAuth,
 		}, logger)
 		s.checker = core.NewProber(manager, tcpProber, cfg.CoreTestURL, cfg.CoreTestTimeout, cfg.CoreConcurrency, logger)
 	}
-	if err := s.load(); err != nil {
-		return nil, err
-	}
 	if cfg.CoreEnabled && cfg.CoreAllowLAN && cfg.CoreAuth == "" && len(s.state.ProxyUsers) == 0 {
-		logger.Warn("局域网代理未配置账号，任何设备都可直接使用", "port", cfg.CoreMixedPort)
+		logger.Warn("局域网代理未配置账号，任何设备都可直接使用", "port", s.cfg.CoreMixedPort)
 	}
 	return s, nil
 }
@@ -235,9 +262,13 @@ func (s *Service) Start(ctx context.Context) {
 	s.startOnce.Do(func() {
 		go s.schedulerLoop(ctx)
 		go s.healthLoop(ctx)
-		if s.gateway != nil {
+		s.gatewayMu.Lock()
+		s.startCtx = ctx
+		gatewayServer := s.gateway
+		s.gatewayMu.Unlock()
+		if gatewayServer != nil {
 			go func() {
-				if err := s.gateway.Start(ctx); err != nil {
+				if err := gatewayServer.Start(ctx); err != nil {
 					s.log.Error("局域网代理启动失败", "error", err)
 				}
 			}()
@@ -250,8 +281,11 @@ func (s *Service) Start(ctx context.Context) {
 
 // Close stops the embedded mihomo core. It is safe to call more than once.
 func (s *Service) Close() {
-	if s.gateway != nil {
-		_ = s.gateway.Close()
+	s.gatewayMu.RLock()
+	gatewayServer := s.gateway
+	s.gatewayMu.RUnlock()
+	if gatewayServer != nil {
+		_ = gatewayServer.Close()
 	}
 	if s.core != nil {
 		s.core.Close()
@@ -264,6 +298,10 @@ func (s *Service) Close() {
 }
 
 func proxyListenAddr(cfg config.Config) string {
+	return proxyListenAddrFor(cfg, cfg.CoreMixedPort)
+}
+
+func proxyListenAddrFor(cfg config.Config, port int) string {
 	host := strings.TrimSpace(cfg.CoreBindAddress)
 	if !cfg.CoreAllowLAN {
 		host = "127.0.0.1"
@@ -271,7 +309,7 @@ func proxyListenAddr(cfg config.Config) string {
 	if host == "" {
 		host = "0.0.0.0"
 	}
-	return net.JoinHostPort(host, fmt.Sprint(cfg.CoreMixedPort))
+	return net.JoinHostPort(host, fmt.Sprint(port))
 }
 
 // Version returns the build version.
@@ -352,6 +390,8 @@ func (s *Service) snapshotState() (model.State, map[string]*model.Snapshot) {
 		Profiles:    append([]model.Profile(nil), s.state.Profiles...),
 		Health:      make(map[string]model.Health, len(s.state.Health)),
 		NodeHistory: make(map[string]model.NodeRecord, len(s.state.NodeHistory)),
+		Proxy:       s.state.Proxy,
+		ProxyUsers:  append([]model.ProxyUser(nil), s.state.ProxyUsers...),
 		Events:      append([]model.Event(nil), s.state.Events...),
 		UpdatedAt:   s.state.UpdatedAt,
 	}

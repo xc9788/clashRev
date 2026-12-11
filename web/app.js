@@ -5,11 +5,12 @@
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
   const STORAGE_KEY = "clashrev_admin_token";
-  const TABS = ["dashboard", "sources", "profiles", "health", "report"];
+  const TABS = ["dashboard", "sources", "profiles", "proxy", "health", "report"];
   const PAGE_META = {
     dashboard: ["CONTROL ROOM", "总览"],
     sources: ["UPSTREAM SOURCES", "订阅源"],
     profiles: ["STABLE ENDPOINTS", "输出订阅"],
+    proxy: ["LOCAL PROXY", "本地代理"],
     health: ["LIVENESS MATRIX", "节点健康"],
     report: ["HEALTH REPORT", "体检报告"],
   };
@@ -190,6 +191,11 @@
       }
     })(),
     healthRun: null,
+    proxyStats: null,
+    proxyLogs: [],
+    proxyLoading: false,
+    proxyFilters: { user: "", status: "", q: "" },
+    proxySearchTimer: null,
     searchTimer: null,
     pollTimer: null,
     refreshingAll: false,
@@ -213,6 +219,11 @@
         loadData({ silent: true });
       }
     }, 20000);
+    window.setInterval(() => {
+      if (state.tab === "proxy" && !document.hidden && !state.modalOpen) {
+        loadProxyMonitor({ silent: true });
+      }
+    }, 1000);
   }
 
   async function boot() {
@@ -347,6 +358,16 @@
           renderGroupEditorNodeList();
         }
       }
+      if (event.target.matches("[data-proxy-log-user]")) {
+        state.proxyFilters.user = event.target.value;
+        clearTimeout(state.proxySearchTimer);
+        state.proxySearchTimer = window.setTimeout(() => loadProxyMonitor({ silent: true }), 250);
+      }
+      if (event.target.matches("[data-proxy-log-q]")) {
+        state.proxyFilters.q = event.target.value;
+        clearTimeout(state.proxySearchTimer);
+        state.proxySearchTimer = window.setTimeout(() => loadProxyMonitor({ silent: true }), 250);
+      }
       if (event.target.matches("[data-health-search]")) {
         state.nodeFilter.q = event.target.value;
         state.nodeFilter.limit = 500;
@@ -404,6 +425,13 @@
           if (modal) modal.scrollTop = scrollTop;
         }
       }
+      if (event.target.matches("[data-proxy-profile]")) {
+        updateProxySettings({ profile_id: event.target.value }, "代理出口订阅已切换");
+      }
+      if (event.target.matches("[data-proxy-log-status]")) {
+        state.proxyFilters.status = event.target.value;
+        loadProxyMonitor({ silent: true });
+      }
       if (event.target.matches("[data-health-source]")) {
         state.nodeFilter.source_id = event.target.value;
         state.nodeFilter.limit = 500;
@@ -432,6 +460,9 @@
     if (tab === "report") {
       loadReport();
     }
+    if (tab === "proxy") {
+      loadProxyMonitor({ silent: false });
+    }
   }
 
   function updateNav() {
@@ -451,6 +482,9 @@
     if (!data) return;
     $("#nav-source-count").textContent = data.overview.sources;
     $("#nav-profile-count").textContent = data.overview.profiles;
+    const proxyPort = data.proxy?.port || data.core?.mixed_port || 18787;
+    const proxyNav = $("#nav-proxy-port");
+    if (proxyNav) proxyNav.textContent = String(proxyPort);
     $("#sidebar-version").textContent = `v${data.settings.version || "dev"}`;
     $("#footer-runtime").textContent = `纯 Go · ${data.settings.timezone} · v${data.settings.version || "dev"}`;
     $("#logout-btn").hidden = !data.settings.admin_required;
@@ -474,6 +508,7 @@
     else if (state.tab === "sources") content.innerHTML = sourcesTemplate();
     else if (state.tab === "profiles") content.innerHTML = profilesTemplate();
     else if (state.tab === "report") content.innerHTML = reportTemplate();
+    else if (state.tab === "proxy") content.innerHTML = proxyTemplate();
     else {
       content.innerHTML = healthTemplate();
       renderHealthDynamic();
@@ -531,9 +566,6 @@
         ${statCard("输出订阅", overview.profiles, `${readyProfiles} 个就绪`, `${overview.profiles_enabled} 个启用中`, ICONS.stack, "is-purple")}
         ${statCard("覆盖地区", overview.regions, "按节点名称识别", `${overview.pending} 个节点待检测`, ICONS.globe, "is-amber")}
       </div>
-
-      ${corePanelTemplate()}
-      ${proxyUsersTemplate()}
 
       <div class="layout-2">
         <section class="panel">
@@ -626,7 +658,7 @@
     return `
       <section class="panel core-panel">
         <div class="panel-head">
-          <div><h3>本地代理内核</h3><p>嵌入式 mihomo · 独立于控制台端口 · 代理端口 ${core.mixed_port || 18787}</p></div>
+          <div><h3>本地代理内核</h3><p>外部 mihomo · 独立于控制台端口 · 代理端口 ${core.mixed_port || 18787}</p></div>
           <span class="badge ${tone}"><span class="status-dot"></span>${esc(label)}</span>
         </div>
         <div class="panel-body">
@@ -672,6 +704,194 @@
           </div>
         </div>
       </section>`;
+  }
+
+  function proxyTemplate() {
+    return `
+      ${corePanelTemplate()}
+      ${proxySettingsTemplate()}
+      <section class="panel proxy-traffic-panel">
+        <div class="panel-head">
+          <div><h3>实时流量</h3><p>每秒采样 · 上行 / 下行 / 当前连接数</p></div>
+          <span class="badge blue">LIVE · 1s</span>
+        </div>
+        <div class="panel-body"><div id="proxy-chart">${proxyChartTemplate()}</div></div>
+      </section>
+      <section class="panel proxy-log-panel">
+        <div class="panel-head">
+          <div><h3>转发日志</h3><p>每条连接的认证、目标、流量与状态，可组合筛选</p></div>
+          <button class="btn btn-small btn-ghost" data-action="clear-proxy-logs" type="button">${ICONS.trash} 清空</button>
+        </div>
+        <div class="panel-body">
+          <div class="proxy-log-filters">
+            <input type="search" data-proxy-log-user placeholder="按用户筛选" value="${escAttr(state.proxyFilters.user)}" autocomplete="off">
+            <select data-proxy-log-status aria-label="按状态筛选">
+              ${[["", "全部状态"], ["ok", "转发正常"], ["quota", "配额用尽"], ["auth_failed", "认证失败"], ["upstream_error", "上游异常"], ["error", "连接异常"]].map(([value, label]) => `<option value="${value}" ${state.proxyFilters.status === value ? "selected" : ""}>${label}</option>`).join("")}
+            </select>
+            <input type="search" data-proxy-log-q placeholder="搜索目标 / 客户端 / 错误" value="${escAttr(state.proxyFilters.q)}" autocomplete="off">
+            <span class="form-note">自动刷新，保留最近 1000 条</span>
+          </div>
+          <div id="proxy-log-body">${proxyLogsTemplate()}</div>
+        </div>
+      </section>
+      ${proxyUsersTemplate()}`;
+  }
+
+  function proxySettingsTemplate() {
+    const proxy = state.data?.proxy || {};
+    const profiles = (state.data?.profiles || []).filter((profile) => profile.enabled);
+    const mode = proxy.mode || "rule";
+    const port = proxy.port || 18787;
+    const minPort = proxy.min_port || 18787;
+    const maxPort = proxy.max_port || 18797;
+    return `
+      <section class="panel proxy-settings-panel">
+        <div class="panel-head">
+          <div><h3>代理设置</h3><p>选择出口订阅、路由模式与公开端口，保存后热生效</p></div>
+          <span class="badge ${state.data?.core?.gateway_running ? "ok" : "warn"}">${state.data?.core?.gateway_running ? `监听 ${esc(state.data.core.gateway_addr || "")}` : "网关未监听"}</span>
+        </div>
+        <div class="panel-body">
+          <div class="proxy-settings-grid">
+            <label class="field"><span>出口输出订阅</span>
+              <select data-proxy-profile>
+                <option value="" ${!proxy.profile_id ? "selected" : ""}>自动（第一个启用）</option>
+                ${profiles.map((profile) => `<option value="${escAttr(profile.id)}" ${proxy.profile_id === profile.id ? "selected" : ""}>${esc(profile.name)}</option>`).join("")}
+              </select>
+              <small>切换后内核会热重载，代理端口保持监听。</small>
+            </label>
+            <div class="field"><span>路由模式</span>
+              <div class="proxy-mode-switch" role="group" aria-label="代理模式">
+                ${[["rule", "规则"], ["global", "全局"], ["direct", "直连"]].map(([value, label]) => `<button class="${mode === value ? "is-active" : ""}" data-action="set-proxy-mode" data-mode="${value}" type="button">${label}</button>`).join("")}
+              </div>
+              <small>规则：按配置规则分流；全局：全部走所选订阅；直连：全部 DIRECT。</small>
+            </div>
+            <label class="field"><span>代理端口</span>
+              <div class="proxy-port-row">
+                <input data-proxy-port type="number" min="${minPort}" max="${maxPort}" value="${port}" inputmode="numeric">
+                <button class="btn btn-small btn-primary" data-action="save-proxy-port" type="button">应用端口</button>
+              </div>
+              <small>支持 ${minPort}-${maxPort}；Docker 已发布该端口段，切换后请同步调整客户端代理地址。</small>
+            </label>
+          </div>
+          <div class="core-meta">
+            <span>控制台 <b>8787</b></span>
+            <span>公开代理 <b>${port}</b></span>
+            <span>内部内核 <b>${state.data?.core?.internal_port || 18788}</b></span>
+            <span>认证 <b>${state.data?.core?.auth_required ? "已开启" : "未设置"}</b></span>
+            <span>出口订阅 <b>${esc(proxy.profile_name || "自动")}</b></span>
+          </div>
+        </div>
+      </section>`;
+  }
+
+  function proxyChartTemplate() {
+    const stats = state.proxyStats || { up: 0, down: 0, connections: 0, total_connections: 0, samples: [] };
+    const samples = stats.samples || [];
+    const last = samples[samples.length - 1] || { up: 0, down: 0 };
+    const width = 720;
+    const height = 160;
+    const pad = 12;
+    const max = Math.max(1, ...samples.map((item) => Math.max(item.up || 0, item.down || 0)));
+    const x = (index) => pad + (samples.length <= 1 ? 0 : (index / (samples.length - 1)) * (width - pad * 2));
+    const y = (value) => height - pad - (value / max) * (height - pad * 2);
+    const line = (key) => samples.map((item, index) => `${x(index).toFixed(1)},${y(item[key] || 0).toFixed(1)}`).join(" ");
+    const area = (key) => samples.length ? `${pad},${height - pad} ${line(key)} ${width - pad},${height - pad}` : "";
+    return `
+      <div class="proxy-traffic-head">
+        <div><small>下行 / 秒</small><b>${fmtBytes(last.down || 0)}/s</b></div>
+        <div><small>上行 / 秒</small><b>${fmtBytes(last.up || 0)}/s</b></div>
+        <div><small>累计下行</small><b>${fmtBytes(stats.down || 0)}</b></div>
+        <div><small>累计上行</small><b>${fmtBytes(stats.up || 0)}</b></div>
+        <div><small>当前连接</small><b>${fmtNumber(stats.connections || 0)}</b></div>
+        <div><small>累计连接</small><b>${fmtNumber(stats.total_connections || 0)}</b></div>
+      </div>
+      ${samples.length && (stats.up > 0 || stats.down > 0)
+        ? `<svg class="proxy-traffic-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="代理上下行流量图">
+            ${[0.25, 0.5, 0.75].map((ratio) => `<line x1="${pad}" x2="${width - pad}" y1="${(height - pad) * ratio + pad / 2}" y2="${(height - pad) * ratio + pad / 2}" class="proxy-chart-grid"/>`).join("")}
+            <polygon points="${area("down")}" class="proxy-chart-area-down"/>
+            <polygon points="${area("up")}" class="proxy-chart-area-up"/>
+            <polyline points="${line("down")}" class="proxy-chart-line-down"/>
+            <polyline points="${line("up")}" class="proxy-chart-line-up"/>
+            <text x="${pad}" y="${pad + 4}" class="proxy-chart-label">峰值 ${fmtBytes(max)}/s</text>
+          </svg>
+          <div class="proxy-chart-legend"><span class="is-down">下行</span><span class="is-up">上行</span><span>最近 ${samples.length} 秒</span></div>`
+        : `<div class="proxy-chart-empty">等待流量…发起一次代理请求后这里会显示每秒采样曲线。</div>`}
+    `;
+  }
+
+  function proxyLogsTemplate() {
+    const logs = state.proxyLogs || [];
+    if (!logs.length) {
+      return `<div class="table-empty">暂无转发记录。发起一次代理请求后会显示认证用户、目标、流量和耗时。</div>`;
+    }
+    const statusLabels = { ok: "正常", quota: "配额用尽", auth_failed: "认证失败", upstream_error: "上游异常", error: "连接异常" };
+    return `<div class="node-table-wrap"><table class="node-table proxy-log-table">
+      <thead><tr><th>时间</th><th>用户</th><th>客户端</th><th>目标</th><th>状态</th><th>上行</th><th>下行</th><th>耗时</th></tr></thead>
+      <tbody>${logs.map((entry) => `<tr title="${escAttr(entry.error || "")}">
+        <td class="mono">${esc(fmtDateTime(entry.at))}</td>
+        <td>${esc(entry.user || "—")}</td>
+        <td class="mono">${esc(entry.client || "—")}</td>
+        <td class="mono">${esc(entry.target || "—")}</td>
+        <td><span class="badge ${entry.status === "ok" ? "ok" : entry.status === "auth_failed" ? "warn" : "error"}">${esc(statusLabels[entry.status] || entry.status)}</span></td>
+        <td>${fmtBytes(entry.up || 0)}</td>
+        <td>${fmtBytes(entry.down || 0)}</td>
+        <td>${fmtNumber(entry.duration_ms || 0)} ms</td>
+      </tr>`).join("")}</tbody>
+    </table></div>`;
+  }
+
+  function renderProxyChart() {
+    const target = $("#proxy-chart");
+    if (target) target.innerHTML = proxyChartTemplate();
+  }
+
+  function renderProxyLogs() {
+    const target = $("#proxy-log-body");
+    if (target) target.innerHTML = proxyLogsTemplate();
+  }
+
+  async function loadProxyMonitor({ silent = false } = {}) {
+    if (state.proxyLoading) return;
+    state.proxyLoading = true;
+    try {
+      const params = new URLSearchParams({ limit: "300" });
+      if (state.proxyFilters.user) params.set("user", state.proxyFilters.user);
+      if (state.proxyFilters.status) params.set("status", state.proxyFilters.status);
+      if (state.proxyFilters.q) params.set("q", state.proxyFilters.q);
+      const [stats, logs] = await Promise.all([
+        api("/api/proxy/stats"),
+        api(`/api/proxy/logs?${params.toString()}`),
+      ]);
+      state.proxyStats = stats.stats || null;
+      state.proxyLogs = logs.logs || [];
+      if (state.tab === "proxy") {
+        renderProxyChart();
+        renderProxyLogs();
+      }
+    } catch (error) {
+      if (error instanceof UnauthorizedError) {
+        handleUnauthorized();
+        return;
+      }
+      if (!silent) toast(error.message, "error");
+    } finally {
+      state.proxyLoading = false;
+    }
+  }
+
+  async function updateProxySettings(payload, success) {
+    try {
+      const result = await api("/api/proxy/settings", { method: "PUT", body: payload });
+      if (result.proxy) state.data.proxy = result.proxy;
+      toast(success, "success");
+      await loadData({ silent: true });
+      if (state.tab === "proxy") renderApp();
+      loadProxyMonitor({ silent: true });
+    } catch (error) {
+      toast(error.message, "error");
+      await loadData({ silent: true });
+      if (state.tab === "proxy") renderApp();
+    }
   }
 
   function proxyUsersTemplate() {
@@ -3719,6 +3939,34 @@
     if (action === "core-upgrade") {
       await runCoreAction("/api/core/upgrade", "已开始升级 mihomo，完成后内核会自动重启");
       window.setTimeout(() => loadData({ silent: true }), 2000);
+      return;
+    }
+    if (action === "set-proxy-mode") {
+      await updateProxySettings({ mode: target.dataset.mode }, "代理模式已切换");
+      return;
+    }
+    if (action === "save-proxy-port") {
+      const input = $("[data-proxy-port]");
+      const proxy = state.data?.proxy || {};
+      const port = Number(input?.value || 0);
+      const min = proxy.min_port || 18787;
+      const max = proxy.max_port || 18797;
+      if (!Number.isInteger(port) || port < min || port > max) {
+        toast(`代理端口必须在 ${min}-${max} 之间`, "warn");
+        return;
+      }
+      await updateProxySettings({ port }, `代理端口已切换到 ${port}`);
+      return;
+    }
+    if (action === "clear-proxy-logs") {
+      try {
+        await api("/api/proxy/logs", { method: "DELETE" });
+        state.proxyLogs = [];
+        renderProxyLogs();
+        toast("转发日志已清空", "success");
+      } catch (error) {
+        toast(error.message, "error");
+      }
       return;
     }
     if (action === "add-proxy-user") {

@@ -35,6 +35,7 @@ type Options struct {
 	DownloadBase      string
 	AutoDownload      bool
 	InternalPort      int
+	Mode              string
 	TestURL           string
 	Concurrency       int
 	TestTimeout       time.Duration
@@ -69,6 +70,8 @@ type Manager struct {
 	lastRaw   []byte
 	lastName  model.Profile
 	names     map[string]string
+	mode      string
+	modeMu    sync.RWMutex
 	logs      logBuffer
 
 	geoMu    sync.Mutex
@@ -111,6 +114,10 @@ func New(opts Options, logger *slog.Logger) (*Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("分配 mihomo 控制器端口失败: %w", err)
 	}
+	mode := normalizeMode(opts.Mode)
+	if mode == "" {
+		mode = model.ProxyModeRule
+	}
 	m := &Manager{
 		opts:       opts,
 		log:        logger,
@@ -120,6 +127,7 @@ func New(opts Options, logger *slog.Logger) (*Manager, error) {
 		controller: fmt.Sprintf("127.0.0.1:%d", controllerPort),
 		secret:     randomHex(24),
 		names:      map[string]string{},
+		mode:       mode,
 		status: model.CoreStatus{
 			Enabled:       opts.Enabled,
 			State:         "disabled",
@@ -198,11 +206,9 @@ func (m *Manager) Apply(ctx context.Context, raw []byte, profile model.Profile, 
 	m.mu.Unlock()
 
 	if m.isRunning() {
-		if err := m.reload(ctx); err == nil {
-			m.setRunning(profile)
-			return nil
-		}
-		m.log.Warn("mihomo 配置热重载失败，改为重启进程")
+		// A process restart is deterministic and keeps the public gateway
+		// listener bound. Controller reloads can block while mihomo re-parses
+		// large provider configs, so use them only as an explicit upgrade path.
 		if err := m.stopLocked(); err != nil {
 			m.log.Warn("停止旧 mihomo 进程失败", "error", err)
 		}
@@ -256,7 +262,13 @@ func (m *Manager) writeConfig(raw []byte) error {
 	cfg["bind-address"] = "127.0.0.1"
 	cfg["external-controller"] = m.controller
 	cfg["secret"] = m.secret
-	cfg["mode"] = "rule"
+	m.modeMu.RLock()
+	mode := m.mode
+	m.modeMu.RUnlock()
+	if mode == "" {
+		mode = model.ProxyModeRule
+	}
+	cfg["mode"] = mode
 	cfg["log-level"] = "warning"
 	cfg["ipv6"] = false
 	cfg["geodata-mode"] = false
@@ -479,6 +491,28 @@ func (m *Manager) setError(err error) {
 
 // SetError records a non-fatal build/validation error.
 func (m *Manager) SetError(err error) { m.setError(err) }
+
+// SetMode changes the Clash routing mode (rule/global/direct). The caller is
+// responsible for reapplying the config to the running kernel.
+func (m *Manager) SetMode(mode string) error {
+	mode = normalizeMode(mode)
+	if mode == "" {
+		return errors.New("代理模式必须是 rule、global 或 direct")
+	}
+	m.modeMu.Lock()
+	m.mode = mode
+	m.modeMu.Unlock()
+	return nil
+}
+
+func normalizeMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "rule", "global", "direct":
+		return strings.ToLower(strings.TrimSpace(mode))
+	default:
+		return ""
+	}
+}
 
 func (m *Manager) ProbeName(fingerprint string) string {
 	m.mu.RLock()

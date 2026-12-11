@@ -61,6 +61,19 @@ func TestHTTPProxyAuthAndHotReload(t *testing.T) {
 	if status := request(t, client); status != http.StatusOK {
 		t.Fatalf("authenticated status = %d", status)
 	}
+	client.CloseIdleConnections()
+	time.Sleep(50 * time.Millisecond)
+	logs := server.Logs(LogFilter{Limit: 10, User: "alice"})
+	if len(logs) == 0 || logs[0].Target != "example.test" || logs[0].Up <= 0 || logs[0].Down <= 0 {
+		t.Fatalf("unexpected logs: %+v", logs)
+	}
+	if filtered := server.Logs(LogFilter{Limit: 10, Status: "auth_failed"}); len(filtered) == 0 {
+		t.Fatal("expected an auth failure log")
+	}
+	stats := server.Stats()
+	if stats.TotalConnections < 2 || stats.Up <= 0 || stats.Down <= 0 {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
 
 	// Dropping active connections must not unbind the public listener.
 	server.DropAll()

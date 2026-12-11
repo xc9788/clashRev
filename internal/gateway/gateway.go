@@ -13,6 +13,8 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,18 +45,71 @@ type Status struct {
 	Connections int64  `json:"connections"`
 }
 
+// TrafficSample is one second of aggregated gateway traffic.
+type TrafficSample struct {
+	At          time.Time `json:"at"`
+	Up          int64     `json:"up"`
+	Down        int64     `json:"down"`
+	Connections int64     `json:"connections"`
+}
+
+// TrafficStats is the live proxy monitoring snapshot.
+type TrafficStats struct {
+	Up               int64           `json:"up"`
+	Down             int64           `json:"down"`
+	Connections      int64           `json:"connections"`
+	TotalConnections int64           `json:"total_connections"`
+	Samples          []TrafficSample `json:"samples"`
+}
+
+// LogEntry is one forwarded connection/request summary. Targets are reduced to
+// host:port and never include credentials or URL query strings.
+type LogEntry struct {
+	ID         int64     `json:"id"`
+	At         time.Time `json:"at"`
+	User       string    `json:"user"`
+	Client     string    `json:"client"`
+	Target     string    `json:"target"`
+	Status     string    `json:"status"`
+	DurationMS int64     `json:"duration_ms"`
+	Up         int64     `json:"up"`
+	Down       int64     `json:"down"`
+	Error      string    `json:"error,omitempty"`
+}
+
+// LogFilter filters recent gateway logs.
+type LogFilter struct {
+	Limit  int
+	User   string
+	Status string
+	Query  string
+}
+
 // Server is the public HTTP/SOCKS5 proxy.
 type Server struct {
 	opts Options
 	log  *slog.Logger
 
-	listener net.Listener
-	mu       sync.Mutex
-	conns    map[net.Conn]struct{}
-	closed   bool
-	active   atomic.Int64
-	lastErr  string
-	wg       sync.WaitGroup
+	listener  net.Listener
+	mu        sync.Mutex
+	conns     map[net.Conn]struct{}
+	closed    bool
+	active    atomic.Int64
+	lastErr   string
+	wg        sync.WaitGroup
+	upBytes   atomic.Int64
+	downBytes atomic.Int64
+	totalConn atomic.Int64
+
+	sampleMu   sync.Mutex
+	samples    []TrafficSample
+	lastSample time.Time
+	lastUp     int64
+	lastDown   int64
+
+	logMu     sync.Mutex
+	logs      []LogEntry
+	nextLogID int64
 }
 
 // New builds the gateway.
@@ -84,6 +139,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.lastErr = ""
 	s.mu.Unlock()
 	s.log.Info("局域网代理已启动", "addr", listener.Addr().String(), "upstream", s.opts.UpstreamAddr)
+	go s.sampleLoop(ctx)
 	go func() {
 		<-ctx.Done()
 		_ = s.Close()
@@ -176,69 +232,124 @@ func (s *Server) authRequired() bool {
 	return s.opts.Auth != nil && s.opts.Auth.Required()
 }
 
+type connInfo struct {
+	start  time.Time
+	client string
+	user   string
+	target string
+	up     atomic.Int64
+	down   atomic.Int64
+	mu     sync.Mutex
+	status string
+	err    string
+}
+
+func (c *connInfo) set(status, err string) {
+	c.mu.Lock()
+	c.status = status
+	c.err = err
+	c.mu.Unlock()
+}
+
 func (s *Server) handle(conn net.Conn) {
+	info := &connInfo{start: time.Now(), client: conn.RemoteAddr().String(), status: "ok"}
+	s.totalConn.Add(1)
+	defer s.finishConnection(info)
+
 	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
 	reader := bufio.NewReaderSize(conn, 32<<10)
 	if !s.authRequired() {
+		info.user = "anonymous"
+		info.target = "raw"
 		_ = conn.SetDeadline(time.Time{})
-		s.rawForward(conn, reader)
+		s.rawForward(conn, reader, info)
 		return
 	}
 	first, err := reader.Peek(1)
 	if err != nil {
+		info.set("error", err.Error())
 		return
 	}
 	if first[0] == 0x05 {
-		s.handleSOCKS5(conn, reader)
+		s.handleSOCKS5(conn, reader, info)
 		return
 	}
-	s.handleHTTP(conn, reader)
+	s.handleHTTP(conn, reader, info)
 }
 
-func (s *Server) rawForward(client net.Conn, reader *bufio.Reader) {
+func (s *Server) rawForward(client net.Conn, reader *bufio.Reader, info *connInfo) {
 	upstream, err := net.DialTimeout("tcp", s.opts.UpstreamAddr, 5*time.Second)
 	if err != nil {
+		info.set("upstream_error", err.Error())
 		return
 	}
 	defer upstream.Close()
 	_ = client.SetDeadline(time.Time{})
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() {
+	copyDirection := func(dst net.Conn, src io.Reader, upload bool) {
 		defer wg.Done()
-		_, _ = io.Copy(upstream, reader)
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := src.Read(buf)
+			if n > 0 {
+				if _, writeErr := dst.Write(buf[:n]); writeErr != nil {
+					info.set("upstream_error", writeErr.Error())
+					return
+				}
+				if upload {
+					info.up.Add(int64(n))
+					s.upBytes.Add(int64(n))
+				} else {
+					info.down.Add(int64(n))
+					s.downBytes.Add(int64(n))
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}
+	go func() {
+		copyDirection(upstream, reader, true)
 		closeWrite(upstream)
 	}()
 	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(client, upstream)
+		copyDirection(client, upstream, false)
 		closeWrite(client)
 	}()
 	wg.Wait()
 }
 
-func (s *Server) handleHTTP(client net.Conn, reader *bufio.Reader) {
+func (s *Server) handleHTTP(client net.Conn, reader *bufio.Reader, info *connInfo) {
 	header, requestLine, headers, err := readHTTPHeader(reader)
 	if err != nil {
+		info.set("error", err.Error())
 		return
 	}
+	info.target = parseHTTPTarget(requestLine)
 	username, err := s.authenticateHTTP(headers)
 	if err != nil {
+		info.set("auth_failed", err.Error())
 		writeHTTPError(client, 407, "Proxy Authentication Required", "Basic realm=\"ClashRev\"")
 		return
 	}
+	info.user = username
 	upstream, err := net.DialTimeout("tcp", s.opts.UpstreamAddr, 5*time.Second)
 	if err != nil {
+		info.set("upstream_error", err.Error())
 		writeHTTPError(client, 502, "Bad Gateway", "")
 		return
 	}
 	defer upstream.Close()
 	_ = client.SetDeadline(time.Time{})
 	if _, err := upstream.Write(header); err != nil {
+		info.set("upstream_error", err.Error())
 		return
 	}
-	_ = requestLine
-	s.relay(client, reader, upstream, username)
+	info.up.Add(int64(len(header)))
+	s.upBytes.Add(int64(len(header)))
+	s.relay(client, reader, upstream, username, info)
 }
 
 func (s *Server) authenticateHTTP(headers map[string]string) (string, error) {
@@ -261,17 +372,20 @@ func (s *Server) authenticateHTTP(headers map[string]string) (string, error) {
 	return s.opts.Auth.Authenticate(user, pass)
 }
 
-func (s *Server) handleSOCKS5(client net.Conn, reader *bufio.Reader) {
+func (s *Server) handleSOCKS5(client net.Conn, reader *bufio.Reader, info *connInfo) {
 	version, err := reader.ReadByte()
 	if err != nil || version != 0x05 {
+		info.set("error", "invalid SOCKS version")
 		return
 	}
 	count, err := reader.ReadByte()
 	if err != nil {
+		info.set("error", err.Error())
 		return
 	}
 	methods := make([]byte, int(count))
 	if _, err := io.ReadFull(reader, methods); err != nil {
+		info.set("error", err.Error())
 		return
 	}
 	hasUserPass := false
@@ -283,71 +397,151 @@ func (s *Server) handleSOCKS5(client net.Conn, reader *bufio.Reader) {
 	}
 	if !hasUserPass {
 		_, _ = client.Write([]byte{0x05, 0xff})
+		info.set("auth_failed", "client does not support username/password auth")
 		return
 	}
 	if _, err := client.Write([]byte{0x05, 0x02}); err != nil {
+		info.set("error", err.Error())
 		return
 	}
 	authVersion, err := reader.ReadByte()
 	if err != nil || authVersion != 0x01 {
+		info.set("auth_failed", "invalid SOCKS auth version")
 		return
 	}
 	userLen, err := reader.ReadByte()
 	if err != nil {
+		info.set("error", err.Error())
 		return
 	}
 	user := make([]byte, int(userLen))
 	if _, err := io.ReadFull(reader, user); err != nil {
+		info.set("error", err.Error())
 		return
 	}
 	passLen, err := reader.ReadByte()
 	if err != nil {
+		info.set("error", err.Error())
 		return
 	}
 	pass := make([]byte, int(passLen))
 	if _, err := io.ReadFull(reader, pass); err != nil {
+		info.set("error", err.Error())
 		return
 	}
 	username, authErr := s.opts.Auth.Authenticate(string(user), string(pass))
 	if authErr != nil {
 		_, _ = client.Write([]byte{0x01, 0x01})
+		info.set("auth_failed", authErr.Error())
 		return
 	}
+	info.user = username
 	if _, err := client.Write([]byte{0x01, 0x00}); err != nil {
+		info.set("error", err.Error())
 		return
 	}
+	request, target, err := readSOCKSRequest(reader)
+	if err != nil {
+		info.set("error", err.Error())
+		return
+	}
+	info.target = target
 	upstream, err := net.DialTimeout("tcp", s.opts.UpstreamAddr, 5*time.Second)
 	if err != nil {
+		info.set("upstream_error", err.Error())
 		return
 	}
 	defer upstream.Close()
 	// mihomo's mixed port does not require authentication on loopback; perform
-	// a fresh no-auth handshake and then relay the client's CONNECT request.
+	// a fresh no-auth handshake and then forward the original CONNECT request.
 	if _, err := upstream.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		info.set("upstream_error", err.Error())
 		return
 	}
 	reply := make([]byte, 2)
 	if _, err := io.ReadFull(upstream, reply); err != nil || reply[0] != 0x05 || reply[1] != 0x00 {
+		info.set("upstream_error", "mihomo SOCKS handshake failed")
 		return
 	}
+	if _, err := upstream.Write(request); err != nil {
+		info.set("upstream_error", err.Error())
+		return
+	}
+	info.up.Add(int64(len(request)))
+	s.upBytes.Add(int64(len(request)))
 	_ = client.SetDeadline(time.Time{})
-	s.relay(client, reader, upstream, username)
+	s.relay(client, reader, upstream, username, info)
 }
 
-func (s *Server) relay(client net.Conn, clientReader *bufio.Reader, upstream net.Conn, username string) {
+func readSOCKSRequest(reader *bufio.Reader) ([]byte, string, error) {
+	head := make([]byte, 4)
+	if _, err := io.ReadFull(reader, head); err != nil {
+		return nil, "", err
+	}
+	raw := append([]byte(nil), head...)
+	var host string
+	switch head[3] {
+	case 0x01:
+		addr := make([]byte, 4)
+		if _, err := io.ReadFull(reader, addr); err != nil {
+			return nil, "", err
+		}
+		raw = append(raw, addr...)
+		host = net.IP(addr).String()
+	case 0x03:
+		length := make([]byte, 1)
+		if _, err := io.ReadFull(reader, length); err != nil {
+			return nil, "", err
+		}
+		addr := make([]byte, int(length[0]))
+		if _, err := io.ReadFull(reader, addr); err != nil {
+			return nil, "", err
+		}
+		raw = append(raw, length...)
+		raw = append(raw, addr...)
+		host = string(addr)
+	case 0x04:
+		addr := make([]byte, 16)
+		if _, err := io.ReadFull(reader, addr); err != nil {
+			return nil, "", err
+		}
+		raw = append(raw, addr...)
+		host = net.IP(addr).String()
+	default:
+		return nil, "", errors.New("unsupported SOCKS address type")
+	}
+	portBytes := make([]byte, 2)
+	if _, err := io.ReadFull(reader, portBytes); err != nil {
+		return nil, "", err
+	}
+	raw = append(raw, portBytes...)
+	port := int(portBytes[0])<<8 | int(portBytes[1])
+	return raw, net.JoinHostPort(host, strconv.Itoa(port)), nil
+}
+
+func (s *Server) relay(client net.Conn, clientReader *bufio.Reader, upstream net.Conn, username string, info *connInfo) {
 	type result struct{}
 	done := make(chan struct{}, 2)
-	copyDirection := func(dst net.Conn, src io.Reader) {
+	copyDirection := func(dst net.Conn, src io.Reader, upload bool) {
 		defer func() { done <- result{} }()
 		buf := make([]byte, 32<<10)
 		for {
 			n, err := src.Read(buf)
 			if n > 0 {
 				if !s.opts.Auth.AddUsage(username, int64(n)) {
+					info.set("quota", "流量配额已用尽")
 					return
 				}
 				if _, writeErr := dst.Write(buf[:n]); writeErr != nil {
+					info.set("upstream_error", writeErr.Error())
 					return
+				}
+				if upload {
+					info.up.Add(int64(n))
+					s.upBytes.Add(int64(n))
+				} else {
+					info.down.Add(int64(n))
+					s.downBytes.Add(int64(n))
 				}
 			}
 			if err != nil {
@@ -355,13 +549,156 @@ func (s *Server) relay(client net.Conn, clientReader *bufio.Reader, upstream net
 			}
 		}
 	}
-	go copyDirection(upstream, clientReader)
-	go copyDirection(client, upstream)
+	go copyDirection(upstream, clientReader, true)
+	go copyDirection(client, upstream, false)
 	<-done
 	_ = client.Close()
 	_ = upstream.Close()
 	<-done
 }
+
+func (s *Server) finishConnection(info *connInfo) {
+	info.mu.Lock()
+	status := info.status
+	errText := info.err
+	info.mu.Unlock()
+	if status == "" {
+		status = "ok"
+	}
+	user := info.user
+	if user == "" {
+		user = "anonymous"
+	}
+	target := info.target
+	if target == "" {
+		target = "—"
+	}
+	duration := time.Since(info.start).Milliseconds()
+	s.logMu.Lock()
+	s.nextLogID++
+	entry := LogEntry{
+		ID:         s.nextLogID,
+		At:         info.start,
+		User:       user,
+		Client:     info.client,
+		Target:     target,
+		Status:     status,
+		DurationMS: duration,
+		Up:         info.up.Load(),
+		Down:       info.down.Load(),
+		Error:      errText,
+	}
+	s.logs = append(s.logs, entry)
+	if len(s.logs) > 1000 {
+		s.logs = append([]LogEntry(nil), s.logs[len(s.logs)-1000:]...)
+	}
+	s.logMu.Unlock()
+}
+
+func (s *Server) sampleLoop(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	s.sampleMu.Lock()
+	s.lastUp = s.upBytes.Load()
+	s.lastDown = s.downBytes.Load()
+	s.sampleMu.Unlock()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			s.mu.Lock()
+			closed := s.closed
+			s.mu.Unlock()
+			if closed {
+				return
+			}
+			up := s.upBytes.Load()
+			down := s.downBytes.Load()
+			s.sampleMu.Lock()
+			sample := TrafficSample{At: now, Up: up - s.lastUp, Down: down - s.lastDown, Connections: s.active.Load()}
+			s.lastUp, s.lastDown = up, down
+			s.samples = append(s.samples, sample)
+			if len(s.samples) > 180 {
+				s.samples = append([]TrafficSample(nil), s.samples[len(s.samples)-180:]...)
+			}
+			s.sampleMu.Unlock()
+		}
+	}
+}
+
+// Stats returns live totals and the last few minutes of one-second samples.
+func (s *Server) Stats() TrafficStats {
+	s.sampleMu.Lock()
+	samples := append([]TrafficSample(nil), s.samples...)
+	s.sampleMu.Unlock()
+	return TrafficStats{
+		Up:               s.upBytes.Load(),
+		Down:             s.downBytes.Load(),
+		Connections:      s.active.Load(),
+		TotalConnections: s.totalConn.Load(),
+		Samples:          samples,
+	}
+}
+
+// Logs returns newest-first forwarded connection summaries.
+func (s *Server) Logs(filter LogFilter) []LogEntry {
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	query := strings.ToLower(strings.TrimSpace(filter.Query))
+	user := strings.TrimSpace(filter.User)
+	status := strings.TrimSpace(filter.Status)
+	s.logMu.Lock()
+	logs := append([]LogEntry(nil), s.logs...)
+	s.logMu.Unlock()
+	out := make([]LogEntry, 0, limit)
+	for i := len(logs) - 1; i >= 0 && len(out) < limit; i-- {
+		entry := logs[i]
+		if user != "" && entry.User != user {
+			continue
+		}
+		if status != "" && entry.Status != status {
+			continue
+		}
+		if query != "" {
+			haystack := strings.ToLower(entry.User + " " + entry.Client + " " + entry.Target + " " + entry.Status + " " + entry.Error)
+			if !strings.Contains(haystack, query) {
+				continue
+			}
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// ClearLogs drops the in-memory log ring.
+func (s *Server) ClearLogs() {
+	s.logMu.Lock()
+	s.logs = nil
+	s.logMu.Unlock()
+}
+
+func parseHTTPTarget(requestLine string) string {
+	fields := strings.Fields(requestLine)
+	if len(fields) < 2 {
+		return "—"
+	}
+	target := fields[1]
+	if fields[0] == httpMethodConnect {
+		return target
+	}
+	if parsed, err := url.Parse(target); err == nil && parsed.Host != "" {
+		return parsed.Host
+	}
+	return target
+}
+
+const httpMethodConnect = "CONNECT"
 
 func readHTTPHeader(reader *bufio.Reader) ([]byte, string, map[string]string, error) {
 	var raw []byte

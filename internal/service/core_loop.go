@@ -182,14 +182,16 @@ func (s *Service) buildKernelConfig(raw []byte, active []model.Node, snapshots m
 }
 
 func (s *Service) coreProfile(state model.State) (model.Profile, bool) {
-	selector := s.cfg.CoreProfile
+	selector := state.Proxy.ProfileID
+	if selector == "" {
+		selector = s.cfg.CoreProfile
+	}
 	if selector != "" {
 		for _, profile := range state.Profiles {
 			if (profile.ID == selector || profile.Name == selector) && profile.Enabled {
 				return profile, true
 			}
 		}
-		return model.Profile{}, false
 	}
 	for _, profile := range state.Profiles {
 		if profile.Enabled {
@@ -214,25 +216,30 @@ func (s *Service) CoreStatus() model.CoreStatus {
 		return model.CoreStatus{Enabled: false, State: "disabled"}
 	}
 	status := s.core.Status()
+	port := s.proxyPort()
 	status.Enabled = true
-	status.MixedPort = s.cfg.CoreMixedPort
+	status.MixedPort = port
+	status.Mode = s.proxyMode()
 	status.BindAddress = s.cfg.CoreBindAddress
 	status.AllowLAN = s.cfg.CoreAllowLAN
-	status.LocalProxy = fmt.Sprintf("127.0.0.1:%d", s.cfg.CoreMixedPort)
+	status.LocalProxy = fmt.Sprintf("127.0.0.1:%d", port)
 	status.InternalPort = s.cfg.CoreInternalPort
 	status.AuthRequired = s.ProxyAuthRequired()
 	status.AuthUsers = s.ProxyUserCount()
 	if s.cfg.CoreAllowLAN && bindAllowsLAN(s.cfg.CoreBindAddress) {
-		status.LANAddresses = lanProxyAddresses(s.cfg.CoreMixedPort)
+		status.LANAddresses = lanProxyAddresses(port)
 	}
-	if s.gateway != nil {
-		gw := s.gateway.Status()
+	s.gatewayMu.RLock()
+	gatewayServer := s.gateway
+	s.gatewayMu.RUnlock()
+	if gatewayServer != nil {
+		gw := gatewayServer.Status()
 		status.GatewayRunning = gw.Running
 		status.GatewayAddr = gw.Addr
 		status.GatewayError = gw.Error
 		status.GatewayConns = gw.Connections
 		if gw.Addr != "" {
-			status.LocalProxy = "127.0.0.1:" + portOf(gw.Addr, s.cfg.CoreMixedPort)
+			status.LocalProxy = "127.0.0.1:" + portOf(gw.Addr, port)
 		}
 	}
 	return status

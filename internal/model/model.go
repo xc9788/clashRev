@@ -13,6 +13,12 @@ const (
 	// migration is required.
 	StateVersion = 1
 
+	ProxyModeRule   = "rule"
+	ProxyModeGlobal = "global"
+	ProxyModeDirect = "direct"
+	ProxyPortMin    = 18787
+	ProxyPortMax    = 18797
+
 	RefreshInterval = "interval"
 	RefreshDaily    = "daily"
 	RefreshOnDemand = "on_demand"
@@ -465,8 +471,16 @@ type State struct {
 	Health      map[string]Health     `json:"health"`
 	NodeHistory map[string]NodeRecord `json:"node_history,omitempty"`
 	ProxyUsers  []ProxyUser           `json:"proxy_users,omitempty"`
+	Proxy       ProxySettings         `json:"proxy,omitempty"`
 	Events      []Event               `json:"events"`
 	UpdatedAt   time.Time             `json:"updated_at"`
+}
+
+// ProxySettings are runtime-editable settings for the public proxy gateway.
+type ProxySettings struct {
+	ProfileID string `json:"profile_id,omitempty"`
+	Mode      string `json:"mode,omitempty"`
+	Port      int    `json:"port,omitempty"`
 }
 
 // ProxyUser is a LAN proxy account. Passwords are stored as salted SHA-256
@@ -631,6 +645,7 @@ type CoreStatus struct {
 	ProfileID        string     `json:"profile_id,omitempty"`
 	ProfileName      string     `json:"profile_name,omitempty"`
 	MixedPort        int        `json:"mixed_port"`
+	Mode             string     `json:"mode,omitempty"`
 	BindAddress      string     `json:"bind_address"`
 	AllowLAN         bool       `json:"allow_lan"`
 	AuthRequired     bool       `json:"auth_required"`

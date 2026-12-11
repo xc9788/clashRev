@@ -55,6 +55,7 @@ func TestWriteConfigInjectsInternalSettings(t *testing.T) {
 		configPath: filepath.Join(dir, "config.yaml"),
 		controller: "127.0.0.1:19090",
 		secret:     "test-secret",
+		mode:       "direct",
 	}
 	raw := []byte(`mixed-port: 7890
 allow-lan: true
@@ -86,6 +87,9 @@ rules:
 	}
 	if cfg["secret"] != "test-secret" || cfg["external-controller"] != "127.0.0.1:19090" {
 		t.Fatalf("unexpected controller config")
+	}
+	if cfg["mode"] != "direct" {
+		t.Fatalf("mode = %v", cfg["mode"])
 	}
 	if _, exists := cfg["authentication"]; exists {
 		t.Fatal("gateway handles authentication; kernel must not keep static auth")

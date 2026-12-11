@@ -104,6 +104,14 @@ curl -H "X-Admin-Token: $TOKEN" \
     "default_rules": ["..."]
   },
   "proxy_users": [],
+  "proxy": {
+    "profile_id": "ab12cd34",
+    "profile_name": "我的 Clash 订阅",
+    "mode": "rule",
+    "port": 18787,
+    "min_port": 18787,
+    "max_port": 18797
+  },
   "core": {
     "enabled": true,
     "running": true,
@@ -331,6 +339,74 @@ POST /api/core/geo/update
 ```
 
 异步下载并校验 GeoIP / GeoSite / ASN，立即返回 `202`；`core.geo_updating` 表示进行中，完成后会自动重建内核。下载源可用 `CLASHREV_GEO_MMDB_URL`、`CLASHREV_GEOIP_URL`、`CLASHREV_GEOSITE_URL`、`CLASHREV_GEO_ASN_URL` 覆盖。
+
+## 代理设置与监控
+
+### 读取设置
+
+```http
+GET /api/proxy/settings
+```
+
+返回 `profile_id`、`profile_name`、`mode`（`rule`/`global`/`direct`）、`port` 以及允许的 `min_port`/`max_port`。
+
+### 修改设置
+
+```http
+PUT /api/proxy/settings
+Content-Type: application/json
+
+{
+  "profile_id": "ab12cd34",
+  "mode": "global",
+  "port": 18795
+}
+```
+
+字段均可省略；端口限制为 `18787-18797`。修改出口订阅或模式会热重启内核，修改端口会先绑定新端口再关闭旧端口；端口启动失败时保留原监听。Docker Compose 已发布整个 `18787-18797` 端口段，无需重建容器。
+
+### 实时流量
+
+```http
+GET /api/proxy/stats
+```
+
+```json
+{
+  "stats": {
+    "up": 123456,
+    "down": 987654,
+    "connections": 3,
+    "total_connections": 18,
+    "samples": [
+      {"at": "2026-01-01T00:00:01Z", "up": 2048, "down": 8192, "connections": 2}
+    ]
+  }
+}
+```
+
+`up`/`down` 为网关累计双向字节，`samples` 为最近约 180 秒的每秒采样。
+
+### 转发日志
+
+```http
+GET /api/proxy/logs?limit=200&user=alice&status=ok&q=example.com
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `limit` | 返回条数，默认 200，最大 1000 |
+| `user` | 精确匹配代理用户名 |
+| `status` | `ok` / `quota` / `auth_failed` / `upstream_error` / `error` |
+| `q` | 在用户、客户端、目标、状态、错误中模糊搜索 |
+
+每条记录包含时间、用户、客户端 IP、目标 `host:port`、状态、上下行字节、耗时和错误；不含密码或 URL 查询参数。
+
+```http
+DELETE /api/proxy/logs
+```
+
+清空内存中的转发日志。
 
 ## 代理用户与配额
 
