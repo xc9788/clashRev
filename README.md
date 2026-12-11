@@ -261,10 +261,10 @@ ClashRev 不再在进程内解析节点，而是把节点写入外部 mihomo 配
 ### 版本与 GEO 数据
 
 - **版本检测与升级**：界面显示当前外部 mihomo 版本；点击「检测版本」查询 GitHub Releases，发现新版本后点击「升级内核」下载、校验、替换并热重启。升级失败自动回滚旧二进制，无需重新编译 ClashRev；无外网时继续使用镜像内置/数据卷中的二进制。
-- **GEO 数据**：GeoIP（MMDB）、GeoSite、ASN 文件存放在 `data/mihomo/`，界面可查看文件大小与更新时间，并支持远程大小比对和在线更新。首次启动遇到 `GEOIP`/`GEOSITE` 规则且文件缺失时会自动下载。
+- **GEO 数据**：GeoIP（MMDB）、GeoSite、ASN 文件存放在 `data/mihomo/`，界面可查看文件大小与更新时间，并支持远程大小比对和在线更新。首次启动遇到 `GEOIP`/`GEOSITE` 规则且文件缺失时会自动下载。下载和大小检测优先走本地网络；直连失败时会在内核运行时尝试本地 mihomo 混合端口，若仍失败且配置了 `HTTP_PROXY` / `HTTPS_PROXY`，再尝试环境代理，避免单一网络路径导致 GEO 永远缺失。
 - 默认下载源是 `MetaCubeX/meta-rules-dat`。国内网络可通过 `CLASHREV_GEO_MMDB_URL`、`CLASHREV_GEOIP_URL`、`CLASHREV_GEOSITE_URL`、`CLASHREV_GEO_ASN_URL` 换成镜像。
 - 自动更新默认开启，每 24 小时检查一次，可用 `CLASHREV_GEO_AUTO_UPDATE=false` 关闭，或用 `CLASHREV_GEO_UPDATE_INTERVAL=6h` 调整。
-- GEO 更新完成后会自动重新加载内核；GeoIP/GeoSite/ASN 文件缺失或下载失败时，内核状态会显示具体错误，TCP 回退检测仍然可用。
+- GEO 更新完成后会自动重新加载内核；GeoIP/GeoSite/ASN 文件缺失或下载失败时，内核状态会显示具体错误，TCP 回退检测仍然可用。成功走过的备用路径会写入服务日志，便于排查本地网络与代理状态。
 
 ## 分组规则
 
