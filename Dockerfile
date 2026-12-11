@@ -13,6 +13,16 @@ RUN CGO_ENABLED=0 GOOS=linux go build -mod=mod -trimpath \
     -ldflags "-s -w -X main.version=${VERSION}" \
     -o /out/clashrev ./cmd/clashrev
 
+FROM alpine:3.21 AS mihomo
+ARG MIHOMO_VERSION=v1.19.34
+ARG TARGETARCH=amd64
+RUN apk add --no-cache curl gzip \
+    && curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-${TARGETARCH}-${MIHOMO_VERSION}.gz" -o /tmp/mihomo.gz \
+    && gzip -t /tmp/mihomo.gz \
+    && gzip -dc /tmp/mihomo.gz > /usr/local/bin/mihomo \
+    && chmod 0755 /usr/local/bin/mihomo \
+    && test "$(stat -c%s /usr/local/bin/mihomo)" -gt 1000000
+
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata \
     && addgroup -S -g 10001 clashrev \
@@ -20,6 +30,9 @@ RUN apk add --no-cache ca-certificates tzdata \
     && mkdir -p /data \
     && chown -R clashrev:clashrev /data
 COPY --from=build /out/clashrev /usr/local/bin/clashrev
+# Bundle the kernel so a pulled image still starts in an offline LAN. On first
+# start ClashRev copies this read-only seed into /data for runtime upgrades.
+COPY --from=mihomo /usr/local/bin/mihomo /usr/local/bin/mihomo
 COPY LICENSE THIRD_PARTY_NOTICES.md /usr/local/share/clashrev/
 COPY LICENSES /usr/local/share/clashrev/LICENSES
 USER 10001:10001
