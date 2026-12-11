@@ -121,6 +121,33 @@ type CustomGroup struct {
 	Pattern string `json:"pattern"`
 }
 
+// ManualGroup is a user-curated proxy group created from the preview UI. Its
+// membership is described by reusable match rules instead of a frozen node
+// list, so a source refresh automatically re-evaluates the group and new nodes
+// that satisfy the rules join without editing the profile again.
+type ManualGroup struct {
+	Name string `json:"name"`
+	Type string `json:"type,omitempty"`
+	All  bool   `json:"all,omitempty"`
+	// Keywords match when any keyword is a case-insensitive substring of the
+	// node name. Empty dimensions are ignored; configured dimensions are ANDed.
+	Keywords []string `json:"keywords,omitempty"`
+	Exclude  []string `json:"exclude,omitempty"`
+	// Pattern is an optional Go regular expression matched against the node
+	// name and ANDed with the other configured dimensions.
+	Pattern string `json:"pattern,omitempty"`
+	// Regions holds upper-case country codes, Protocols holds lower-case proxy
+	// types, and SourceIDs holds subscription source IDs.
+	Regions   []string `json:"regions,omitempty"`
+	Protocols []string `json:"protocols,omitempty"`
+	SourceIDs []string `json:"source_ids,omitempty"`
+	// IncludeNodes pins exact display names even when they do not satisfy the
+	// rules. ExcludeNodes removes exact names after rule matching, which lets
+	// the preview checkboxes fine-tune a live rule without freezing it.
+	IncludeNodes []string `json:"include_nodes,omitempty"`
+	ExcludeNodes []string `json:"exclude_nodes,omitempty"`
+}
+
 // Profile is a generated, stable subscription endpoint.
 type Profile struct {
 	ID        string   `json:"id"`
@@ -139,6 +166,7 @@ type Profile struct {
 	GroupBy      []string      `json:"group_by"`
 	GroupType    string        `json:"group_type"`
 	CustomGroups []CustomGroup `json:"custom_groups,omitempty"`
+	ManualGroups []ManualGroup `json:"manual_groups,omitempty"`
 
 	OnlyAlive       bool   `json:"only_alive"`
 	AllowUnverified bool   `json:"allow_unverified"`

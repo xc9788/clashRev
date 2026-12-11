@@ -76,6 +76,7 @@
     source: "订阅来源",
     protocol: "节点协议",
     custom: "自定义",
+    manual: "手动分组",
   };
   const GROUP_TYPE_LABELS = {
     select: "手动选择",
@@ -314,6 +315,38 @@
       if (event.target.matches("[data-rule-input]")) {
         syncRuleLabField(event.target);
       }
+      if (event.target.matches("[data-group-query]")) {
+        const editor = state.preview?.groupEditor;
+        if (editor) {
+          editor.query = event.target.value;
+          renderGroupEditorNodeList();
+        }
+      }
+      if (event.target.matches("[data-group-name]")) {
+        const editor = state.preview?.groupEditor;
+        if (editor) editor.name = event.target.value;
+      }
+      if (event.target.matches("[data-group-keywords]")) {
+        const editor = state.preview?.groupEditor;
+        if (editor) {
+          editor.keywords = event.target.value;
+          renderGroupEditorNodeList();
+        }
+      }
+      if (event.target.matches("[data-group-exclude]")) {
+        const editor = state.preview?.groupEditor;
+        if (editor) {
+          editor.exclude = event.target.value;
+          renderGroupEditorNodeList();
+        }
+      }
+      if (event.target.matches("[data-group-pattern]")) {
+        const editor = state.preview?.groupEditor;
+        if (editor) {
+          editor.pattern = event.target.value;
+          renderGroupEditorNodeList();
+        }
+      }
       if (event.target.matches("[data-health-search]")) {
         state.nodeFilter.q = event.target.value;
         state.nodeFilter.limit = 500;
@@ -327,6 +360,49 @@
     document.addEventListener("change", (event) => {
       if (event.target.matches("[data-rule-input]")) {
         syncRuleLabField(event.target);
+      }
+      if (event.target.matches("[data-group-node]")) {
+        const request = state.preview;
+        const editor = request?.groupEditor;
+        const node = (request?.data?.nodes || []).find((item) => item.name === event.target.value);
+        if (request && editor && node) {
+          const context = groupEditorContext(editor);
+          const ruleMatched = groupEditorRuleMatchesNode(node, context);
+          if (event.target.checked) {
+            editor.excludeNodes.delete(node.name);
+            if (ruleMatched) editor.includeNodes.delete(node.name);
+            else editor.includeNodes.add(node.name);
+          } else {
+            editor.includeNodes.delete(node.name);
+            if (ruleMatched) editor.excludeNodes.add(node.name);
+          }
+          const row = event.target.closest(".group-node-pick");
+          if (row) row.outerHTML = groupEditorNodeRow(node, editor, groupEditorContext(editor));
+          updateGroupEditorStats();
+        }
+      }
+      if (event.target.matches("[data-group-all]")) {
+        const editor = state.preview?.groupEditor;
+        if (editor) {
+          editor.all = event.target.checked;
+          renderGroupEditorNodeList();
+        }
+      }
+      if (event.target.matches("[data-group-type]")) {
+        const editor = state.preview?.groupEditor;
+        if (editor) editor.type = event.target.value;
+      }
+      if (event.target.matches("[data-group-copy-from]")) {
+        const request = state.preview;
+        const editor = request?.groupEditor;
+        const group = (request?.data?.groups || []).find((item) => item.name === event.target.value);
+        if (request && editor && group) {
+          const scrollTop = $("#modal-root .modal")?.scrollTop || 0;
+          fillGroupEditorFromCopy(editor, group, request);
+          renderPreviewModal();
+          const modal = $("#modal-root .modal");
+          if (modal) modal.scrollTop = scrollTop;
+        }
       }
       if (event.target.matches("[data-health-source]")) {
         state.nodeFilter.source_id = event.target.value;
@@ -639,15 +715,18 @@
 
   function profileGroupLabel(profile) {
     const dimensions = profile?.group_by;
+    const manualCount = (profile?.manual_groups || []).length;
+    const manualSuffix = manualCount ? ` + ${manualCount} 手动组` : "";
     if (Array.isArray(dimensions)) {
       if (!dimensions.length) {
+        if (manualCount) return "手动分组";
         return (profile.custom_groups || []).length ? "自定义分组" : "单节点池";
       }
       const names = dimensions.map((dimension) => GROUP_BY_LABELS[dimension] || dimension).join(" + ");
       const type = GROUP_TYPE_LABELS[profile.group_type] || GROUP_TYPE_LABELS.select;
-      return `${names} · ${type}`;
+      return `${names} · ${type}${manualSuffix}`;
     }
-    return GROUP_LABELS[profile?.group_mode] || profile?.group_mode || "按国家/地区分组";
+    return `${GROUP_LABELS[profile?.group_mode] || profile?.group_mode || "按国家/地区分组"}${manualSuffix}`;
   }
 
   function profileCard(profile) {
@@ -2148,6 +2227,7 @@
     const groupBy = new Set(profile?.group_by ?? (groupMode === "global" ? [] : ["region"]));
     const groupType = profile?.group_type || (groupMode === "region_auto" ? "url-test" : "select");
     const customGroups = (profile?.custom_groups || []).map((group) => `${group.name}, ${group.pattern}`).join("\n");
+    const manualGroups = (profile?.manual_groups || []).map(manualGroupInput);
     const onlyAlive = profile ? profile.only_alive : true;
     const allowUnverified = profile ? profile.allow_unverified : false;
     const enabled = profile ? profile.enabled : true;
@@ -2211,6 +2291,13 @@
               <textarea name="custom_groups" spellcheck="false" placeholder="例如：&#10;流媒体, (?i)(netflix|disney|youtube)&#10;AI 服务, (?i)(chatgpt|openai|claude)">${esc(customGroups)}</textarea>
               <small>每行一条：<code>分组名称, 正则</code>。按顺序匹配节点名称，命中后加入该组，不影响其他维度；没有命中节点的组会自动跳过，最多 20 组。</small>
             </label>
+            ${manualGroups.length ? `<div class="field span-2"><span>预览中新增的分组</span>
+              <div class="manual-group-summary">${manualGroups.map((group) => {
+                const summary = manualGroupSummary(group);
+                return `<span class="chip" title="${escAttr(summary)}">${esc(group.name)}<small>${esc(summary)}</small></span>`;
+              }).join("")}</div>
+              <small>这些分组通过预览里的“新增分组”创建，保存时原样保留；订阅刷新时会按规则重新计算成员。</small>
+            </div>` : ""}
             <label class="field"><span>包含节点正则（可选）</span><input name="include" type="text" spellcheck="false" placeholder="例如：(香港|HK|Hong Kong)" value="${escAttr(profile?.include || "")}"><small>只保留名称匹配的节点。</small></label>
             <label class="field"><span>排除节点正则（可选）</span><input name="exclude" type="text" spellcheck="false" placeholder="例如：(官网|流量|过期)" value="${escAttr(profile?.exclude || "")}"><small>在包含规则之后再排除。</small></label>
             <div class="span-2">
@@ -2284,6 +2371,7 @@
         group_by: $$("input[name=group_by]:checked", form).map((input) => input.value),
         group_type: form.elements.group_type.value,
         custom_groups: customGroups,
+        manual_groups: manualGroups,
         only_alive: form.elements.only_alive.checked,
         allow_unverified: form.elements.allow_unverified.checked,
         sort: form.elements.sort.value,
@@ -2319,6 +2407,7 @@
       yamlLoading: false,
       yamlError: "",
       error: "",
+      groupEditor: null,
       lab: {
         input: "",
         port: "443",
@@ -2331,7 +2420,7 @@
     state.preview = request;
     openModal(`
       <div class="modal-head">
-        <div><h2>${esc(profile?.name || "配置预览")}</h2><p>实时生成结果 · 只读</p></div>
+        <div><h2>${esc(profile?.name || "配置预览")}</h2><p>实时生成结果 · 分组可编辑</p></div>
         <button class="icon-btn modal-close" data-action="close-modal" type="button" aria-label="关闭">${ICONS.close}</button>
       </div>
       <div class="modal-body">
@@ -2518,6 +2607,579 @@
     }
   }
 
+  function clipGroupName(value, max = 40) {
+    return Array.from(String(value || "")).slice(0, max).join("");
+  }
+
+  function groupRuleTerms(value) {
+    const terms = [];
+    const seen = new Set();
+    for (const raw of String(value || "").split(/[\s,，、]+/)) {
+      const term = raw.trim();
+      if (!term) continue;
+      const key = term.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      terms.push(term);
+    }
+    return terms;
+  }
+
+  function profileGroupNameSet(profile) {
+    const names = new Set();
+    for (const group of profile?.manual_groups || []) names.add(group.name);
+    for (const group of profile?.custom_groups || []) names.add(group.name);
+    return names;
+  }
+
+  function draftCopyGroupName(sourceName, profile) {
+    const existing = profileGroupNameSet(profile);
+    const base = clipGroupName(`${sourceName} 副本`);
+    if (!existing.has(base)) return base;
+    for (let index = 2; index < 100; index += 1) {
+      const suffix = ` ${index}`;
+      const candidate = clipGroupName(`${clipGroupName(base, 40 - suffix.length)}${suffix}`);
+      if (!existing.has(candidate)) return candidate;
+    }
+    return base;
+  }
+
+  function copyablePreviewGroups(request) {
+    const nodeNames = new Set((request.data?.nodes || []).map((node) => node.name));
+    return (request.data?.groups || []).filter((group) => (group.nodes || []).some((name) => nodeNames.has(name)));
+  }
+
+  function defaultCopyPreviewGroup(request) {
+    const copyable = copyablePreviewGroups(request);
+    return copyable.find((group) => ["region", "source", "protocol", "custom", "manual"].includes(group.dimension)) || copyable[0] || null;
+  }
+
+  function groupEditorFilteredNodes(request) {
+    const nodes = request?.data?.nodes || [];
+    const tokens = String(request?.groupEditor?.query || "").toLowerCase().split(/[\s,，、]+/).filter(Boolean);
+    if (!tokens.length) return nodes;
+    return nodes.filter((node) => {
+      const name = String(node.name || "").toLowerCase();
+      return tokens.some((token) => name.includes(token));
+    });
+  }
+
+  function groupEditorKeywords(groups) {
+    const regions = (groups || [])
+      .filter((group) => group.dimension === "region")
+      .map((group) => String(group.name || "").replace(/^\S+\s+/, "").trim())
+      .filter(Boolean);
+    const defaults = ["AI", "专线", "IPLC", "IEPL", "流媒体", "ChatGPT", "Netflix", "游戏", "家宽"];
+    return [...new Set([...regions, ...defaults])].slice(0, 18);
+  }
+
+  function groupEditorFacets(nodes) {
+    const regions = new Map();
+    const protocols = new Map();
+    const sources = new Map();
+    for (const node of nodes || []) {
+      const code = String(node.country?.code || "").toUpperCase();
+      if (code) {
+        const entry = regions.get(code) || { value: code, label: `${node.country?.flag || ""} ${node.country?.name || code}`.trim(), count: 0 };
+        entry.count += 1;
+        regions.set(code, entry);
+      }
+      const protocol = String(node.type || "").toLowerCase();
+      if (protocol) {
+        const entry = protocols.get(protocol) || { value: protocol, label: protocol, count: 0 };
+        entry.count += 1;
+        protocols.set(protocol, entry);
+      }
+      if (node.source_id) {
+        const entry = sources.get(node.source_id) || { value: node.source_id, label: node.source_name || node.source_id, count: 0 };
+        entry.count += 1;
+        sources.set(node.source_id, entry);
+      }
+    }
+    const sortFacet = (a, b) => b.count - a.count || a.label.localeCompare(b.label, "zh-CN");
+    return {
+      regions: [...regions.values()].sort(sortFacet),
+      protocols: [...protocols.values()].sort(sortFacet),
+      sources: [...sources.values()].sort(sortFacet),
+    };
+  }
+
+  // JavaScript cannot compile every RE2 construct. Live matching handles the
+  // common inline (?i)/(?m)/(?s) prefixes and otherwise reports that the
+  // service will validate the expression on save.
+  function compileGroupPattern(value) {
+    let source = String(value || "").trim();
+    if (!source) return { regex: null, error: "" };
+    let flags = "";
+    const inline = source.match(/^\(\?([ims]+)\)/);
+    if (inline) {
+      if (inline[1].includes("i")) flags += "i";
+      if (inline[1].includes("m")) flags += "m";
+      if (inline[1].includes("s")) flags += "s";
+      source = source.slice(inline[0].length);
+    }
+    try {
+      return { regex: new RegExp(source, flags), error: "" };
+    } catch {
+      return { regex: null, error: "该正则无法在浏览器中预览，保存时会由服务端校验" };
+    }
+  }
+
+  function groupEditorContext(editor) {
+    const pattern = compileGroupPattern(editor.pattern);
+    const regions = editor.regions || new Set();
+    const protocols = editor.protocols || new Set();
+    const sources = editor.sources || new Set();
+    const keywords = groupRuleTerms(editor.keywords).map((term) => term.toLowerCase());
+    const exclude = groupRuleTerms(editor.exclude).map((term) => term.toLowerCase());
+    const hasRules = Boolean(editor.all) || keywords.length > 0 ||
+      String(editor.pattern || "").trim() !== "" || regions.size > 0 || protocols.size > 0 || sources.size > 0;
+    return { pattern, regions, protocols, sources, keywords, exclude, hasRules };
+  }
+
+  function groupEditorRuleMatchesNode(node, context) {
+    const name = String(node.name || "");
+    const lowerName = name.toLowerCase();
+    for (const term of context.exclude) {
+      if (lowerName.includes(term)) return false;
+    }
+    if (context.all) return true;
+    if (!context.hasRules) return false;
+    if (context.pattern.error) return false;
+    if (context.keywords.length && !context.keywords.some((term) => lowerName.includes(term))) return false;
+    if (context.pattern.regex && !context.pattern.regex.test(name)) return false;
+    if (context.regions.size && !context.regions.has(String(node.country?.code || "").toUpperCase())) return false;
+    if (context.protocols.size && !context.protocols.has(String(node.type || "").toLowerCase())) return false;
+    if (context.sources.size && !context.sources.has(node.source_id)) return false;
+    return true;
+  }
+
+  function groupEditorNodeSelected(node, editor, context) {
+    if (editor.excludeNodes.has(node.name)) return false;
+    if (editor.includeNodes.has(node.name)) return true;
+    return groupEditorRuleMatchesNode(node, context);
+  }
+
+  function groupEditorNodeStatus(node) {
+    if (node.alive) return "alive";
+    if (node.unverified) return "unverified";
+    if (node.checked_at) return "dead";
+    return "pending";
+  }
+
+  function groupEditorNodeRow(node, editor, context) {
+    const selected = groupEditorNodeSelected(node, editor, context);
+    const pinned = editor.includeNodes.has(node.name);
+    const excluded = editor.excludeNodes.has(node.name);
+    const ruleMatched = groupEditorRuleMatchesNode(node, context);
+    const tag = pinned
+      ? `<span class="badge purple">手动</span>`
+      : excluded ? `<span class="badge warn">排除</span>`
+        : ruleMatched && !editor.all ? `<span class="badge blue">规则</span>` : "";
+    return `
+      <label class="group-node-pick ${selected ? "is-selected" : ""}">
+        <input type="checkbox" data-group-node value="${escAttr(node.name)}" ${selected ? "checked" : ""}>
+        ${statusBadge(groupEditorNodeStatus(node), STATUS_LABELS)}
+        <span class="group-node-name">${esc(node.name)}</span>
+        ${tag}
+        <small>${esc(node.country?.flag || "🌐")} ${node.latency_ms ? `${node.latency_ms}ms` : ""}</small>
+      </label>`;
+  }
+
+  function fillGroupEditorFromCopy(editor, group, request) {
+    const profile = request.data?.profile || {};
+    const nodes = request.data?.nodes || [];
+    const nodeByName = new Map(nodes.map((node) => [node.name, node]));
+    const memberNodes = (group.nodes || []).map((name) => nodeByName.get(name)).filter(Boolean);
+    editor.copyFrom = group.name;
+    editor.name = draftCopyGroupName(group.name, profile);
+    editor.type = group.type || "";
+    editor.all = false;
+    editor.keywords = "";
+    editor.exclude = "";
+    editor.pattern = "";
+    editor.regions = new Set();
+    editor.protocols = new Set();
+    editor.sources = new Set();
+    editor.includeNodes = new Set();
+    editor.excludeNodes = new Set();
+    editor.query = "";
+    editor.error = "";
+    if (group.dimension === "manual") {
+      const saved = (profile.manual_groups || []).find((item) => item.name === group.name);
+      if (saved) {
+        editor.all = Boolean(saved.all);
+        editor.keywords = (saved.keywords || []).join(", ");
+        editor.exclude = (saved.exclude || []).join(", ");
+        editor.pattern = saved.pattern || "";
+        editor.regions = new Set(saved.regions || []);
+        editor.protocols = new Set(saved.protocols || []);
+        editor.sources = new Set(saved.source_ids || []);
+        editor.includeNodes = new Set(saved.include_nodes || []);
+        editor.excludeNodes = new Set(saved.exclude_nodes || []);
+        return;
+      }
+    }
+    if (group.dimension === "custom") {
+      const saved = (profile.custom_groups || []).find((item) => item.name === group.name);
+      if (saved) {
+        editor.pattern = saved.pattern || "";
+        return;
+      }
+    }
+    if (group.dimension === "region") {
+      const codes = new Set(memberNodes.map((node) => String(node.country?.code || "").toUpperCase()).filter(Boolean));
+      if (group.country?.code) codes.add(String(group.country.code).toUpperCase());
+      editor.regions = codes;
+      return;
+    }
+    if (group.dimension === "source") {
+      editor.sources = new Set(memberNodes.map((node) => node.source_id).filter(Boolean));
+      return;
+    }
+    if (group.dimension === "protocol") {
+      editor.protocols = new Set(memberNodes.map((node) => String(node.type || "").toLowerCase()).filter(Boolean));
+      return;
+    }
+    if (memberNodes.length && memberNodes.length === nodes.length) {
+      editor.all = true;
+      return;
+    }
+    editor.includeNodes = new Set(memberNodes.map((node) => node.name));
+  }
+
+  function openGroupEditor() {
+    const request = state.preview;
+    if (!request?.data) return;
+    const copyTarget = defaultCopyPreviewGroup(request);
+    const profile = request.data.profile || {};
+    const editor = {
+      mode: copyTarget ? "copy" : "manual",
+      copyFrom: "",
+      name: "",
+      type: profile.group_type || "select",
+      all: false,
+      keywords: "",
+      exclude: "",
+      pattern: "",
+      regions: new Set(),
+      protocols: new Set(),
+      sources: new Set(),
+      includeNodes: new Set(),
+      excludeNodes: new Set(),
+      query: "",
+      error: "",
+      saving: false,
+    };
+    if (copyTarget) fillGroupEditorFromCopy(editor, copyTarget, request);
+    request.groupEditor = editor;
+    renderPreviewModal();
+    requestAnimationFrame(() => {
+      const input = $("[data-group-keywords]", $("#modal-root"));
+      if (input) input.focus();
+      $("#group-editor")?.scrollIntoView({ block: "start", behavior: "smooth" });
+    });
+  }
+
+  function updateGroupEditorStats(context) {
+    const request = state.preview;
+    const editor = request?.groupEditor;
+    if (!editor) return;
+    const ctx = context || groupEditorContext(editor);
+    const nodes = request.data?.nodes || [];
+    const matched = nodes.filter((node) => groupEditorRuleMatchesNode(node, ctx)).length;
+    const selected = nodes.filter((node) => groupEditorNodeSelected(node, editor, ctx)).length;
+    const filtered = groupEditorFilteredNodes(request).length;
+    const ruleCount = $("[data-group-rule-count]", $("#modal-root"));
+    if (ruleCount) ruleCount.textContent = String(matched);
+    $$("[data-group-selected-count]", $("#modal-root")).forEach((element) => {
+      element.textContent = String(selected);
+    });
+    const filteredCount = $("[data-group-filtered-count]", $("#modal-root"));
+    if (filteredCount) filteredCount.textContent = String(filtered);
+    const warn = $("[data-group-pattern-warn]", $("#modal-root"));
+    if (warn) {
+      warn.textContent = ctx.pattern.error;
+      warn.hidden = !ctx.pattern.error;
+    }
+    const allNote = $("[data-group-all-note]", $("#modal-root"));
+    if (allNote) allNote.hidden = !editor.all;
+  }
+
+  function renderGroupEditorNodeList() {
+    const request = state.preview;
+    if (!request?.groupEditor) return;
+    const editor = request.groupEditor;
+    const context = groupEditorContext(editor);
+    const filtered = groupEditorFilteredNodes(request);
+    const list = $("[data-group-node-list]", $("#modal-root"));
+    if (list) {
+      const rows = filtered.slice(0, 300).map((node) => groupEditorNodeRow(node, editor, context));
+      list.innerHTML = rows.length ? rows.join("") : `<div class="table-empty">没有匹配的节点，换个关键字试试。</div>`;
+    }
+    updateGroupEditorStats(context);
+    $$("[data-group-keyword]", $("#modal-root")).forEach((button) => {
+      button.classList.toggle("is-active", button.dataset.keyword === editor.query);
+    });
+  }
+
+  function groupFacetRow(label, kind, items, selected) {
+    if (!items.length) return "";
+    return `
+      <div class="group-facet-row">
+        <small>${esc(label)}</small>
+        <div class="group-facets">${items.map((item) => `
+          <button class="chip group-facet ${selected.has(item.value) ? "is-active" : ""}" data-action="group-toggle-facet" data-kind="${kind}" data-value="${escAttr(item.value)}" type="button">${esc(item.label)}<b>${item.count}</b></button>`).join("")}</div>
+      </div>`;
+  }
+
+  function groupEditorPanel(request) {
+    const editor = request.groupEditor;
+    if (!editor) return "";
+    const groups = request.data?.groups || [];
+    const nodes = request.data?.nodes || [];
+    const context = groupEditorContext(editor);
+    const copyable = copyablePreviewGroups(request);
+    const filtered = groupEditorFilteredNodes(request);
+    const facets = groupEditorFacets(nodes);
+    const keywords = groupEditorKeywords(groups);
+    const selectedCount = nodes.filter((node) => groupEditorNodeSelected(node, editor, context)).length;
+    const typeOptions = [
+      ["", "跟随订阅设置"],
+      ["select", "手动选择"],
+      ["url-test", "自动测速"],
+      ["fallback", "故障转移"],
+      ["load-balance", "负载均衡"],
+      ["smart", "智能选择"],
+    ].map(([value, label]) => `<option value="${escAttr(value)}" ${editor.type === value ? "selected" : ""}>${esc(label)}</option>`).join("");
+    const copyOptions = copyable.map((group) => `<option value="${escAttr(group.name)}" ${editor.copyFrom === group.name ? "selected" : ""}>${esc(group.name)} · ${group.nodes.length} 节点</option>`).join("");
+    const copyField = editor.mode === "copy" ? `
+      <label class="field group-copy-field"><span>复制来源</span>
+        <select data-group-copy-from>${copyOptions || `<option value="">暂无可复制的分组</option>`}</select>
+        <small>复制会带入该组的匹配规则和策略，之后可以继续调整；自动选择、故障转移组会复制成“全部节点”。</small>
+      </label>` : "";
+    const rows = filtered.slice(0, 300).map((node) => groupEditorNodeRow(node, editor, context)).join("");
+    return `
+      <section class="group-editor" id="group-editor">
+        <div class="group-editor-head">
+          <div class="group-editor-title">
+            <span class="group-editor-icon">${ICONS.plus}</span>
+            <div><h3>新增分组</h3><p>用匹配规则圈定节点，刷新订阅后自动重算；也可以勾选节点做精细微调。</p></div>
+          </div>
+          <button class="icon-btn" data-action="group-add-cancel" type="button" aria-label="取消新增分组">${ICONS.close}</button>
+        </div>
+        <div class="segmented group-mode-tabs" role="tablist" aria-label="新增分组方式">
+          <button class="${editor.mode === "copy" ? "is-active" : ""}" data-action="group-add-mode" data-mode="copy" type="button" role="tab" aria-selected="${editor.mode === "copy"}" ${copyable.length ? "" : "disabled"}>复制已有分组</button>
+          <button class="${editor.mode === "manual" ? "is-active" : ""}" data-action="group-add-mode" data-mode="manual" type="button" role="tab" aria-selected="${editor.mode === "manual"}">手动新增</button>
+        </div>
+        ${copyField}
+        <div class="group-editor-fields">
+          <label class="field"><span>分组名称 *</span><input data-group-name type="text" maxlength="40" value="${escAttr(editor.name)}" placeholder="例如：AI 服务 / 专线"><small>最多 40 个字符，不能包含逗号或换行。</small></label>
+          <label class="field"><span>组内策略</span><select data-group-type>${typeOptions}</select><small>留空时跟随当前订阅的组内策略。</small></label>
+        </div>
+        <div class="group-rules">
+          <div class="group-rules-head">
+            <div><strong>自动匹配规则</strong><small>刷新时重新计算成员；不同维度需要同时满足，同一栏内多个值任一命中即可。</small></div>
+            <label class="group-all-toggle"><input data-group-all type="checkbox" ${editor.all ? "checked" : ""}><span>包含全部节点</span></label>
+          </div>
+          <div class="group-rule-grid">
+            <label class="field"><span>名称关键字</span><input data-group-keywords type="text" value="${escAttr(editor.keywords)}" placeholder="例如：AI, 专线, 香港" autocomplete="off" spellcheck="false"><small>空格或逗号分隔，任一关键字命中。</small></label>
+            <label class="field"><span>排除关键字</span><input data-group-exclude type="text" value="${escAttr(editor.exclude)}" placeholder="例如：实验, 过期" autocomplete="off" spellcheck="false"><small>命中的节点不会进入本组。</small></label>
+            <label class="field"><span>名称正则（可选）</span><input data-group-pattern type="text" value="${escAttr(editor.pattern)}" placeholder="例如：(?i)(chatgpt|claude)" autocomplete="off" spellcheck="false"><small>Go/RE2 语法，与服务端生成规则一致。</small></label>
+          </div>
+          <p class="group-rule-note" data-group-all-note ${editor.all ? "" : "hidden"}>已选择全部节点：关键字、正则、地区、协议和订阅源条件不再限制范围，排除项仍然生效。</p>
+          ${groupFacetRow("地区", "regions", facets.regions, editor.regions)}
+          ${groupFacetRow("协议", "protocols", facets.protocols, editor.protocols)}
+          ${groupFacetRow("订阅源", "sources", facets.sources, editor.sources)}
+          <div class="group-rule-summary">
+            <span>规则命中 <b data-group-rule-count>${nodes.filter((node) => groupEditorRuleMatchesNode(node, context)).length}</b> 个节点</span>
+            <span class="group-pattern-warn" data-group-pattern-warn ${context.pattern.error ? "" : "hidden"}>${esc(context.pattern.error)}</span>
+            <span>已选 <b data-group-selected-count>${selectedCount}</b> / ${nodes.length}</span>
+          </div>
+        </div>
+        <div class="group-picker">
+          <div class="group-picker-head">
+            <div><strong>节点微调</strong><small>规则命中的节点会自动选中；勾选会固定加入，取消规则命中的节点会从本组排除。</small></div>
+            <div class="group-picker-count"><b data-group-selected-count>${selectedCount}</b><span> 已选 / 共 ${nodes.length}</span></div>
+          </div>
+          <div class="group-search">
+            <input data-group-query type="text" value="${escAttr(editor.query)}" placeholder="输入关键字筛选节点，空格分隔多个关键字" autocomplete="off" spellcheck="false">
+            <button class="text-btn" data-action="group-filter-clear" type="button">清除</button>
+          </div>
+          <div class="group-keywords">
+            ${keywords.map((keyword) => `<button class="chip group-keyword ${editor.query === keyword ? "is-active" : ""}" data-action="group-filter-keyword" data-keyword="${escAttr(keyword)}" type="button">${esc(keyword)}</button>`).join("")}
+          </div>
+          <div class="group-picker-tools">
+            <span>当前筛选 <b data-group-filtered-count>${filtered.length}</b> 个节点</span>
+            <div class="group-picker-actions">
+              <button class="text-btn" data-action="group-select-matched" type="button">选中当前</button>
+              <button class="text-btn" data-action="group-clear-matched" type="button">取消当前</button>
+              <button class="text-btn" data-action="group-clear" type="button">清空微调</button>
+            </div>
+          </div>
+          <div class="group-node-list" data-group-node-list>${rows || `<div class="table-empty">没有匹配的节点，换个关键字试试。</div>`}</div>
+          ${filtered.length > 300 ? `<p class="form-note">仅展示前 300 个匹配节点，继续输入关键字可缩小范围。</p>` : ""}
+        </div>
+        <p class="form-error" data-group-error ${editor.error ? "" : "hidden"}>${esc(editor.error)}</p>
+        <div class="group-editor-foot">
+          <span class="group-editor-note">${ICONS.check} 规则随订阅刷新自动更新；手动勾选/取消的节点只影响本组。</span>
+          <div>
+            <button class="btn btn-ghost" data-action="group-add-cancel" type="button">取消</button>
+            <button class="btn btn-primary" data-action="group-add-save" type="button" ${editor.saving ? "disabled" : ""}>${editor.saving ? "保存中…" : "保存分组"}</button>
+          </div>
+        </div>
+      </section>`;
+  }
+
+  function manualGroupInput(group) {
+    return {
+      name: group?.name || "",
+      type: group?.type || "",
+      all: Boolean(group?.all),
+      keywords: [...(group?.keywords || [])],
+      exclude: [...(group?.exclude || [])],
+      pattern: group?.pattern || "",
+      regions: [...(group?.regions || [])],
+      protocols: [...(group?.protocols || [])],
+      source_ids: [...(group?.source_ids || [])],
+      include_nodes: [...(group?.include_nodes || [])],
+      exclude_nodes: [...(group?.exclude_nodes || [])],
+    };
+  }
+
+  function profileUpdatePayload(profile, manualGroups) {
+    return {
+      name: profile.name,
+      enabled: profile.enabled,
+      source_ids: profile.source_ids || [],
+      include: profile.include || "",
+      exclude: profile.exclude || "",
+      group_by: profile.group_by || [],
+      group_type: profile.group_type || "select",
+      custom_groups: (profile.custom_groups || []).map((group) => ({ name: group.name, pattern: group.pattern })),
+      manual_groups: (manualGroups || []).map(manualGroupInput),
+      only_alive: Boolean(profile.only_alive),
+      allow_unverified: Boolean(profile.allow_unverified),
+      sort: profile.sort || "latency",
+      client_update_hours: Number(profile.client_update_hours || 6),
+      rules: profile.rules || [],
+    };
+  }
+
+  async function deleteManualGroup(name) {
+    const request = state.preview;
+    const profile = request?.data?.profile;
+    if (!request?.data || !profile) return;
+    const manualGroups = profile.manual_groups || [];
+    if (!manualGroups.some((group) => group.name === name)) return;
+    try {
+      await api(`/api/profiles/${encodeURIComponent(request.id)}`, {
+        method: "PUT",
+        body: profileUpdatePayload(profile, manualGroups.filter((group) => group.name !== name)),
+      });
+      const preview = await api(`/api/profiles/${encodeURIComponent(request.id)}/preview`);
+      if (state.preview !== request) return;
+      request.data = preview;
+      request.groupEditor = null;
+      try {
+        await loadData({ silent: true });
+      } catch {
+        // The fresh preview already reflects the removed group.
+      }
+      toast(`已移除分组「${name}」`);
+      renderPreviewModal();
+    } catch (error) {
+      if (error instanceof UnauthorizedError) {
+        handleUnauthorized();
+        return;
+      }
+      toast(error.message, "error");
+    }
+  }
+
+  function manualGroupSummary(group) {
+    const parts = [];
+    if (group.all) parts.push("全部节点");
+    if (group.keywords?.length) parts.push(`关键字 ${group.keywords.join(" / ")}`);
+    if (group.pattern) parts.push(`正则 ${group.pattern}`);
+    if (group.regions?.length) parts.push(`地区 ${group.regions.join(" / ")}`);
+    if (group.protocols?.length) parts.push(`协议 ${group.protocols.join(" / ")}`);
+    if (group.source_ids?.length) parts.push(`源 ${group.source_ids.length} 个`);
+    if (group.include_nodes?.length) parts.push(`指定 ${group.include_nodes.length} 个`);
+    if (group.exclude_nodes?.length) parts.push(`排除 ${group.exclude_nodes.length} 个`);
+    return parts.join(" · ") || "未配置规则";
+  }
+
+  async function saveGroupEditor() {
+    const request = state.preview;
+    const editor = request?.groupEditor;
+    if (!request?.data || !editor || editor.saving) return;
+    const profile = request.data.profile || {};
+    const name = String(editor.name || "").trim();
+    const context = groupEditorContext(editor);
+    const hasRules = Boolean(editor.all) || context.keywords.length > 0 || String(editor.pattern || "").trim() !== "" ||
+      context.regions.size > 0 || context.protocols.size > 0 || context.sources.size > 0;
+    const fail = (message) => {
+      editor.error = message;
+      renderPreviewModal();
+      const input = $("[data-group-name]", $("#modal-root"));
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    };
+    if (!name) return fail("请填写分组名称。");
+    if (Array.from(name).length > 40) return fail("分组名称不能超过 40 个字符。");
+    if (/[,\r\n]/.test(name)) return fail("分组名称不能包含逗号或换行。");
+    if (!hasRules && editor.includeNodes.size === 0) return fail("请至少配置一条匹配规则，或勾选要固定的节点。");
+    const customNames = (profile.custom_groups || []).map((group) => group.name);
+    const manualGroups = profile.manual_groups || [];
+    if ([...customNames, ...manualGroups.map((group) => group.name)].includes(name)) {
+      return fail(`分组名称「${name}」已存在，请换一个名称。`);
+    }
+    if (manualGroups.length >= 20) return fail("手动分组最多 20 个，请先移除一个再新增。");
+    editor.saving = true;
+    editor.error = "";
+    renderPreviewModal();
+    try {
+      const manualGroup = {
+        name,
+        type: editor.type || "",
+        all: Boolean(editor.all),
+        keywords: groupRuleTerms(editor.keywords),
+        exclude: groupRuleTerms(editor.exclude),
+        pattern: String(editor.pattern || "").trim(),
+        regions: [...editor.regions],
+        protocols: [...editor.protocols],
+        source_ids: [...editor.sources],
+        include_nodes: [...editor.includeNodes],
+        exclude_nodes: [...editor.excludeNodes],
+      };
+      const payload = profileUpdatePayload(profile, [...manualGroups, manualGroup]);
+      await api(`/api/profiles/${encodeURIComponent(request.id)}`, { method: "PUT", body: payload });
+      const preview = await api(`/api/profiles/${encodeURIComponent(request.id)}/preview`);
+      if (state.preview !== request) return;
+      request.data = preview;
+      request.groupEditor = null;
+      try {
+        await loadData({ silent: true });
+      } catch {
+        // The saved group already came back in the fresh preview payload.
+      }
+      toast(`已新增分组「${name}」，刷新订阅时会按规则自动更新`);
+      renderPreviewModal();
+    } catch (error) {
+      if (state.preview !== request) return;
+      if (error instanceof UnauthorizedError) {
+        handleUnauthorized();
+        return;
+      }
+      editor.saving = false;
+      editor.error = error.message;
+      renderPreviewModal();
+    }
+  }
+
   function renderPreviewModal() {
     const request = state.preview;
     const modal = $("#modal-root .modal");
@@ -2541,16 +3203,17 @@
     }
     if (!request.data) {
       modal.innerHTML = `
-        <div class="modal-head"><div><h2>${title}</h2><p>实时生成结果 · 只读</p></div>${closeButton}</div>
+        <div class="modal-head"><div><h2>${title}</h2><p>实时生成结果 · 分组可编辑</p></div>${closeButton}</div>
         <div class="modal-body"><div class="loading-panel" style="min-height:260px"><span class="spinner"></span><p>正在生成配置并检查节点…</p></div></div>`;
       return;
     }
     const preview = request.data;
     const groups = preview.groups || [];
+    const manualCount = groups.filter((group) => group.dimension === "manual").length;
     const groupRows = groups.map((group) => `
       <details class="group-row">
         <summary><span class="group-name">${esc(group.name)}</span>${group.dimension ? `<span class="badge blue">${esc(GROUP_BY_LABELS[group.dimension] || "自定义")}</span>` : ""}<span class="badge">${esc(group.type)}</span><span class="badge">${group.nodes.length} 节点</span></summary>
-        <div class="group-nodes">${group.nodes.map((name) => `<span>${esc(name)}</span>`).join("")}</div>
+        <div class="group-nodes">${group.nodes.map((name) => `<span>${esc(name)}</span>`).join("")}${group.dimension === "manual" ? `<button class="text-btn group-remove-btn" data-action="delete-manual-group" data-name="${escAttr(group.name)}" type="button">${ICONS.trash} 移除此分组</button>` : ""}</div>
       </details>`).join("");
     const nodes = (preview.nodes || []).slice(0, 240);
     const tabs = [
@@ -2566,6 +3229,11 @@
         <div><small>策略组</small><b>${groups.length}</b></div>
       </div>
       ${preview.warnings?.length ? `<div class="preview-note">${preview.warnings.map(esc).join("<br>")}</div>` : ""}
+      ${request.groupEditor ? groupEditorPanel(request) : ""}
+      <div class="group-list-head">
+        <div><h4>策略组</h4><small>共 ${groups.length} 组${manualCount ? ` · ${manualCount} 个手动分组` : ""} · 手动分组随刷新自动更新</small></div>
+        <button class="btn btn-small btn-soft" data-action="group-add-open" type="button">${ICONS.plus} 新增分组</button>
+      </div>
       <div class="group-list">${groupRows || `<p class="form-note">暂无策略组。</p>`}</div>
       <div class="preview-node-list">
         ${nodes.length ? nodes.map((node) => `
@@ -2604,7 +3272,7 @@
           <pre class="yaml-preview"><code>${esc(request.yaml)}</code></pre>
         </div>`;
     }
-    const generatedHint = request.tab === "rules" ? "离线模拟，不修改配置" : "只读预览";
+    const generatedHint = request.tab === "rules" ? "离线模拟，不修改配置" : request.tab === "yaml" ? "只读预览" : "分组可编辑";
     modal.innerHTML = `
       <div class="modal-head">
         <div><h2>${title}</h2><p>生成于 ${esc(fmtDateTime(preview.generated_at))} · ${generatedHint}</p></div>
@@ -2853,6 +3521,120 @@
     }
     if (action === "preview-yaml-retry") {
       await loadPreviewYAML();
+      return;
+    }
+    if (action === "group-add-open") {
+      openGroupEditor();
+      return;
+    }
+    if (action === "group-add-cancel") {
+      const request = state.preview;
+      if (request?.groupEditor) {
+        request.groupEditor = null;
+        renderPreviewModal();
+      }
+      return;
+    }
+    if (action === "group-add-mode") {
+      const request = state.preview;
+      const editor = request?.groupEditor;
+      const mode = target.dataset.mode;
+      if (!request?.data || !editor || !mode || editor.mode === mode) return;
+      editor.mode = mode;
+      editor.error = "";
+      editor.query = "";
+      if (mode === "copy") {
+        const copyTarget = defaultCopyPreviewGroup(request);
+        if (!copyTarget) {
+          editor.mode = "manual";
+          editor.error = "当前没有可复制的策略组，请手动配置匹配规则。";
+        } else {
+          fillGroupEditorFromCopy(editor, copyTarget, request);
+        }
+      } else {
+        editor.copyFrom = "";
+        editor.name = "";
+        editor.type = request.data.profile?.group_type || "select";
+        editor.all = false;
+        editor.keywords = "";
+        editor.exclude = "";
+        editor.pattern = "";
+        editor.regions = new Set();
+        editor.protocols = new Set();
+        editor.sources = new Set();
+        editor.includeNodes = new Set();
+        editor.excludeNodes = new Set();
+        editor.query = "";
+      }
+      renderPreviewModal();
+      requestAnimationFrame(() => $("[data-group-keywords]", $("#modal-root"))?.focus());
+      return;
+    }
+    if (action === "group-toggle-facet") {
+      const request = state.preview;
+      const editor = request?.groupEditor;
+      const kind = target.dataset.kind;
+      const value = target.dataset.value;
+      if (!editor || !["regions", "protocols", "sources"].includes(kind) || value == null) return;
+      const selected = editor[kind];
+      if (selected.has(value)) selected.delete(value);
+      else selected.add(value);
+      target.classList.toggle("is-active", selected.has(value));
+      renderGroupEditorNodeList();
+      return;
+    }
+    if (action === "group-filter-keyword") {
+      const request = state.preview;
+      const editor = request?.groupEditor;
+      if (!editor) return;
+      const keyword = target.dataset.keyword || "";
+      editor.query = editor.query === keyword ? "" : keyword;
+      const input = $("[data-group-query]", $("#modal-root"));
+      if (input) input.value = editor.query;
+      renderGroupEditorNodeList();
+      return;
+    }
+    if (action === "group-filter-clear") {
+      const editor = state.preview?.groupEditor;
+      if (!editor) return;
+      editor.query = "";
+      const input = $("[data-group-query]", $("#modal-root"));
+      if (input) {
+        input.value = "";
+        input.focus();
+      }
+      renderGroupEditorNodeList();
+      return;
+    }
+    if (action === "group-select-matched" || action === "group-clear-matched" || action === "group-clear") {
+      const request = state.preview;
+      const editor = request?.groupEditor;
+      if (!editor) return;
+      if (action === "group-clear") {
+        editor.includeNodes.clear();
+        editor.excludeNodes.clear();
+      } else {
+        const context = groupEditorContext(editor);
+        for (const node of groupEditorFilteredNodes(request)) {
+          if (action === "group-select-matched") {
+            editor.excludeNodes.delete(node.name);
+            if (groupEditorRuleMatchesNode(node, context)) editor.includeNodes.delete(node.name);
+            else editor.includeNodes.add(node.name);
+          } else {
+            editor.includeNodes.delete(node.name);
+            if (groupEditorRuleMatchesNode(node, context)) editor.excludeNodes.add(node.name);
+          }
+        }
+      }
+      renderGroupEditorNodeList();
+      return;
+    }
+    if (action === "group-add-save") {
+      await saveGroupEditor();
+      return;
+    }
+    if (action === "delete-manual-group") {
+      await deleteManualGroup(target.dataset.name || "");
       return;
     }
     if (action === "copy-preview-yaml") {

@@ -630,6 +630,142 @@ func TestProfileStructuredGroupingPersists(t *testing.T) {
 	}
 }
 
+func TestProfileManualGroupsSurviveUnrelatedUpdates(t *testing.T) {
+	env := newTestEnv(t, "")
+	source, err := env.svc.ImportSource(FileSourceInput{FileName: "manual.yaml", Content: `proxies:
+  - name: "🇭🇰 香港 AI 01"
+    type: ss
+    server: 127.0.0.1
+    port: 443
+    cipher: aes-128-gcm
+    password: test
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := env.svc.CreateProfile(ProfileInput{
+		Name:      "manual",
+		SourceIDs: []string{source.ID},
+		OnlyAlive: boolPtr(false),
+		ManualGroups: []model.ManualGroup{
+			{Name: "AI 服务", Type: "URL-TEST", Keywords: []string{"AI", "ai", " "}, Regions: []string{"hk", "HK"}, Exclude: []string{"实验"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(profile.ManualGroups) != 1 || profile.ManualGroups[0].Name != "AI 服务" ||
+		profile.ManualGroups[0].Type != model.GroupTypeURLTest ||
+		!slices.Equal(profile.ManualGroups[0].Keywords, []string{"AI"}) ||
+		!slices.Equal(profile.ManualGroups[0].Regions, []string{"HK"}) {
+		t.Fatalf("manual_groups=%#v", profile.ManualGroups)
+	}
+
+	env.svc = mustNewService(t, env.cfg, env.dir, env.logger)
+	persisted, err := env.svc.FindProfile(profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(persisted.ManualGroups) != 1 || persisted.ManualGroups[0].Name != "AI 服务" {
+		t.Fatalf("manual groups lost after reload: %#v", persisted.ManualGroups)
+	}
+
+	// An update that predates the feature (nil manual_groups) must preserve the
+	// curated groups instead of dropping them.
+	if _, err := env.svc.UpdateProfile(profile.ID, ProfileInput{
+		Name:      "manual renamed",
+		SourceIDs: []string{source.ID},
+		OnlyAlive: boolPtr(false),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := env.svc.FindProfile(profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.ManualGroups) != 1 || reloaded.ManualGroups[0].Name != "AI 服务" {
+		t.Fatalf("manual groups lost after unrelated update: %#v", reloaded.ManualGroups)
+	}
+
+	// An explicit empty array clears them.
+	if _, err := env.svc.UpdateProfile(profile.ID, ProfileInput{
+		Name:         "manual cleared",
+		SourceIDs:    []string{source.ID},
+		OnlyAlive:    boolPtr(false),
+		ManualGroups: []model.ManualGroup{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := env.svc.FindProfile(profile.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cleared.ManualGroups) != 0 {
+		t.Fatalf("manual groups not cleared: %#v", cleared.ManualGroups)
+	}
+}
+
+func TestProfileManualGroupRefreshesAfterSourceUpdate(t *testing.T) {
+	env := newTestEnv(t, "")
+	source, err := env.svc.ImportSource(FileSourceInput{FileName: "manual.yaml", Content: `proxies:
+  - name: "🇯🇵 日本 AI 01"
+    type: ss
+    server: jp1.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: test
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := env.svc.CreateProfile(ProfileInput{
+		Name:      "manual refresh",
+		SourceIDs: []string{source.ID},
+		OnlyAlive: boolPtr(false),
+		ManualGroups: []model.ManualGroup{
+			{Name: "AI 服务", Keywords: []string{"AI"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manualGroupNodes := func() []string {
+		preview, err := env.svc.PreviewProfile(context.Background(), profile.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, group := range preview.Groups {
+			if group.Name == "AI 服务" {
+				return group.Nodes
+			}
+		}
+		return nil
+	}
+	if got := manualGroupNodes(); len(got) != 1 || got[0] != "🇯🇵 日本 AI 01" {
+		t.Fatalf("initial manual nodes=%v", got)
+	}
+	if _, err := env.svc.ReplaceSourceFile(source.ID, FileSourceInput{FileName: "manual.yaml", Content: `proxies:
+  - name: "🇯🇵 日本 AI 01"
+    type: ss
+    server: jp1.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: test
+  - name: "🇺🇸 美国 AI 02"
+    type: ss
+    server: us2.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: test
+`}); err != nil {
+		t.Fatal(err)
+	}
+	got := manualGroupNodes()
+	if len(got) != 2 || !slices.Contains(got, "🇺🇸 美国 AI 02") {
+		t.Fatalf("manual group did not refresh with source update: %v", got)
+	}
+}
+
 func TestProfileLegacyGroupModeStillAccepted(t *testing.T) {
 	env := newTestEnv(t, "")
 	source, err := env.svc.ImportSource(FileSourceInput{FileName: "legacy.yaml", Content: `proxies:

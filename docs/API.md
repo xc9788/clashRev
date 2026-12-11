@@ -429,6 +429,16 @@ curl -X POST http://127.0.0.1:8787/api/profiles \
     "custom_groups": [
       {"name": "流媒体", "pattern": "(?i)(netflix|disney|youtube)"}
     ],
+    "manual_groups": [
+      {
+        "name": "AI 与专线",
+        "type": "url-test",
+        "keywords": ["AI", "专线"],
+        "exclude": ["Netflix"],
+        "regions": ["JP", "US"],
+        "protocols": ["ss", "vmess"]
+      }
+    ],
     "only_alive": true,
     "allow_unverified": false,
     "sort": "latency",
@@ -445,6 +455,7 @@ curl -X POST http://127.0.0.1:8787/api/profiles \
 | `group_by` | `["region"]` | 分类维度，可多选且按顺序生成：`region` / `source` / `protocol`；传 `[]` 表示单节点池 |
 | `group_type` | `select` | 子组类型：`select` / `url-test` / `fallback` / `load-balance` / `smart` |
 | `custom_groups` | `[]` | 自定义覆盖组，最多 20 个。每项 `{"name":"组名","pattern":"Go RE2 正则"}`，按顺序匹配节点名，只有第一个命中的组生效；没有命中的组会跳过 |
+| `manual_groups` | `[]` | 规则驱动的可视化分组，最多 20 个，详见下方说明。省略该字段会保留已有分组，显式传 `[]` 才会清空 |
 | `group_mode` | — | 兼容旧客户端的旧字段：`region` / `region_auto` / `global`。与 `group_by` 同时出现时以 `group_by` 为准 |
 | `only_alive` | 创建时 `true` | 只输出存活节点 |
 | `allow_unverified` | `false` | 允许 UDP 未验证节点 |
@@ -454,6 +465,30 @@ curl -X POST http://127.0.0.1:8787/api/profiles \
 | `rules` | `[]` | 留空使用内置规则；MATCH 自动放末尾 |
 
 `group_type=smart` 会生成 Clash 的 `fallback` 组，但节点按健康质量评分排序；`sort=smart` 对普通组也使用同一评分。
+
+`manual_groups` 的每项结构：
+
+```json
+{
+  "name": "AI 与专线",
+  "type": "url-test",
+  "all": false,
+  "keywords": ["AI", "专线"],
+  "exclude": ["Netflix"],
+  "pattern": "(?i)(chatgpt|claude)",
+  "regions": ["JP", "US"],
+  "protocols": ["ss", "vmess"],
+  "source_ids": ["5157c2dd9202a54c"],
+  "include_nodes": ["🇯🇵 日本 AI 01"],
+  "exclude_nodes": ["🇺🇸 美国 AI 02"]
+}
+```
+
+- `all` 为 `true` 时包含全部输出节点；否则至少需要 `keywords`、`pattern`、`regions`、`protocols`、`source_ids`、`include_nodes` 中的一项。
+- 不同维度之间是“且”：例如同时填写 `regions` 和 `keywords`，节点必须属于指定地区且名称命中关键字；同一数组内是“或”。
+- `keywords` / `exclude` 为节点名称的不区分大小写子串匹配，`pattern` 为 Go RE2 正则。
+- `include_nodes` 可固定加入不满足规则的节点；`exclude_nodes` 最后生效，可排除规则命中的单个节点。
+- 分组成员在每次生成订阅（包括订阅源刷新）时重新计算，新节点满足规则会自动加入；规则定义保存在 profile 中，不会因刷新丢失。`type` 留空时跟随 `group_type`。
 
 响应：
 
