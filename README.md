@@ -2,7 +2,7 @@
 
 > 本地优先的 Clash 订阅编排器。把多个带 token 的 Clash 订阅聚合成一条稳定地址，只输出存活节点，并按国家/地区自动分组。
 
-ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换前后端。它通过库的方式内置 [mihomo](https://github.com/MetaCubeX/mihomo) 内核，不依赖 Node.js、数据库或外部转换服务。你给 ClashRev 一个或多个 Clash YAML 订阅地址，它负责拉取、缓存、真实协议检测、去重、筛选和分组，最后提供一个可以长期导入 Clash / Mihomo / Stash 的固定订阅地址；同时在 `18787` 端口提供一个可供本机或局域网使用的混合代理（控制台仍是 `8787`）。
+ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换前后端。mihomo 作为**受管外部进程**运行：ClashRev 负责下载、校验、启动、热重启和版本升级，不再把内核静态链接进自身。你给 ClashRev 一个或多个 Clash YAML 订阅地址，它负责拉取、缓存、真实协议检测、去重、筛选和分组，最后提供一个可以长期导入 Clash / Mihomo / Stash 的固定订阅地址；同时在 `18787` 端口提供一个带账号配额的可选认证混合代理（控制台仍是 `8787`）。
 
 界面、刷新策略、过期提醒、节点矩阵和 API 均为本项目原生实现。地区别名与分组命名参考了 [cutethotw/ClashRule](https://github.com/cutethotw/ClashRule) 与 [liandu2024/clash](https://github.com/liandu2024/clash) 的使用习惯。
 
@@ -19,10 +19,12 @@ ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换�
 - **按源设置拉取代理**：可为单个或批量导入的订阅地址设置 `http` / `https` / `socks5` / `socks5h` 代理，仅影响 ClashRev 拉取上游，不写入客户端配置。
 - **订阅过期跟踪**：解析 `Subscription-Userinfo` 的 `expire` 与流量信息；过期后暂停自动拉取，并允许手动强制刷新。
 - **断点续传式缓存**：使用 `ETag` / `If-Modified-Since` 条件请求；上游临时故障时保留最近一次成功快照。
-- **真实协议检测**：节点默认交给内置 mihomo 的 outbound 实现，通过真实代理请求测试 URL，验证握手、认证和出口链路，而不只是 TCP 端口可达；不支持的协议自动回退 TCP 并在结果中标注。
-- **UDP 协议可验证**：Hysteria / Hysteria2 / TUIC / WireGuard 等 TCP 探测无法判断的节点，现在可以通过内核真实测速；仅 mihomo 也不支持的协议才标记为“未验证”。
-- **本地/局域网混合代理**：内置 mihomo 以当前输出配置为节点池，默认监听 `0.0.0.0:18787`，与控制台 `8787` 是两个独立端口；浏览器、终端或局域网设备可把 HTTP/SOCKS5 代理指向它，认证可选。
-- **内核版本与 GEO 管理**：界面显示嵌入的 mihomo 版本并可检测 GitHub 新版本；GeoIP / GeoSite / ASN 文件支持状态查看、远程大小比对和在线更新，镜像地址可替换。
+- **真实协议检测**：节点默认交给外部 mihomo 的 outbound 实现，通过真实代理请求测试 URL，验证握手、认证和出口链路，而不只是 TCP 端口可达；不支持的协议自动回退 TCP 并在结果中标注。
+- **UDP 协议可验证**：Hysteria / Hysteria2 / TUIC / WireGuard 等 TCP 探测无法判断的节点，现在可以通过内核控制器真实测速；仅 mihomo 也不支持的协议才标记为“未验证”。
+- **本地/局域网混合代理**：公开端口 `18787` 由 ClashRev 网关持有，转发到仅监听回环的 mihomo `18788`；浏览器、终端或局域网设备可把 HTTP/SOCKS5 代理指向它。
+- **代理用户与配额**：支持后台添加/停用账号、设置流量配额和到期时间；认证、配额、账号变更立即生效，无需重启代理。密码只保存加盐哈希。
+- **内核热版本升级**：界面检测到新版本后可下载对应平台二进制、校验 SHA256、原子替换并重启内核；公开代理端口保持监听，升级失败自动回滚旧二进制。
+- **GEO 数据管理**：GeoIP / GeoSite / ASN 文件支持状态查看、远程大小比对和在线更新，镜像地址可替换；更新后内核热重启加载新数据。
 - **按地区分组**：按节点名称中的国旗、ISO 代码、中文/英文国家与城市名识别地区。
 - **地区组默认最快节点**：每个国家/地区内按延迟排序，组内第一个节点即客户端默认节点。
 - **节点筛选**：包含/排除正则、跨源去重、名称冲突自动重命名。
@@ -46,7 +48,7 @@ ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换�
 
 ## 快速开始
 
-要求：Go 1.22+。mihomo 依赖通过 Go module 拉取，首次构建需要网络（国内可先设置 `GOPROXY=https://goproxy.cn,direct`）；之后可复用模块缓存。Docker 构建同样需要能访问 Go module 代理。
+要求：Go 1.22+。ClashRev 自身只依赖 `gopkg.in/yaml.v3`；mihomo 在首次启动时从 GitHub Releases 下载（离线时可用 `CLASHREV_MIHOMO_BIN` 指定已有二进制）。国内构建可设置 `GOPROXY=https://goproxy.cn,direct`；下载 mihomo 也可配置镜像。
 
 ```bash
 git clone <this-repo> clashRev
@@ -111,7 +113,7 @@ docker compose pull && docker compose up -d
 
 Compose 部署时配置由 `environment:` 注入；镜像内没有 `.env`，所以自动加载 `.env` 不会影响容器。宿主机 `.env` 只用于 Compose 变量插值，并且已被 `.dockerignore` 排除，不会进入 Docker 构建上下文。
 
-Compose 默认使用名为 `clashrev-data` 的数据卷，把面板端口发布到宿主机 `8787`，并把内置 mihomo 的混合代理发布到宿主机 `18787`。这是两个独立端口：`8787` 是控制台，`18787` 是代理。需要给远程客户端提供订阅时，建议只通过反向代理暴露 `/sub/`，不要直接公开控制台。
+Compose 默认使用名为 `clashrev-data` 的数据卷，把面板端口发布到宿主机 `8787`，把代理网关发布到宿主机 `18787`。这是两个独立端口：`8787` 是控制台，`18787` 是代理；mihomo 的内部混合端口 `18788` 只监听容器回环，不对外发布。首次启动会从 GitHub Releases 下载 mihomo 到数据卷；离线环境可把已有二进制挂载进容器，并设置 `CLASHREV_MIHOMO_BIN` 指向它。
 
 ```bash
 # Compose 强制要求管理令牌；没有它不会启动
@@ -200,11 +202,12 @@ ClashRev 能做的是：
 
 ## 真实检测与本地代理
 
-ClashRev 通过库方式嵌入 mihomo，健康检测默认不再只做 TCP 握手，而是：
+ClashRev 不再在进程内解析节点，而是把节点写入外部 mihomo 配置，通过控制器 API 做真实检测：
 
-1. 把订阅里的完整节点配置交给 mihomo 的 outbound 实现解析；
-2. 通过该节点请求测试地址（默认 `http://www.gstatic.com/generate_204`，可用 `CLASHREV_CORE_TEST_URL` 修改）；
-3. 只有完整走通代理链路才记为可用，延迟为真实请求耗时。
+1. 把所有订阅节点写入内核配置；当前输出配置的节点保留原名，其他源节点使用 `__probe_` 别名；
+2. 调用 `GET /proxies/{name}/delay?url=...`，由内核对该节点发起真实代理请求；
+3. 只有完整走通代理链路才记为可用，延迟为真实请求耗时；
+4. 内核不可达或节点不在当前配置时回退 TCP。
 
 | 协议 | 检测方式 | 结果 |
 | --- | --- | --- |
@@ -219,22 +222,22 @@ ClashRev 通过库方式嵌入 mihomo，健康检测默认不再只做 TCP 握�
 
 ### 本地/局域网混合代理
 
-只要存在启用的输出配置，ClashRev 就会把该配置的节点、策略组和规则加载进内置内核：
+只要存在启用的输出配置，ClashRev 就会把该配置的节点、策略组和规则加载进外部内核：
 
 - **控制台端口**：`8787`（保持原有行为，裸机默认只监听 `127.0.0.1`）；
-- **代理端口**：`18787`，同时提供 HTTP 与 SOCKS5（Clash 的 mixed 端口）；
+- **代理端口**：`18787`，由 ClashRev 网关提供 HTTP/SOCKS5 认证与配额，再转发到 `127.0.0.1:18788` 的 mihomo；
 - 代理默认监听 `0.0.0.0:18787`，局域网设备可直接使用；
-- 浏览器/终端代理填 `http://127.0.0.1:18787`，局域网设备填 `http://<宿主机局域网IP>:18787`；
 - 默认使用第一个启用的输出配置，可用 `CLASHREV_CORE_PROFILE=<ID 或名称>` 固定；
-- **认证可选**：设置 `CLASHREV_CORE_AUTH=user:pass` 后，HTTP/SOCKS5 代理需要认证；留空则不认证；
+- **认证与配额**：在控制台“代理用户与配额”中添加账号，设置 `quota_gb` 和到期时间；账号变更、停用、配额降低会立即断开现有连接；
+- 没有托管账号且未设置 `CLASHREV_CORE_AUTH` 时，代理不要求认证；
 - 如果只想本机使用，设置 `CLASHREV_CORE_ALLOW_LAN=false`、`CLASHREV_CORE_BIND_ADDRESS=127.0.0.1`；
 - 输出订阅本身仍然由 `/sub/<token>` 提供，和本地代理互不影响。
 
-控制台和代理是两个独立监听：修改控制台端口或反向代理不会影响 `18787`，反之亦然。
+控制台和代理是两个独立监听：修改控制台端口或反向代理不会影响 `18787`，反之亦然。内核热重启/升级期间，`18787` 监听保持；已有连接可能中断，新连接在内核恢复后继续。
 
 ### 版本与 GEO 数据
 
-- **版本检测**：`GET /api/core` 与界面「本地代理内核」卡片会显示嵌入的 mihomo 模块版本；点击「检测版本」会查询 GitHub Releases。嵌入库不能热升级，检测到新版本后需要执行 `make upgrade-mihomo`、重新构建并重启。
+- **版本检测与升级**：界面显示当前外部 mihomo 版本；点击「检测版本」查询 GitHub Releases，发现新版本后点击「升级内核」下载、校验、替换并热重启。升级失败自动回滚旧二进制，无需重新编译 ClashRev。
 - **GEO 数据**：GeoIP（MMDB）、GeoSite、ASN 文件存放在 `data/mihomo/`，界面可查看文件大小与更新时间，并支持远程大小比对和在线更新。首次启动遇到 `GEOIP`/`GEOSITE` 规则且文件缺失时会自动下载。
 - 默认下载源是 `MetaCubeX/meta-rules-dat`。国内网络可通过 `CLASHREV_GEO_MMDB_URL`、`CLASHREV_GEOIP_URL`、`CLASHREV_GEOSITE_URL`、`CLASHREV_GEO_ASN_URL` 换成镜像。
 - 自动更新默认开启，每 24 小时检查一次，可用 `CLASHREV_GEO_AUTO_UPDATE=false` 关闭，或用 `CLASHREV_GEO_UPDATE_INTERVAL=6h` 调整。
@@ -316,15 +319,20 @@ socks5h://user:password@127.0.0.1:1080
 | `CLASHREV_SHUTDOWN_TIMEOUT` | `10s` | 优雅停机超时 |
 | `CLASHREV_TRUST_PROXY` | `false` | 信任 `X-Forwarded-Proto` 推断公开 URL |
 | `CLASHREV_USER_AGENT` | `clashrev/1.0` | 拉取上游时使用的默认 UA |
-| `CLASHREV_CORE_ENABLED` | `true` | 启用内置 mihomo 真实检测与本地代理 |
-| `CLASHREV_CORE_MIXED_PORT` | `18787` | 代理端口，与控制台 8787 独立 |
-| `CLASHREV_CORE_BIND_ADDRESS` | `0.0.0.0` | 代理监听地址；只本机用可改 `127.0.0.1` |
-| `CLASHREV_CORE_ALLOW_LAN` | `true` | 是否允许局域网访问代理 |
-| `CLASHREV_CORE_AUTH` | 空 | 代理认证 `user:pass`，逗号分隔多个；空为不认证 |
+| `CLASHREV_CORE_ENABLED` | `true` | 启用外部 mihomo、真实检测和代理网关 |
+| `CLASHREV_CORE_MIXED_PORT` | `18787` | 公开代理端口，与控制台 8787 独立 |
+| `CLASHREV_CORE_INTERNAL_PORT` | `18788` | mihomo 内部混合端口，仅监听回环 |
+| `CLASHREV_CORE_BIND_ADDRESS` | `0.0.0.0` | 代理网关监听地址；只本机用可改 `127.0.0.1` |
+| `CLASHREV_CORE_ALLOW_LAN` | `true` | 是否允许局域网访问代理网关 |
+| `CLASHREV_CORE_AUTH` | 空 | 可选的静态认证 `user:pass`，逗号分隔多个；托管账号优先 |
 | `CLASHREV_CORE_PROFILE` | 空 | 固定使用的输出配置 ID 或名称；空为第一个启用配置 |
 | `CLASHREV_CORE_TEST_URL` | gstatic 204 | 真实检测使用的测试地址 |
 | `CLASHREV_CORE_CONCURRENCY` | `16` | 真实检测并发，1–64 |
 | `CLASHREV_CORE_TEST_TIMEOUT` | `5s` | 单节点真实检测超时 |
+| `CLASHREV_MIHOMO_BIN` | 空 | 外部 mihomo 路径；空则使用 `data/mihomo/bin/mihomo` 并自动下载 |
+| `CLASHREV_MIHOMO_AUTO_DOWNLOAD` | `true` | 缺少二进制时自动从 GitHub Releases 下载 |
+| `CLASHREV_MIHOMO_DOWNLOAD_BASE` | GitHub Releases | 二进制下载镜像前缀 |
+| `CLASHREV_MIHOMO_UPDATE_CHECK` | `true` | 允许检测新版本 |
 | `CLASHREV_GEO_AUTO_UPDATE` | `true` | 定时更新 GEO 数据 |
 | `CLASHREV_GEO_UPDATE_INTERVAL` | `24h` | GEO 自动更新间隔，最小 1h |
 | `CLASHREV_GEO_MMDB_URL` / `CLASHREV_GEOIP_URL` / `CLASHREV_GEOSITE_URL` / `CLASHREV_GEO_ASN_URL` | 官方源 | GEO 下载镜像 |
@@ -377,9 +385,9 @@ CLASHREV_PUBLIC_BASE_URL='https://sub.example.com'
 - 节点矩阵 API 只返回协议、服务器和端口，不返回密码/UUID；完整凭据在管理端下载的 YAML、订阅输出和 `data/snapshots/` 中。
 - `/api/sources/export` 生成的备份包含订阅 URL、token、拉取代理凭据、节点密码/UUID，请像私钥一样保管，不要提交到 Git 或公开分享。
 - 控制台和代理是两个端口。控制台裸机默认只监听 `127.0.0.1:8787`；代理默认监听 `0.0.0.0:18787`，局域网设备可访问。
-- 代理认证可选。未设置 `CLASHREV_CORE_AUTH` 时，局域网内任何设备都能直接使用该代理；不需要局域网共享时，请设置 `CLASHREV_CORE_ALLOW_LAN=false`、`CLASHREV_CORE_BIND_ADDRESS=127.0.0.1`，或设置认证。
+- 代理认证可选。没有托管账号且未设置 `CLASHREV_CORE_AUTH` 时，局域网内任何设备都能直接使用该代理；不需要局域网共享时，请设置 `CLASHREV_CORE_ALLOW_LAN=false`、`CLASHREV_CORE_BIND_ADDRESS=127.0.0.1`，或在控制台添加账号。
 - ClashRev 不持久化连接日志、目标域名或流量明细，只保存订阅快照、真实检测结果和最近错误。
-- 嵌入的 mihomo 使用 GPL-3.0 许可证，本项目原代码为 MIT。分发包含 mihomo 的二进制或镜像时，需要同时满足 GPL-3.0 的源码与许可证义务；相关说明见 `THIRD_PARTY_NOTICES.md`。
+- mihomo 作为独立进程运行并使用 GPL-3.0 许可证，本项目原代码为 MIT。分发包含 mihomo 的二进制或镜像时，仍需满足 GPL-3.0 的源码与许可证义务；相关说明见 `THIRD_PARTY_NOTICES.md`。
 - 订阅端点是公开的 capability URL：知道 `/sub/<token>` 的人即可读取配置。token 为 24 字节随机值；泄露后可在界面一键轮换。
 - HTTP 访问日志会隐藏 `/sub/<token>`，且不记录查询参数。
 - 前端不引用任何 CDN，CSP 默认为同源脚本。
@@ -459,7 +467,8 @@ internal/fetch/        带条件请求的订阅拉取
 internal/parser/       Clash YAML 解析
 internal/region/       国旗/国家/城市识别
 internal/health/       探测接口与 TCP 回退
-internal/core/         嵌入式 mihomo、真实检测、本地代理、GEO/版本
+internal/core/         外部 mihomo 进程、下载/升级、真实检测、GEO
+internal/gateway/      18787 代理网关、认证、配额、热重启
 internal/doctor/       终端体检报告与 cron 入口
 internal/builder/      去重、筛选、分组、YAML 渲染
 internal/service/      调度、CRUD、订阅生成
@@ -475,9 +484,9 @@ docs/                  架构与 API 文档
 - 只接受 Clash / Mihomo YAML（含 base64 包裹的 YAML，可从 URL 或文件导入）。暂不解析 base64 节点链接列表或 `proxy-providers`。
 - 文件导入保存的是解析后的节点快照，不保留原始文件；文件源不会自动刷新，需要重新上传才能更新节点。
 - 默认做真实代理检测，但仍不测带宽、倍率和流媒体/AI 解锁；一次超时也不代表节点永久失效。
-- 内置 mihomo 使用 GPL-3.0，分发二进制或镜像时需要满足其许可证义务，见 `THIRD_PARTY_NOTICES.md`。
+- mihomo 作为独立进程运行并使用 GPL-3.0，分发二进制或镜像时仍需满足其许可证义务，见 `THIRD_PARTY_NOTICES.md`。
 - 不内置 TLS。公网部署请使用反向代理。
-- 没有多用户、权限隔离或配额。
+- 控制台仍是单用户管理；代理账号配额只针对 18787 代理，不提供控制台多租户。
 - 无法自动续期机场 token。
 - 健康检测依赖服务端能直连节点；如果节点只能通过特定网络访问，检测结果会偏悲观。
 - 健康历史保留最近 24 次样本；节点墓地保留 180 天，最多 5000 条记录；消失节点的健康详情保留 7 天。

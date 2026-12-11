@@ -53,6 +53,12 @@ func New(cfg config.Config, svc *service.Service, logger *slog.Logger, assets fs
 	mux.HandleFunc("POST /api/core/version/check", s.handleCoreVersionCheck)
 	mux.HandleFunc("POST /api/core/geo/check", s.handleCoreGeoCheck)
 	mux.HandleFunc("POST /api/core/geo/update", s.handleCoreGeoUpdate)
+	mux.HandleFunc("POST /api/core/upgrade", s.handleCoreUpgrade)
+	mux.HandleFunc("GET /api/proxy/users", s.handleProxyUsers)
+	mux.HandleFunc("POST /api/proxy/users", s.handleCreateProxyUser)
+	mux.HandleFunc("PUT /api/proxy/users/{username}", s.handleUpdateProxyUser)
+	mux.HandleFunc("DELETE /api/proxy/users/{username}", s.handleDeleteProxyUser)
+	mux.HandleFunc("POST /api/proxy/users/{username}/reset", s.handleResetProxyUser)
 	mux.HandleFunc("POST /api/sources", s.handleCreateSource)
 	mux.HandleFunc("GET /api/sources/export", s.handleExportSources)
 	mux.HandleFunc("POST /api/sources/import", s.handleImportSource)
@@ -161,6 +167,69 @@ func (s *Server) handleCoreGeoUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"core": s.svc.CoreStatus()})
+}
+
+func (s *Server) handleCoreUpgrade(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Version string `json:"version"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&input)
+	}
+	if err := s.svc.CoreUpgrade(strings.TrimSpace(input.Version)); err != nil {
+		writeError(w, http.StatusConflict, "core_upgrade", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"core": s.svc.CoreStatus()})
+}
+
+func (s *Server) handleProxyUsers(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"users": s.svc.ProxyUsers()})
+}
+
+func (s *Server) handleCreateProxyUser(w http.ResponseWriter, r *http.Request) {
+	var input service.ProxyUserInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	user, err := s.svc.CreateProxyUser(input)
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"user": user})
+}
+
+func (s *Server) handleUpdateProxyUser(w http.ResponseWriter, r *http.Request) {
+	var input service.ProxyUserInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeDecodeError(w, err)
+		return
+	}
+	user, err := s.svc.UpdateProxyUser(r.PathValue("username"), input)
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
+func (s *Server) handleDeleteProxyUser(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.DeleteProxyUser(r.PathValue("username")); err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleResetProxyUser(w http.ResponseWriter, r *http.Request) {
+	user, err := s.svc.ResetProxyUsage(r.PathValue("username"))
+	if err != nil {
+		s.writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": user})
 }
 
 func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {

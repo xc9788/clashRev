@@ -464,8 +464,23 @@ type State struct {
 	Profiles    []Profile             `json:"profiles"`
 	Health      map[string]Health     `json:"health"`
 	NodeHistory map[string]NodeRecord `json:"node_history,omitempty"`
+	ProxyUsers  []ProxyUser           `json:"proxy_users,omitempty"`
 	Events      []Event               `json:"events"`
 	UpdatedAt   time.Time             `json:"updated_at"`
+}
+
+// ProxyUser is a LAN proxy account. Passwords are stored as salted SHA-256
+// hashes; the plaintext password never reaches state.json.
+type ProxyUser struct {
+	Username     string     `json:"username"`
+	Salt         string     `json:"salt,omitempty"`
+	PasswordHash string     `json:"password_hash,omitempty"`
+	Enabled      bool       `json:"enabled"`
+	QuotaBytes   int64      `json:"quota_bytes,omitempty"`
+	UsedBytes    int64      `json:"used_bytes,omitempty"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
 // Country is a normalized region detected from a proxy display name.
@@ -619,8 +634,17 @@ type CoreStatus struct {
 	BindAddress      string     `json:"bind_address"`
 	AllowLAN         bool       `json:"allow_lan"`
 	AuthRequired     bool       `json:"auth_required"`
+	AuthUsers        int        `json:"auth_users"`
 	LocalProxy       string     `json:"local_proxy,omitempty"`
 	LANAddresses     []string   `json:"lan_addresses,omitempty"`
+	InternalPort     int        `json:"internal_port,omitempty"`
+	GatewayRunning   bool       `json:"gateway_running"`
+	GatewayAddr      string     `json:"gateway_addr,omitempty"`
+	GatewayError     string     `json:"gateway_error,omitempty"`
+	GatewayConns     int64      `json:"gateway_connections,omitempty"`
+	Upgrading        bool       `json:"upgrading"`
+	UpgradeProgress  string     `json:"upgrade_progress,omitempty"`
+	UpgradeError     string     `json:"upgrade_error,omitempty"`
 	Version          string     `json:"version,omitempty"`
 	LatestVersion    string     `json:"latest_version,omitempty"`
 	UpdateAvailable  bool       `json:"update_available"`

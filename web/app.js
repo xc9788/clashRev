@@ -533,6 +533,7 @@
       </div>
 
       ${corePanelTemplate()}
+      ${proxyUsersTemplate()}
 
       <div class="layout-2">
         <section class="panel">
@@ -588,14 +589,20 @@
       error: ["加载失败", "error"],
       disabled: ["未启用", "disabled"],
     };
-    const [label, tone] = labels[core.state] || [core.state || "未知", "pending"];
+    let [label, tone] = labels[core.state] || [core.state || "未知", "pending"];
+    if (core.running && !core.gateway_running) {
+      label = "代理未监听";
+      tone = "warn";
+    }
     const proxyPort = core.mixed_port || 18787;
+    const proxyReady = Boolean(core.running && core.gateway_running);
     const proxy = core.local_proxy || `127.0.0.1:${proxyPort}`;
     // When the panel is opened via a LAN IP (bare metal or Docker host), that
     // address is more useful than the kernel's container-side interface.
     const panelHost = window.location.hostname;
     const panelIsIP = /^[0-9.]+$/.test(panelHost) || (panelHost.includes(":") && /^[0-9a-fA-F:]+$/.test(panelHost));
-    const lan = core.allow_lan
+    const gatewayIsLAN = Boolean(core.gateway_addr) && !/^127\./.test(core.gateway_addr) && !/^\[::1\]/.test(core.gateway_addr) && !/^localhost/.test(core.gateway_addr);
+    const lan = core.allow_lan && gatewayIsLAN
       ? (panelIsIP && panelHost !== "127.0.0.1" && panelHost !== "::1"
         ? `${panelHost}:${proxyPort}`
         : ((core.lan_addresses || [])[0] || ""))
@@ -604,7 +611,7 @@
     const version = core.version && core.version !== "unknown" ? `v${core.version}` : "未知版本";
     const latest = core.latest_version ? `v${core.latest_version}` : "";
     const update = core.update_available
-      ? `<div class="core-note is-warn">发现新版本 <b>${esc(latest)}</b>。库升级需要重新编译并重启：<code>make upgrade-mihomo</code>${core.release_url ? ` · <a href="${escAttr(core.release_url)}" target="_blank" rel="noreferrer noopener">查看发布说明</a>` : ""}</div>`
+      ? `<div class="core-note is-warn">发现新版本 <b>${esc(latest)}</b>。点击“升级内核”会下载、校验并重启内核；18787 监听保持不断。${core.release_url ? ` · <a href="${escAttr(core.release_url)}" target="_blank" rel="noreferrer noopener">查看发布说明</a>` : ""}</div>`
       : core.version_error
         ? `<div class="core-note is-warn">版本检测失败：${esc(core.version_error)}</div>`
         : core.version_checked_at
@@ -627,26 +634,30 @@
             <div class="core-main">
               <span class="core-state-dot is-${tone}" aria-hidden="true"></span>
               <div>
-                <strong>${core.running ? esc(proxy) : "本地代理未监听"}</strong>
-                <p>${core.running ? `由「${esc(core.profile_name || "输出配置")}」提供节点 · 监听 ${esc(core.bind_address || "0.0.0.0")}` : esc(core.error || "创建并启用一个输出订阅后会自动加载")}</p>
-                ${core.running && lan ? `<p class="core-lan">局域网地址 <code>${esc(lan)}</code>${(core.lan_addresses || []).length > 1 ? ` 等 ${core.lan_addresses.length} 个网卡地址` : ""}</p>` : ""}
+                <strong>${proxyReady ? esc(proxy) : "代理端口未监听"}</strong>
+                <p>${proxyReady ? `由「${esc(core.profile_name || "输出配置")}」提供节点 · 监听 ${esc(core.bind_address || "0.0.0.0")}` : esc(core.gateway_error || core.error || "创建并启用一个输出订阅后会自动加载")}</p>
+                ${proxyReady && lan ? `<p class="core-lan">局域网地址 <code>${esc(lan)}</code>${(core.lan_addresses || []).length > 1 ? ` 等 ${core.lan_addresses.length} 个网卡地址` : ""}</p>` : ""}
               </div>
             </div>
             <div class="core-actions">
-              ${core.running ? `<button class="btn btn-small" data-action="copy-core" type="button">复制本机地址</button>` : ""}
-              ${core.running && lan ? `<button class="btn btn-small" data-action="copy-core-lan" data-address="${escAttr(lan)}" type="button">复制局域网地址</button>` : ""}
+              ${proxyReady ? `<button class="btn btn-small" data-action="copy-core" type="button">复制本机地址</button>` : ""}
+              ${proxyReady && lan ? `<button class="btn btn-small" data-action="copy-core-lan" data-address="${escAttr(lan)}" type="button">复制局域网地址</button>` : ""}
               <button class="btn btn-small" data-action="core-reload" type="button" ${core.enabled ? "" : "disabled"}>重新加载</button>
               <button class="btn btn-small" data-action="core-check-version" type="button" ${core.enabled ? "" : "disabled"}>检测版本</button>
+              <button class="btn btn-small btn-primary" data-action="core-upgrade" type="button" ${core.enabled && !core.upgrading ? "" : "disabled"}>${core.upgrading ? "升级中…" : "升级内核"}</button>
             </div>
           </div>
           <div class="core-meta">
             <span>mihomo <b>${esc(version)}</b></span>
             <span>代理端口 <b>${core.mixed_port || 18787}</b></span>
+            <span>内核端口 <b>${core.internal_port || 18788}</b></span>
             <span>认证 <b>${core.auth_required ? "已开启" : "未设置"}</b></span>
             <span>GEO 自动更新 <b>${core.geo_auto_update ? "已启用" : "已关闭"}</b></span>
           </div>
           ${update}
-          ${core.allow_lan && !core.auth_required && (core.lan_addresses || []).length ? `<div class="core-note is-warn">局域网代理未设置认证，同一网络内任何设备都可直接使用；如需限制，请设置 <code>CLASHREV_CORE_AUTH=user:pass</code>。</div>` : ""}
+          ${core.upgrading ? `<div class="core-note is-ok">正在升级 mihomo：${esc(core.upgrade_progress || "处理中…")}。代理端口保持监听，内核重启期间新连接可能短暂失败。</div>` : ""}
+          ${core.upgrade_error ? `<div class="core-note is-error">上次升级失败：${esc(core.upgrade_error)}</div>` : ""}
+          ${core.allow_lan && !core.auth_required && (core.lan_addresses || []).length ? `<div class="core-note is-warn">局域网代理未设置认证，同一网络内任何设备都可直接使用；如需限制，请添加代理用户。</div>` : ""}
           ${core.error ? `<div class="core-note is-error">${esc(core.error)}</div>` : ""}
           <div class="core-geo">
             <div class="core-geo-head">
@@ -659,6 +670,45 @@
             <div class="geo-list">${geoRows || `<p class="form-note">暂无 GEO 文件信息。</p>`}</div>
             ${core.geo_error ? `<div class="core-note is-warn">${esc(core.geo_error)}</div>` : ""}
           </div>
+        </div>
+      </section>`;
+  }
+
+  function proxyUsersTemplate() {
+    const users = state.data?.proxy_users || [];
+    const rows = users.map((user) => {
+      const quota = user.quota_bytes > 0
+        ? `${fmtBytes(user.used_bytes)} / ${fmtBytes(user.quota_bytes)}`
+        : `${fmtBytes(user.used_bytes)} / 不限`;
+      const status = !user.enabled ? "已停用" : (user.expires_at && new Date(user.expires_at) < new Date() ? "已过期" : "可用");
+      return `<tr>
+        <td class="mono">${esc(user.username)}</td>
+        <td>${esc(quota)}</td>
+        <td>${status === "可用" ? `<span class="badge ok">${status}</span>` : `<span class="badge warn">${status}</span>`}</td>
+        <td>${user.expires_at ? esc(fmtDateTime(user.expires_at)) : "不过期"}</td>
+        <td class="proxy-user-actions">
+          <button class="text-btn" data-action="edit-proxy-user" data-username="${escAttr(user.username)}" type="button">编辑</button>
+          <button class="text-btn" data-action="reset-proxy-user" data-username="${escAttr(user.username)}" type="button">重置流量</button>
+          <button class="text-btn is-danger" data-action="delete-proxy-user" data-username="${escAttr(user.username)}" type="button">删除</button>
+        </td>
+      </tr>`;
+    }).join("");
+    return `
+      <section class="panel proxy-users-panel">
+        <div class="panel-head">
+          <div><h3>代理用户与配额</h3><p>认证、流量配额和账号变更立即生效，无需重启代理</p></div>
+          <div class="core-actions">
+            <span class="badge ${users.length || state.data?.core?.auth_required ? "ok" : "disabled"}">${users.length ? `${users.length} 个账号` : (state.data?.core?.auth_required ? "静态认证" : "无认证")}</span>
+            <button class="btn btn-small btn-primary" data-action="add-proxy-user" type="button">${ICONS.plus} 添加用户</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          ${users.length
+            ? `<div class="node-table-wrap"><table class="node-table proxy-user-table">
+                <thead><tr><th>用户名</th><th>已用 / 配额</th><th>状态</th><th>到期</th><th></th></tr></thead>
+                <tbody>${rows}</tbody></table></div>`
+            : `<p class="form-note">当前没有托管账号，局域网代理不需要认证（除非设置了 <code>CLASHREV_CORE_AUTH</code>）。添加账号后，新连接必须使用用户名密码，并按账号统计流量、执行配额。</p>`}
+          <p class="form-note">流量配额按连接双向字节累计；配额用尽或账号停用后，现有连接会被断开。密码只保存加盐哈希。</p>
         </div>
       </section>`;
   }
@@ -1930,6 +1980,97 @@
   }
 
   /* ---------------- modal forms ---------------- */
+
+  function openProxyUserModal(user) {
+    const editing = Boolean(user);
+    const quotaGB = user?.quota_bytes ? (user.quota_bytes / (1024 ** 3)).toFixed(2) : "0";
+    const expires = user?.expires_at ? new Date(new Date(user.expires_at).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+    const html = `
+      <div class="modal-head">
+        <div><h2>${editing ? "编辑代理用户" : "添加代理用户"}</h2><p>账号用于 18787 局域网代理的 HTTP / SOCKS5 认证；保存后立即生效。</p></div>
+        <button class="icon-btn modal-close" data-action="close-modal" type="button" aria-label="关闭">${ICONS.close}</button>
+      </div>
+      <form id="proxy-user-form">
+        <div class="modal-body">
+          <div class="form-grid">
+            <label class="field"><span>用户名 *</span><input name="username" type="text" required maxlength="64" spellcheck="false" value="${escAttr(user?.username || "")}" ${editing ? "readonly" : ""}></label>
+            <label class="field"><span>密码 ${editing ? "（留空不修改）" : "*"}</span><input name="password" type="password" autocomplete="new-password" ${editing ? "" : "required"}></label>
+            <label class="field"><span>流量配额（GB）</span><input name="quota_gb" type="number" min="0" step="0.1" value="${escAttr(quotaGB)}"><small>0 表示不限流量；按双向流量累计。</small></label>
+            <label class="field"><span>到期时间（可选）</span><input name="expires_at" type="datetime-local" value="${escAttr(expires)}"><small>留空表示不过期。</small></label>
+            <div class="span-2 switch-row">
+              <div class="switch-copy"><strong>启用账号</strong><small>停用后新连接会被拒绝，现有连接会被断开。</small></div>
+              <label class="switch"><input name="enabled" type="checkbox" ${user ? (user.enabled ? "checked" : "") : "checked"}><span></span></label>
+            </div>
+          </div>
+          <p class="form-error" data-form-error></p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-action="close-modal" type="button">取消</button>
+          <button class="btn btn-primary" type="submit">${editing ? "保存修改" : "添加用户"}</button>
+        </div>
+      </form>`;
+    openModal(html);
+    const form = $("#proxy-user-form");
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const errorBox = form.querySelector("[data-form-error]");
+      errorBox.textContent = "";
+      const data = new FormData(form);
+      const expiresAt = String(data.get("expires_at") || "").trim();
+      const payload = {
+        username: String(data.get("username") || "").trim(),
+        password: String(data.get("password") || ""),
+        enabled: data.get("enabled") === "on",
+        quota_gb: Number(data.get("quota_gb") || 0),
+        expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
+      };
+      try {
+        if (editing) {
+          await api(`/api/proxy/users/${encodeURIComponent(user.username)}`, { method: "PUT", body: payload });
+        } else {
+          await api("/api/proxy/users", { method: "POST", body: payload });
+        }
+        closeModal();
+        toast(editing ? "代理用户已更新" : "代理用户已添加", "success");
+        await loadData({ silent: true });
+      } catch (error) {
+        errorBox.textContent = error.message;
+      }
+    });
+  }
+
+  async function deleteProxyUser(username) {
+    const confirmed = await confirmDialog({
+      title: "删除代理用户",
+      message: `确定删除「${username}」吗？该账号的现有连接会被断开。`,
+      confirmLabel: "删除",
+      danger: true,
+    });
+    if (!confirmed) return;
+    try {
+      await api(`/api/proxy/users/${encodeURIComponent(username)}`, { method: "DELETE" });
+      toast("代理用户已删除", "success");
+      await loadData({ silent: true });
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+
+  async function resetProxyUser(username) {
+    const confirmed = await confirmDialog({
+      title: "重置流量",
+      message: `确定把「${username}」的已用流量归零吗？`,
+      confirmLabel: "重置",
+    });
+    if (!confirmed) return;
+    try {
+      await api(`/api/proxy/users/${encodeURIComponent(username)}/reset`, { method: "POST" });
+      toast("流量统计已重置", "success");
+      await loadData({ silent: true });
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
 
   function openSourceModal(source) {
     const editing = Boolean(source);
@@ -3573,6 +3714,28 @@
     if (action === "core-update-geo") {
       await runCoreAction("/api/core/geo/update", "已开始更新 GEO 数据，完成后会自动重新加载");
       window.setTimeout(() => loadData({ silent: true }), 2000);
+      return;
+    }
+    if (action === "core-upgrade") {
+      await runCoreAction("/api/core/upgrade", "已开始升级 mihomo，完成后内核会自动重启");
+      window.setTimeout(() => loadData({ silent: true }), 2000);
+      return;
+    }
+    if (action === "add-proxy-user") {
+      openProxyUserModal(null);
+      return;
+    }
+    if (action === "edit-proxy-user") {
+      const user = (state.data?.proxy_users || []).find((item) => item.username === target.dataset.username);
+      if (user) openProxyUserModal(user);
+      return;
+    }
+    if (action === "delete-proxy-user") {
+      await deleteProxyUser(target.dataset.username);
+      return;
+    }
+    if (action === "reset-proxy-user") {
+      await resetProxyUser(target.dataset.username);
       return;
     }
     if (action === "edit-source") {

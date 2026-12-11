@@ -1,15 +1,18 @@
 version: 2
 
 updates:
-  # Keep the embedded mihomo library current. Upgrading the library requires a
-  # rebuild, so Dependabot opens a normal PR instead of changing the running
-  # process.
+  # ClashRev's only Go dependency is yaml; mihomo itself is upgraded at
+  # runtime through the console/API, not through go.mod.
   - package-ecosystem: gomod
     directory: /
     schedule:
       interval: weekly
-    allow:
-      - dependency-name: "github.com/metacubex/mihomo"
     open-pull-requests-limit: 3
     commit-message:
-      prefix: "依赖(mihomo)"
+      prefix: "依赖(go)"
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "配置(CI)"

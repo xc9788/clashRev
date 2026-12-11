@@ -103,6 +103,7 @@ curl -H "X-Admin-Token: $TOKEN" \
     "max_body_mb": 20,
     "default_rules": ["..."]
   },
+  "proxy_users": [],
   "core": {
     "enabled": true,
     "running": true,
@@ -110,11 +111,16 @@ curl -H "X-Admin-Token: $TOKEN" \
     "profile_id": "ab12cd34",
     "profile_name": "我的 Clash 订阅",
     "mixed_port": 18787,
+    "internal_port": 18788,
     "bind_address": "0.0.0.0",
     "allow_lan": true,
-    "auth_required": false,
+    "auth_required": true,
+    "auth_users": 2,
     "local_proxy": "127.0.0.1:18787",
     "lan_addresses": ["192.168.1.20:18787"],
+    "gateway_running": true,
+    "gateway_addr": "0.0.0.0:18787",
+    "upgrading": false,
     "version": "1.19.34",
     "update_available": false,
     "geo_auto_update": true,
@@ -176,7 +182,7 @@ GET /api/nodes?q=香港&status=alive&country=HK&source_id=...&limit=500
 - `GET /sub/{token}`：持有订阅 token 的客户端可读取完整 YAML。
 - 本机 `data/snapshots/<source-id>.json` 与 `data/state.json`：权限 `0600`，请按私钥级别保护。
 
-ClashRev 内置 mihomo 用于真实协议检测和本地混合代理，但不持久化目标域名、连接记录、实时流量或按节点流量明细；控制台只展示订阅拉取结果、检测结果、内核/GEO 状态和上次错误。
+ClashRev 管理外部 mihomo 进程用于真实协议检测和本地混合代理，但不持久化目标域名、连接记录、实时流量或按节点流量明细；控制台只展示订阅拉取结果、检测结果、内核/GEO 状态和上次错误。
 
 ```json
 {
@@ -235,7 +241,7 @@ GET /api/report
 
 ## 内核与 GEO
 
-内置 mihomo 的状态会随 `/api/bootstrap` 的 `core` 字段返回，也可以单独读取。
+外部 mihomo 与代理网关的状态会随 `/api/bootstrap` 的 `core` 字段返回，也可以单独读取。
 
 ### 读取状态
 
@@ -251,11 +257,16 @@ GET /api/core
     "state": "running",
     "profile_name": "我的 Clash 订阅",
     "mixed_port": 18787,
+    "internal_port": 18788,
     "bind_address": "0.0.0.0",
     "allow_lan": true,
-    "auth_required": false,
+    "auth_required": true,
+    "auth_users": 2,
     "local_proxy": "127.0.0.1:18787",
     "lan_addresses": ["192.168.1.20:18787"],
+    "gateway_running": true,
+    "gateway_addr": "0.0.0.0:18787",
+    "upgrading": false,
     "version": "1.19.34",
     "latest_version": "1.19.34",
     "update_available": false,
@@ -276,7 +287,7 @@ GET /api/core
 }
 ```
 
-代理端口 `18787` 与控制台端口 `8787` 相互独立。`local_proxy` 是回环地址，`lan_addresses` 是当前网卡可用的局域网地址；`auth_required` 表示是否设置了 `CLASHREV_CORE_AUTH`。
+代理端口 `18787` 与控制台端口 `8787` 相互独立。`local_proxy` 是回环地址，`lan_addresses` 是当前网卡可用的局域网地址；`auth_required` 表示存在托管账号或静态 `CLASHREV_CORE_AUTH`。`internal_port` 是 mihomo 仅监听回环的混合端口，`gateway_addr` 是 ClashRev 公开代理网关地址。
 
 `state` 取值：`running`、`starting`、`idle`、`no_profile`、`error`、`disabled`。`geo` 包含 `mmdb`、`geoip`、`geosite`、`asn` 四项。
 
@@ -294,12 +305,16 @@ POST /api/core/reload
 POST /api/core/version/check
 ```
 
-请求 GitHub Releases API 并写入 `latest_version` / `update_available`。嵌入库不能热升级，需要重新编译：
+请求 GitHub Releases API 并写入 `latest_version` / `update_available`。mihomo 是外部进程，可以真正热升级，不需要重新编译 ClashRev：
 
-```bash
-make upgrade-mihomo
-make build
+```http
+POST /api/core/upgrade
+Content-Type: application/json
+
+{"version": "v1.19.34"}
 ```
+
+`version` 为空时升级到最新版本。升级会下载对应平台二进制、校验 GitHub 提供的 SHA256、原子替换并重启内核；公开端口 `18787` 保持监听，失败自动回滚。升级进度通过 `/api/core` 的 `upgrading`、`upgrade_progress`、`upgrade_error` 观察。
 
 ### 检测 GEO 更新
 
@@ -316,6 +331,67 @@ POST /api/core/geo/update
 ```
 
 异步下载并校验 GeoIP / GeoSite / ASN，立即返回 `202`；`core.geo_updating` 表示进行中，完成后会自动重建内核。下载源可用 `CLASHREV_GEO_MMDB_URL`、`CLASHREV_GEOIP_URL`、`CLASHREV_GEOSITE_URL`、`CLASHREV_GEO_ASN_URL` 覆盖。
+
+## 代理用户与配额
+
+代理账号用于 `18787` 的 HTTP / SOCKS5 认证。所有接口都需要管理权限。账号、密码、配额、启停和到期时间变更后，新连接立即生效，现有连接会被断开。
+
+### 列表
+
+```http
+GET /api/proxy/users
+```
+
+```json
+{
+  "users": [
+    {
+      "username": "alice",
+      "enabled": true,
+      "quota_bytes": 10737418240,
+      "used_bytes": 1048576,
+      "remaining_bytes": 10736369664,
+      "expires_at": "2027-01-01T00:00:00Z",
+      "created_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-01-01T00:00:00Z"
+    }
+  ]
+}
+```
+
+### 创建
+
+```http
+POST /api/proxy/users
+Content-Type: application/json
+
+{
+  "username": "alice",
+  "password": "change-me",
+  "enabled": true,
+  "quota_gb": 10,
+  "expires_at": "2027-01-01T00:00:00Z"
+}
+```
+
+`quota_gb` 为 `0` 表示不限流量；`expires_at` 可为 `null`。密码只保存为加盐 SHA-256 哈希。
+
+### 修改
+
+```http
+PUT /api/proxy/users/alice
+```
+
+字段同创建；`password` 留空表示不修改密码，`quota_gb` 可调整配额，`enabled` 控制启停。
+
+### 删除 / 重置流量
+
+```http
+DELETE /api/proxy/users/alice
+POST /api/proxy/users/alice/reset
+```
+
+删除会立即断开该账号现有连接；重置只清零已用流量，不改变配额。
 
 ## 订阅源
 

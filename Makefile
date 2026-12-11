@@ -33,13 +33,12 @@ run:
 docker:
 	docker build -t $(APP):$(VERSION) .
 
-# The mihomo core is embedded at compile time. Upgrading is a source change
-# followed by a rebuild/restart; there is no safe hot swap of the library.
+# mihomo is an external process managed at runtime by ClashRev. Use the
+# console button or POST /api/core/upgrade; no rebuild is required.
 upgrade-mihomo:
-	$(GO) get github.com/metacubex/mihomo@latest
-	$(GO) mod tidy
-	@echo "mihomo: $$($(GO) list -m -f '{{.Version}}' github.com/metacubex/mihomo)"
-	@echo "rebuild with: make build && restart ClashRev"
+	@echo "mihomo 是运行时管理的独立进程。"
+	@echo "请在控制台点击“升级内核”，或调用 POST /api/core/upgrade。"
+	@echo "二进制位置：CLASHREV_DATA_DIR/mihomo/bin/mihomo"
 
 clean:
 	rm -rf bin coverage.out

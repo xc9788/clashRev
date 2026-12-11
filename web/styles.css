@@ -1304,3 +1304,8 @@ details.advanced[open] summary { margin-bottom: 12px; }
 .method-tag { display: inline-block; margin-left: 5px; padding: 1px 4px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted-2); font-size: 8px; font-weight: 400; vertical-align: 1px; }
 .core-lan { margin-top: 5px !important; color: var(--mint) !important; }
 .core-lan code { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 10.5px; }
+.proxy-users-panel { margin-top: 14px; }
+.proxy-user-table td { vertical-align: middle; }
+.proxy-user-actions { white-space: nowrap; text-align: right; }
+.proxy-user-actions .text-btn { margin-left: 8px; }
+.text-btn.is-danger { color: var(--red); }
