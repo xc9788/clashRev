@@ -680,3 +680,29 @@ POST /api/health/check
 ```
 
 立即返回 `{"queued": N}`，后台执行强制检测。
+
+## 流式健康检测（当前筛选）
+
+```http
+POST /api/health/check/stream
+Content-Type: application/json
+Accept: application/x-ndjson
+```
+
+请求体与 `/api/nodes` 的筛选字段一致，均可省略：
+
+```json
+{"source_id": "", "country": "HK", "status": "alive", "q": "香港"}
+```
+
+服务端立即返回 `application/x-ndjson`，每个探测结果一行：
+
+```json
+{"type":"start","total":42,"pending":42}
+{"type":"progress","total":42,"completed":1,"alive":1,"dead":0,"unverified":0,"pending":41,"node":{"fingerprint":"...","name":"🇭🇰 香港 01","country":{"code":"HK","name":"香港","flag":"🇭🇰"},"status":"alive","latency_ms":38}}
+{"type":"done","total":42,"completed":42,"alive":40,"dead":1,"unverified":1,"pending":0,"cancelled":false}
+```
+
+- 结果按完成顺序推送；空筛选表示全部节点，带筛选表示只检测当前筛选命中的节点。
+- 检测复用服务端并发探测池，并在每批结果后持久化，客户端断开时停止并保留已完成结果。
+- `type` 可能是 `start`、`progress`、`done` 或 `error`；`done.cancelled=true` 表示客户端取消或超时。

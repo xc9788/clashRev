@@ -5,6 +5,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"clashrev/internal/model"
 )
 
 func TestCheckTCPAndUDPOnly(t *testing.T) {
@@ -61,5 +63,38 @@ func TestCheckCancelled(t *testing.T) {
 	results := checker.Check(ctx, []Candidate{{Fingerprint: "x", Type: "ss", Server: "192.0.2.1", Port: 443}})
 	if len(results) != 0 {
 		t.Fatalf("cancelled results=%#v", results)
+	}
+}
+
+func TestCheckEachReportsCompletion(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	port := listener.Addr().(*net.TCPAddr).Port
+	checker := New(400*time.Millisecond, 2)
+	candidates := []Candidate{
+		{Fingerprint: "a", Type: "socks5", Server: "127.0.0.1", Port: port},
+		{Fingerprint: "b", Type: "hysteria2", Server: "127.0.0.1", Port: 443},
+	}
+	seen := make(map[string]model.Health)
+	results := checker.CheckEach(context.Background(), candidates, func(candidate Candidate, result model.Health) {
+		seen[candidate.Fingerprint] = result
+	})
+	if len(results) != 2 || len(seen) != 2 {
+		t.Fatalf("results=%d callbacks=%d", len(results), len(seen))
+	}
+	if !seen["a"].Alive || !seen["b"].Unverified {
+		t.Fatalf("callbacks=%#v", seen)
 	}
 }

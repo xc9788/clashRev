@@ -460,6 +460,7 @@ type NodeSummary struct {
 	Name        string     `json:"name"`
 	SourceID    string     `json:"source_id"`
 	SourceName  string     `json:"source_name"`
+	Fingerprint string     `json:"fingerprint,omitempty"`
 	Type        string     `json:"type"`
 	Server      string     `json:"server"`
 	Port        int        `json:"port"`
