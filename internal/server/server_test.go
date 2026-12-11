@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -79,6 +80,14 @@ func TestHTTPAuthStaticAndSubscription(t *testing.T) {
 	if response, err = http.Get(httpServer.URL + "/healthz"); err != nil || response.StatusCode != 200 {
 		t.Fatalf("healthz: %v %v", err, response)
 	} else {
+		response.Body.Close()
+	}
+	if response, err = http.Get(httpServer.URL + "/worldCountries.json"); err != nil || response.StatusCode != 200 {
+		t.Fatalf("world map: %v %v", err, response)
+	} else {
+		if !strings.HasPrefix(response.Header.Get("Content-Type"), "application/json") {
+			t.Fatalf("world map content-type=%q", response.Header.Get("Content-Type"))
+		}
 		response.Body.Close()
 	}
 
@@ -339,6 +348,53 @@ func TestHTTPAuthStaticAndSubscription(t *testing.T) {
 	response.Body.Close()
 	if response.StatusCode != http.StatusBadRequest {
 		t.Fatalf("empty simulate status=%d", response.StatusCode)
+	}
+
+	// Streaming health checks return NDJSON progress for the current filter.
+	streamBody := `{"country":"HK"}`
+	request, _ = http.NewRequest(http.MethodPost, httpServer.URL+"/api/health/check/stream", strings.NewReader(streamBody))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Admin-Token", "top-secret")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		t.Fatalf("stream status=%d body=%s", response.StatusCode, data)
+	}
+	if !strings.HasPrefix(response.Header.Get("Content-Type"), "application/x-ndjson") {
+		t.Fatalf("stream content-type=%q", response.Header.Get("Content-Type"))
+	}
+	var streamEvents []service.CheckStreamEvent
+	scanner := bufio.NewScanner(response.Body)
+	for scanner.Scan() {
+		var event service.CheckStreamEvent
+		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+			t.Fatalf("stream line=%q err=%v", scanner.Text(), err)
+		}
+		streamEvents = append(streamEvents, event)
+	}
+	response.Body.Close()
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(streamEvents) < 3 || streamEvents[0].Type != "start" || streamEvents[len(streamEvents)-1].Type != "done" {
+		t.Fatalf("stream events=%#v", streamEvents)
+	}
+	progressCount := 0
+	for _, event := range streamEvents {
+		if event.Type == "progress" {
+			progressCount++
+			if event.Node == nil || event.Node.Country.Code != "HK" {
+				t.Fatalf("stream progress=%#v", event)
+			}
+		}
+	}
+	done := streamEvents[len(streamEvents)-1]
+	if progressCount == 0 || done.Completed != done.Total || done.Total != 2 {
+		t.Fatalf("stream progress-count=%d done=%#v", progressCount, done)
 	}
 
 	// Lucky-node API and the temporary public subscription.

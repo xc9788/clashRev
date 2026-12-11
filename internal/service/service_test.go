@@ -1096,3 +1096,49 @@ func TestProfileSmartOptionsPersist(t *testing.T) {
 		t.Fatalf("profile=%#v", profile)
 	}
 }
+
+func TestCheckFilterStreamEmitsProgressAndPersists(t *testing.T) {
+	env := newTestEnv(t, "")
+	port := env.liveProxy(t)
+	content := fmt.Sprintf(`proxies:
+  - name: "🇭🇰 香港 01"
+    type: socks5
+    server: 127.0.0.1
+    port: %d
+  - name: "🇯🇵 日本 01"
+    type: socks5
+    server: 127.0.0.1
+    port: %d
+`, port, port)
+	if _, err := env.svc.ImportSource(FileSourceInput{Name: "stream", FileName: "stream.yaml", Content: content}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var events []CheckStreamEvent
+	count, err := env.svc.CheckFilterStream(ctx, NodeFilter{Country: "HK"}, func(event CheckStreamEvent) {
+		events = append(events, event)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("count=%d events=%#v", count, events)
+	}
+	if len(events) != 3 || events[0].Type != "start" || events[1].Type != "progress" || events[2].Type != "done" {
+		t.Fatalf("events=%#v", events)
+	}
+	progress := events[1]
+	if progress.Node == nil || progress.Node.Country.Code != "HK" || progress.Node.Status != "alive" {
+		t.Fatalf("progress=%#v", progress)
+	}
+	if events[2].Alive != 1 || events[2].Completed != 1 {
+		t.Fatalf("done=%#v", events[2])
+	}
+	env.svc.mu.RLock()
+	record := env.svc.state.Health[progress.Node.Fingerprint]
+	env.svc.mu.RUnlock()
+	if !record.Alive || record.LatencyMS <= 0 {
+		t.Fatalf("health=%#v", record)
+	}
+}

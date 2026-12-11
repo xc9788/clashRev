@@ -28,7 +28,7 @@ ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换�
 - **智能选路**：支持 `sort: smart` 和 `group_type: smart`，按稳定性与延迟综合评分排序；智能组底层使用 fallback，第一项优先、失效后自动落到下一项。
 - **体检报告 / 机场排行榜**：按存活率、稳定性、中位延迟、新鲜度和失败次数给每个订阅源打分，生成综合评分、地区分布和可行动提醒。
 - **节点墓地与换血追踪**：记录从订阅中消失的节点、首次/最后出现时间、最后延迟和存活天数，并统计近 7 天新增/消失数量。
-- **世界地图雷达**：节点健康页按国家/地区在 SVG 世界地图上打点，颜色表示平均延迟，点击地区可筛选节点，纯前端无外部依赖。
+- **世界地图雷达**：离线内置 Natural Earth 110m 176 国矢量轮廓（`web/worldCountries.json`，已处理 180° 国际日期变更线防拉丝），按国家/地区聚合全部物理节点，以平均延迟着色并绘制呼吸脉冲光点；支持悬浮统计、点击国家/光点/胶囊即时筛选、订阅源与健康状态筛选、多维排序，以及「重新检测全部 / 检测当前筛选」的流式并发检测；雷达原生适配浅色/深色主题。
 - **今日幸运节点**：每天按本地时区从可用节点中确定性抽取一个，生成独立的 `/sub/<token>/lucky` 临时订阅。
 - **终端体检**：`clashrev doctor` 不需要启动 HTTP 服务，输出彩色体检报告；支持 `-json` 和 `-strict`，适合放进 crontab。
 - **可组合分组维度**：按国家/地区、订阅来源、节点协议任意组合，每个维度独立生成策略组；组内可选 `select` / `url-test` / `fallback` / `load-balance` / `smart`。
@@ -359,6 +359,7 @@ CLASHREV_PUBLIC_BASE_URL='https://sub.example.com'
 | `POST` | `/api/sources/{id}/check` | 检测一个源的节点 |
 | `POST` | `/api/sources/refresh-all` | 后台刷新全部源 |
 | `POST` | `/api/health/check` | 后台检测全部节点 |
+| `POST` | `/api/health/check/stream` | 按筛选条件流式并发检测节点（NDJSON 进度） |
 | `POST` | `/api/profiles` | 创建输出订阅 |
 | `PUT` | `/api/profiles/{id}` | 修改输出订阅 |
 | `DELETE` | `/api/profiles/{id}` | 删除输出订阅 |
@@ -416,6 +417,8 @@ internal/builder/      去重、筛选、分组、YAML 渲染
 internal/service/      调度、CRUD、订阅生成
 internal/server/       HTTP API、鉴权、静态资源
 web/                   嵌入式前端（无构建步骤）
+  generate-world-map.mjs  Natural Earth 110m → worldCountries.json 生成脚本
+  worldCountries.json     离线内置的 176 国矢量轮廓
 docs/                  架构与 API 文档
 ```
 
@@ -435,7 +438,7 @@ docs/                  架构与 API 文档
 - [cutethotw/ClashRule](https://github.com/cutethotw/ClashRule)：分流规则与策略组使用方式参考。
 - [liandu2024/clash](https://github.com/liandu2024/clash)：地区命名、自动组与配置组织方式参考。
 - [gopkg.in/yaml.v3](https://gopkg.in/yaml.v3)：YAML 解析与渲染。
-- [Natural Earth](https://www.naturalearthdata.com/)：世界地图轮廓数据（公有领域，110m land）。
+- [Natural Earth](https://www.naturalearthdata.com/)：世界地图轮廓数据（公有领域，110m Admin 0 Countries，生成后离线内置）。
 
 本项目为独立实现，未复制上述仓库的代码。
 

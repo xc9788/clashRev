@@ -59,6 +59,7 @@ func New(cfg config.Config, svc *service.Service, logger *slog.Logger, assets fs
 	mux.HandleFunc("POST /api/sources/{id}/check", s.handleCheckSource)
 	mux.HandleFunc("POST /api/sources/refresh-all", s.handleRefreshAll)
 	mux.HandleFunc("POST /api/health/check", s.handleCheckAll)
+	mux.HandleFunc("POST /api/health/check/stream", s.handleCheckStream)
 	mux.HandleFunc("POST /api/profiles", s.handleCreateProfile)
 	mux.HandleFunc("PUT /api/profiles/{id}", s.handleUpdateProfile)
 	mux.HandleFunc("DELETE /api/profiles/{id}", s.handleDeleteProfile)
@@ -255,6 +256,48 @@ func (s *Server) handleCheckSource(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRefreshAll(w http.ResponseWriter, r *http.Request) {
 	count := s.svc.TriggerRefreshAll(context.Background())
 	writeJSON(w, http.StatusAccepted, map[string]any{"queued": count})
+}
+
+func (s *Server) handleCheckStream(w http.ResponseWriter, r *http.Request) {
+	var filter service.NodeFilter
+	if r.ContentLength != 0 {
+		if err := decodeJSON(w, r, &filter); err != nil {
+			writeDecodeError(w, err)
+			return
+		}
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming_unsupported", "当前服务器不支持流式响应")
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	// A large filtered check can legitimately outlive the server-wide write
+	// timeout. Extend only this streaming response.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute))
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	encoder := json.NewEncoder(w)
+	var writeErr error
+	emit := func(event service.CheckStreamEvent) {
+		if writeErr != nil {
+			return
+		}
+		if err := encoder.Encode(event); err != nil {
+			writeErr = err
+			cancel()
+			return
+		}
+		flusher.Flush()
+	}
+	if _, err := s.svc.CheckFilterStream(ctx, filter, emit); err != nil && writeErr == nil && ctx.Err() == nil {
+		emit(service.CheckStreamEvent{Type: "error", Error: err.Error()})
+	}
 }
 
 func (s *Server) handleCheckAll(w http.ResponseWriter, r *http.Request) {
@@ -506,6 +549,8 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/svg+xml")
 	case strings.HasSuffix(name, ".png"):
 		w.Header().Set("Content-Type", "image/png")
+	case strings.HasSuffix(name, ".json"):
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	default:
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
@@ -597,6 +642,16 @@ func (r *statusRecorder) Write(data []byte) (int, error) {
 	r.bytes += n
 	return n, err
 }
+
+// Flush keeps streaming handlers working through the logging wrapper.
+func (r *statusRecorder) Flush() {
+	if flusher, ok := r.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+// Unwrap allows http.NewResponseController to reach the underlying writer.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (s *Server) writeServiceError(w http.ResponseWriter, err error) {
 	switch {

@@ -45,6 +45,14 @@ func New(timeout time.Duration, concurrency int) *Checker {
 // Check probes all candidates, returning results by fingerprint. The returned
 // map may be partial when ctx is cancelled or times out.
 func (c *Checker) Check(ctx context.Context, candidates []Candidate) map[string]model.Health {
+	return c.CheckEach(ctx, candidates, nil)
+}
+
+// CheckEach is Check with a completion callback. Callbacks run on the caller's
+// goroutine in completion order, so stream encoders and state writers do not
+// need an additional serialization mutex. A nil callback behaves exactly like
+// Check.
+func (c *Checker) CheckEach(ctx context.Context, candidates []Candidate, onResult func(Candidate, model.Health)) map[string]model.Health {
 	results := make(map[string]model.Health, len(candidates))
 	if len(candidates) == 0 {
 		return results
@@ -54,8 +62,8 @@ func (c *Checker) Check(ctx context.Context, candidates []Candidate) map[string]
 		workerCount = len(candidates)
 	}
 	type outcome struct {
-		fingerprint string
-		health      model.Health
+		candidate Candidate
+		health    model.Health
 	}
 	jobs := make(chan Candidate)
 	outcomes := make(chan outcome, len(candidates))
@@ -67,7 +75,7 @@ func (c *Checker) Check(ctx context.Context, candidates []Candidate) map[string]
 			for candidate := range jobs {
 				h, ok := c.probe(ctx, candidate)
 				if ok {
-					outcomes <- outcome{fingerprint: candidate.Fingerprint, health: h}
+					outcomes <- outcome{candidate: candidate, health: h}
 				}
 			}
 		}()
@@ -87,7 +95,10 @@ func (c *Checker) Check(ctx context.Context, candidates []Candidate) map[string]
 		close(outcomes)
 	}()
 	for out := range outcomes {
-		results[out.fingerprint] = out.health
+		results[out.candidate.Fingerprint] = out.health
+		if onResult != nil {
+			onResult(out.candidate, out.health)
+		}
 	}
 	return results
 }

@@ -163,18 +163,19 @@ func SummarizeNode(node model.Node) model.NodeSummary {
 	server, _ := node.Proxy["server"].(string)
 	port, _ := node.Proxy["port"].(int)
 	summary := model.NodeSummary{
-		Name:       node.Name,
-		SourceID:   node.SourceID,
-		SourceName: node.SourceName,
-		Type:       typ,
-		Server:     server,
-		Port:       port,
-		Country:    node.Country,
-		Alive:      node.Health.Alive,
-		Unverified: node.Health.Unverified,
-		LatencyMS:  node.Health.LatencyMS,
-		CheckedAt:  node.Health.CheckedAt,
-		Error:      node.Health.Error,
+		Name:        node.Name,
+		SourceID:    node.SourceID,
+		SourceName:  node.SourceName,
+		Fingerprint: node.Fingerprint,
+		Type:        typ,
+		Server:      server,
+		Port:        port,
+		Country:     node.Country,
+		Alive:       node.Health.Alive,
+		Unverified:  node.Health.Unverified,
+		LatencyMS:   node.Health.LatencyMS,
+		CheckedAt:   node.Health.CheckedAt,
+		Error:       node.Health.Error,
 	}
 	applyNodeQuality(&summary, node.Health)
 	return summary

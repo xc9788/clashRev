@@ -33,7 +33,22 @@
     QA: [25.4, 51.2], KW: [29.3, 47.5], OM: [21.5, 55.9], JO: [30.6, 36.2],
     CO: [4.6, -74.3], PE: [-9.2, -75.0], VE: [6.4, -66.6], EC: [-1.8, -78.2],
     UY: [-32.5, -55.8], PY: [-23.4, -58.4], BO: [-16.3, -63.6], CR: [9.7, -83.8],
-    PA: [8.5, -80.8], PR: [18.2, -66.6],
+    PA: [8.5, -80.8], PR: [18.2, -66.6], MT: [35.9, 14.4],
+    BH: [26.0, 50.6], MV: [3.2, 73.2], MU: [-20.2, 57.5], SC: [-4.6, 55.5],
+    BB: [13.2, -59.5], TT: [10.7, -61.2], BS: [25.0, -77.4], BZ: [17.2, -88.5],
+    NI: [12.9, -85.2], SV: [13.8, -88.9], GT: [15.8, -90.2], HN: [14.8, -86.2],
+    DO: [18.7, -70.2], HT: [19.0, -72.3], JM: [18.1, -77.3], CU: [21.5, -79.5],
+    GY: [4.9, -58.9], SR: [4.1, -56.0], LB: [33.9, 35.9], CY: [35.1, 33.4],
+    IS: [64.9, -19.0], EE: [58.6, 25.0], LV: [56.9, 24.6], LT: [55.2, 23.9],
+    SK: [48.7, 19.7], SI: [46.2, 14.8], HR: [45.1, 15.2], RS: [44.0, 21.0],
+    BG: [42.7, 25.5], GE: [42.3, 43.4], AM: [40.1, 45.0], AZ: [40.1, 47.6],
+    MD: [47.4, 28.4], BY: [53.7, 27.9], UA: [48.4, 31.2], KZ: [48.0, 66.9],
+    UZ: [41.4, 64.6], KG: [41.2, 74.8], TJ: [38.9, 71.3], TM: [38.9, 59.6],
+    AF: [33.9, 67.7], NP: [28.4, 84.1], BT: [27.5, 90.4], BD: [23.7, 90.4],
+    LK: [7.9, 80.8], MM: [21.9, 95.9], LA: [19.9, 102.5], KH: [12.6, 104.9],
+    BN: [4.5, 114.7], TL: [-8.8, 125.9], PG: [-6.3, 143.9], FJ: [-17.8, 178.0],
+    SB: [-9.6, 160.2], VU: [-15.4, 166.9], NC: [-21.3, 165.5], GU: [13.4, 144.8],
+    MO: [22.2, 113.5], HK: [22.3, 114.2], SG: [1.35, 103.8],
   };
 
   // Natural Earth 110m land silhouette (public domain), simplified to the
@@ -97,6 +112,30 @@
     "load-balance": "负载均衡",
   };
 
+  const RADAR_THEMES = ["dark", "light", "auto"];
+  const RADAR_THEME_LABELS = { auto: "自动", light: "浅色", dark: "深色" };
+  const SORT_OPTIONS = [
+    ["smart", "综合推荐"],
+    ["latency", "延迟"],
+    ["name", "节点名称"],
+    ["country", "国家/地区"],
+    ["source", "订阅来源"],
+    ["quality", "成功率"],
+    ["checked", "最近检测"],
+    ["status", "健康状态"],
+  ];
+  const SORT_DEFAULT_DIR = {
+    smart: "asc", latency: "asc", name: "asc", country: "asc",
+    source: "asc", quality: "desc", checked: "desc", status: "asc",
+  };
+  const LATENCY_BANDS = {
+    fast: { label: "≤120ms", color: "#5fffe0" },
+    mid: { label: "≤300ms", color: "#47c9ff" },
+    slow: { label: "≤600ms", color: "#ffcf66" },
+    bad: { label: ">600ms / 不可用", color: "#ff6f91" },
+    pending: { label: "待检测", color: "#9aa7b8" },
+  };
+
   const ICONS = {
     plus: `<svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>`,
     refresh: `<svg class="icon" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.7"/><path d="M20 4v7h-7"/></svg>`,
@@ -117,6 +156,9 @@
     play: `<svg class="icon" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></svg>`,
     shield: `<svg class="icon" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 3 8.4 7 10 4-1.6 7-5.4 7-10V6z"/><path d="m9 12 2 2 4-4"/></svg>`,
     sparkles: `<svg class="icon" viewBox="0 0 24 24"><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="m18 14 .8 2.2L21 17l-2.2.8L18 20l-.8-2.2L15 17l2.2-.8z"/></svg>`,
+    sun: `<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>`,
+    moon: `<svg class="icon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z"/></svg>`,
+    auto: `<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none"/></svg>`,
   };
 
   const state = {
@@ -131,7 +173,22 @@
     nodesLoading: false,
     countryLoading: false,
     nodesSeq: 0,
-    nodeFilter: { q: "", source_id: "", country: "", status: "", limit: 500 },
+    nodeFilter: { q: "", source_id: "", country: "", status: "", sort: "smart", dir: "asc", limit: 500 },
+    worldGeo: null,
+    worldGeoIndex: null,
+    worldGeoLoading: false,
+    worldGeoError: "",
+    countryAggCache: null,
+    countryAggVersion: 0,
+    radarTheme: (() => {
+      try {
+        const stored = localStorage.getItem("clashrev_radar_theme") || "dark";
+        return RADAR_THEMES.includes(stored) ? stored : "dark";
+      } catch {
+        return "dark";
+      }
+    })(),
+    healthRun: null,
     searchTimer: null,
     pollTimer: null,
     refreshingAll: false,
@@ -239,8 +296,10 @@
       const button = event.target.closest("[data-health-status]");
       if (!button) return;
       state.nodeFilter.status = button.dataset.healthStatus || "";
+      state.nodeFilter.limit = 500;
       $$("[data-health-status]").forEach((item) => item.classList.toggle("is-active", item === button));
-      loadNodes();
+      renderHealthResults();
+      applyMapFilterState();
     });
     window.addEventListener("hashchange", () => {
       const tab = location.hash.replace(/^#/, "");
@@ -257,12 +316,12 @@
       }
       if (event.target.matches("[data-health-search]")) {
         state.nodeFilter.q = event.target.value;
+        state.nodeFilter.limit = 500;
         clearTimeout(state.searchTimer);
-        state.searchTimer = window.setTimeout(loadNodes, 280);
-      }
-      if (event.target.matches("[data-health-status]")) {
-        state.nodeFilter.status = event.target.value;
-        loadNodes();
+        state.searchTimer = window.setTimeout(() => {
+          renderHealthResults();
+          applyMapFilterState();
+        }, 120);
       }
     });
     document.addEventListener("change", (event) => {
@@ -271,7 +330,15 @@
       }
       if (event.target.matches("[data-health-source]")) {
         state.nodeFilter.source_id = event.target.value;
-        loadNodes();
+        state.nodeFilter.limit = 500;
+        renderHealthResults();
+        applyMapFilterState();
+      }
+      if (event.target.matches("[data-health-sort]")) {
+        const [sort, dir] = String(event.target.value || "smart:asc").split(":");
+        state.nodeFilter.sort = sort;
+        state.nodeFilter.dir = dir || SORT_DEFAULT_DIR[sort] || "asc";
+        renderHealthResults();
       }
     });
   }
@@ -827,208 +894,45 @@
       </section>`;
   }
 
+  /* NodeHealthView: national health radar. geoNodes helpers below own country
+     aggregation, projections, latency bands and radar filtering. This build has
+     no React/TypeScript toolchain, so the component stays in the embedded app. */
   function healthTemplate() {
     const sources = state.data.sources;
     const filter = state.nodeFilter;
+    const filteredCount = filteredNodeList().length;
     const statusButtons = [
       ["", "全部"], ["alive", "可用"], ["dead", "不可用"], ["unverified", "未验证"], ["pending", "待检测"],
     ].map(([value, label]) => `<button class="${filter.status === value ? "is-active" : ""}" data-health-status="${value}" type="button">${label}</button>`).join("");
+    const sortValue = `${filter.sort}:${filter.dir}`;
     return `
-      <div class="section-head">
-        <div><h2>节点健康</h2><p>对拉取到的所有节点执行 TCP 可达性检测。UDP-only 协议会被标记为“未验证”。</p></div>
-        <button class="btn btn-primary" data-action="check-all" type="button">${ICONS.pulse} 重新检测全部</button>
+      <div class="section-head health-section-head">
+        <div><h2>节点健康</h2><p>国家级世界地图雷达：按国家/地区聚合全部物理节点，颜色表示平均延迟；点击国家轮廓、雷达光点或底部胶囊即可筛选。</p></div>
+        <div class="health-head-actions">
+          <button class="btn btn-soft" data-action="check-filtered" type="button" ${filteredCount ? "" : "disabled"}>${ICONS.pulse} 检测当前筛选 <span class="btn-count" id="health-filter-count">${filteredCount}</span></button>
+          <button class="btn btn-primary" data-action="check-all" type="button">${ICONS.refresh} 重新检测全部</button>
+        </div>
       </div>
       <div class="health-toolbar">
         <label class="search">
           ${ICONS.search}
-          <input type="text" data-health-search placeholder="搜索节点、服务器、来源或协议" value="${esc(filter.q)}" autocomplete="off">
+          <input type="text" data-health-search placeholder="搜索节点、服务器、来源、协议或国家" value="${esc(filter.q)}" autocomplete="off">
         </label>
         <select data-health-source aria-label="按订阅源筛选">
           <option value="">全部订阅源</option>
           ${sources.map((source) => `<option value="${esc(source.id)}" ${filter.source_id === source.id ? "selected" : ""}>${esc(source.name)}</option>`).join("")}
         </select>
         <div class="segmented" role="group" aria-label="按状态筛选">${statusButtons}</div>
+        <select data-health-sort aria-label="节点排序">
+          ${SORT_OPTIONS.map(([value, label]) => {
+            const [sort, dir] = sortValue.split(":");
+            const selected = sort === value;
+            return `<option value="${value}" ${selected ? "selected" : ""}>${label}${selected && dir !== (SORT_DEFAULT_DIR[value] || "asc") ? (dir === "asc" ? " ↑" : " ↓") : ""}</option>`;
+          }).join("")}
+        </select>
       </div>
+      <div id="health-run">${healthRunTemplate()}</div>
       <div id="health-dynamic">${healthDynamicTemplate()}</div>`;
-  }
-
-  function renderHealthDynamic() {
-    const target = $("#health-dynamic");
-    if (target) target.innerHTML = healthDynamicTemplate();
-  }
-
-  function holoProjection(lat, lon) {
-    return { x: ((lon + 180) / 360) * 1000, y: ((90 - lat) / 180) * 500 };
-  }
-
-  function holoCurve(a, b) {
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const length = Math.max(1, Math.hypot(dx, dy));
-    const bend = Math.min(90, length * 0.22);
-    const midX = (a.x + b.x) / 2;
-    const midY = (a.y + b.y) / 2;
-    const controlX = midX - (dy / length) * bend * 0.28;
-    const controlY = midY + (dx / length) * bend * 0.28 - bend;
-    return `M${a.x.toFixed(1)} ${a.y.toFixed(1)}Q${controlX.toFixed(1)} ${controlY.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
-  }
-
-  function holoPairs(points, neighbors) {
-    const pairs = [];
-    const seen = new Set();
-    points.forEach((point, index) => {
-      const ranked = points
-        .map((candidate, other) => ({ other, distance: Math.hypot(point.x - candidate.x, point.y - candidate.y) }))
-        .filter((entry) => entry.other !== index)
-        .sort((a, b) => a.distance - b.distance)
-        .slice(0, neighbors);
-      ranked.forEach(({ other }) => {
-        const low = Math.min(index, other);
-        const high = Math.max(index, other);
-        const key = `${low}:${high}`;
-        if (seen.has(key)) return;
-        seen.add(key);
-        pairs.push([points[low], points[high]]);
-      });
-    });
-    return pairs;
-  }
-
-  function holoLatencyColor(latency) {
-    if (!latency) return "#7dd3fc";
-    if (latency <= 120) return "#5fffe0";
-    if (latency <= 300) return "#47c9ff";
-    if (latency <= 600) return "#ffcf66";
-    return "#ff6f91";
-  }
-
-  function worldMapTemplate(countries) {
-    const nodes = (countries || [])
-      .filter((country) => COUNTRY_COORDS[country.code] && country.alive > 0)
-      .map((country) => {
-        const [lat, lon] = COUNTRY_COORDS[country.code];
-        const position = holoProjection(lat, lon);
-        return {
-          ...country,
-          ...position,
-          latency: Number(country.avg_latency_ms || 0),
-          color: holoLatencyColor(Number(country.avg_latency_ms || 0)),
-          radius: Math.min(9, 4 + Math.sqrt(country.alive) * 1.05),
-        };
-      });
-    if (!nodes.length) return "";
-
-    const totalAlive = nodes.reduce((sum, node) => sum + node.alive, 0);
-    const weightedLatency = nodes.reduce((sum, node) => sum + node.latency * node.alive, 0);
-    const avgLatency = totalAlive ? Math.round(weightedLatency / totalAlive) : 0;
-    const hubs = HOLO_HUBS.map(([lat, lon]) => holoProjection(lat, lon));
-    const meshLines = holoPairs(hubs, 4).map(([a, b]) => `<path class="holo-mesh-line" d="${holoCurve(a, b)}"/>`).join("");
-    const hubDots = hubs.map((hub) => `<circle class="holo-hub" cx="${hub.x.toFixed(1)}" cy="${hub.y.toFixed(1)}" r="1.25"/>`).join("");
-    const uplinks = nodes.map((node) => {
-      let nearest = hubs[0];
-      let distance = Infinity;
-      hubs.forEach((hub) => {
-        const next = Math.hypot(node.x - hub.x, node.y - hub.y);
-        if (next < distance) {
-          distance = next;
-          nearest = hub;
-        }
-      });
-      return `<path class="holo-uplink" d="${holoCurve(node, nearest)}"/>`;
-    }).join("");
-    const links = holoPairs(nodes, 2).map(([a, b], index) => `
-      <path class="holo-link-glow" d="${holoCurve(a, b)}"/>
-      <path class="holo-link" d="${holoCurve(a, b)}" style="animation-delay:-${(index * 0.8).toFixed(1)}s"/>`).join("");
-    const labels = nodes.length <= 10;
-    const nodeMarkup = nodes.map((node, index) => {
-      const delay = -(index * 0.37).toFixed(2);
-      return `
-        <g class="holo-node" data-action="filter-country" data-code="${esc(node.code)}" transform="translate(${node.x.toFixed(1)} ${node.y.toFixed(1)})">
-          <circle class="holo-node-pulse" r="${(node.radius + 4).toFixed(1)}" stroke="${node.color}" style="animation-delay:${delay}s"/>
-          <circle class="holo-node-halo" r="${(node.radius + 3).toFixed(1)}" fill="${node.color}" opacity=".16"/>
-          <circle class="holo-node-ring" r="${(node.radius + 5).toFixed(1)}" fill="none" stroke="${node.color}"/>
-          <circle class="holo-node-core" r="${node.radius.toFixed(1)}" fill="${node.color}" filter="url(#holo-node-glow)"/>
-          <circle class="holo-node-white" r="${Math.max(1.1, node.radius * 0.34).toFixed(1)}" fill="#efffff"/>
-          ${labels ? `<text class="holo-node-label" x="${(node.radius + 7).toFixed(1)}" y="2.5">${esc(node.code)}</text>` : ""}
-          <title>${esc(node.flag || "🌐")} ${esc(node.name)} · ${node.alive}/${node.total} 可用${node.latency ? ` · ${node.latency}ms` : ""}</title>
-        </g>`;
-    }).join("");
-
-    return `
-      <div class="world-map-card holo-map-card">
-        <div class="world-map-head holo-head">
-          <div class="holo-head-copy">
-            <span class="holo-kicker"><i class="holo-led"></i>GLOBAL NODE NETWORK <em>// LIVE</em></span>
-            <h3>世界地图雷达</h3>
-            <p>示意地图：按地区打点，颜色表示平均延迟；点击发光节点可筛选地区。</p>
-          </div>
-          <div class="holo-telemetry">
-            <span><small>NODES</small><b>${totalAlive}</b></span>
-            <span><small>REGIONS</small><b>${nodes.length}</b></span>
-            <span><small>AVG</small><b>${avgLatency ? `${avgLatency}<i>ms</i>` : "—"}</b></span>
-          </div>
-        </div>
-        <div class="world-map-stage holo-stage">
-          <div class="holo-frame">
-            <span class="holo-corner tl" aria-hidden="true"></span>
-            <span class="holo-corner tr" aria-hidden="true"></span>
-            <span class="holo-corner bl" aria-hidden="true"></span>
-            <span class="holo-corner br" aria-hidden="true"></span>
-            <div class="holo-readout holo-readout-tl">GRID <b>10°</b> // EQUIRECTANGULAR</div>
-            <div class="holo-readout holo-readout-tr">SYS <b>//</b> ONLINE</div>
-            <div class="holo-readout holo-readout-bl">LAT <b>00.00</b> // LON <b>00.00</b></div>
-            <div class="holo-readout holo-readout-br">SCAN <b>//</b> ACTIVE</div>
-            <svg class="world-map holo-map" viewBox="0 0 1000 500" preserveAspectRatio="xMidYMid slice" role="img" aria-label="节点地区与延迟分布">
-              <defs>
-                <radialGradient id="holo-ocean" cx="50%" cy="42%" r="72%">
-                  <stop offset="0%" stop-color="#0a2346"/>
-                  <stop offset="58%" stop-color="#06152b"/>
-                  <stop offset="100%" stop-color="#020711"/>
-                </radialGradient>
-                <radialGradient id="holo-vignette" cx="50%" cy="50%" r="68%">
-                  <stop offset="0%" stop-color="#0b3d72" stop-opacity=".16"/>
-                  <stop offset="100%" stop-color="#00040b" stop-opacity=".72"/>
-                </radialGradient>
-                <pattern id="holo-land-dots" width="6.2" height="6.2" patternUnits="userSpaceOnUse">
-                  <circle cx="1.25" cy="1.25" r=".9" fill="#4cc9ff" opacity=".52"/>
-                </pattern>
-                <filter id="holo-soft-glow" x="-30%" y="-30%" width="160%" height="160%">
-                  <feGaussianBlur stdDeviation="2.6"/>
-                </filter>
-                <filter id="holo-node-glow" x="-250%" y="-250%" width="500%" height="500%">
-                  <feGaussianBlur stdDeviation="3.4" result="blur"/>
-                  <feMerge><feMergeNode in="blur"/><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
-                </filter>
-              </defs>
-              <rect width="1000" height="500" fill="url(#holo-ocean)"/>
-              <rect width="1000" height="500" fill="url(#holo-vignette)"/>
-              <g class="holo-grid">
-                ${Array.from({ length: 9 }, (_, index) => `<line x1="${(index + 1) * 100}" y1="0" x2="${(index + 1) * 100}" y2="500"/>`).join("")}
-                ${Array.from({ length: 4 }, (_, index) => `<line x1="0" y1="${(index + 1) * 100}" x2="1000" y2="${(index + 1) * 100}"/>`).join("")}
-                <path class="holo-equator" d="M0 250H1000"/>
-                <path class="holo-meridian" d="M500 0V500"/>
-              </g>
-              <g class="holo-land-wrap">
-                <path class="holo-land-glow" d="${WORLD_LAND_PATH}" fill="#1b9bff" opacity=".12" filter="url(#holo-soft-glow)"/>
-                <path class="holo-land" d="${WORLD_LAND_PATH}" fill="url(#holo-land-dots)"/>
-              </g>
-              <g class="holo-mesh">${meshLines}${uplinks}</g>
-              <g class="holo-links">${links}</g>
-              <g class="holo-hubs">${hubDots}</g>
-              <g class="holo-nodes">${nodeMarkup}</g>
-            </svg>
-            <div class="holo-scanline" aria-hidden="true"></div>
-          </div>
-          <div class="world-map-legend holo-legend">
-            <span class="holo-legend-title">LATENCY</span>
-            <span><i style="background:#5fffe0"></i>≤120ms</span>
-            <span><i style="background:#47c9ff"></i>≤300ms</span>
-            <span><i style="background:#ffcf66"></i>≤600ms</span>
-            <span><i style="background:#ff6f91"></i>&gt;600ms</span>
-            <span class="holo-legend-note">CLICK NODE TO FILTER</span>
-          </div>
-        </div>
-      </div>`;
   }
 
   function healthDynamicTemplate() {
@@ -1039,13 +943,263 @@
     if (!inventory) {
       return `<div class="empty-state" style="margin-top:12px"><span class="empty-icon">${ICONS.pulse}</span><h3>节点矩阵为空</h3><p>添加订阅源并等待首次拉取完成，或先运行一次健康检测。</p><button class="btn btn-primary" data-action="refresh-all" type="button">拉取全部订阅</button></div>`;
     }
-    const countries = inventory.countries || [];
-    const chips = countries.map((country) => `
-      <button class="chip ${state.nodeFilter.country === country.code ? "is-active" : ""}" data-action="filter-country" data-code="${esc(country.code)}" type="button">
-        ${esc(country.flag || "🌐")} ${esc(country.name)} <b>${country.alive}/${country.total}</b>
-      </button>`).join("");
+    if (!state.worldGeo && !state.worldGeoError) ensureWorldGeo();
+    return `<div id="health-map">${worldMapTemplate()}</div><div id="health-results">${healthResultsTemplate()}</div>`;
+  }
+
+  function renderHealthDynamic() {
+    const target = $("#health-dynamic");
+    if (target) target.innerHTML = healthDynamicTemplate();
+    updateHealthFilterCount();
+    applyMapFilterState();
+    bindMapInteractions();
+  }
+
+  function renderHealthMap() {
+    const target = $("#health-map");
+    if (target) target.innerHTML = worldMapTemplate();
+    applyMapFilterState();
+    bindMapInteractions();
+  }
+
+  function renderHealthResults() {
+    const target = $("#health-results");
+    if (target) target.innerHTML = healthResultsTemplate();
+    updateHealthFilterCount();
+  }
+
+  function renderHealthRun() {
+    const target = $("#health-run");
+    if (target) target.innerHTML = healthRunTemplate();
+  }
+
+  function updateHealthFilterCount() {
+    const target = $("#health-filter-count");
+    if (target) target.textContent = String(filteredNodeList().length);
+    const button = $('[data-action="check-filtered"]');
+    if (button) button.disabled = filteredNodeList().length === 0;
+  }
+
+  async function ensureWorldGeo() {
+    if (state.worldGeo || state.worldGeoLoading) return;
+    state.worldGeoLoading = true;
+    state.worldGeoError = "";
+    try {
+      const response = await fetch("/worldCountries.json", { headers: { Accept: "application/json" } });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const geo = await response.json();
+      state.worldGeo = geo;
+      state.worldGeoIndex = new Map((geo.countries || []).map((country) => [country.code, country]));
+    } catch (error) {
+      state.worldGeoError = error?.message || "世界地图数据加载失败";
+    } finally {
+      state.worldGeoLoading = false;
+      if (state.tab === "health" && state.nodeInventory) renderHealthMap();
+    }
+  }
+
+  function holoProjection(lat, lon) {
+    return { x: ((lon + 180) / 360) * 1000, y: ((90 - lat) / 180) * 500 };
+  }
+
+  function flagEmoji(code) {
+    const value = String(code || "").toUpperCase();
+    if (!/^[A-Z]{2}$/.test(value)) return "🌐";
+    return String.fromCodePoint(...[...value].map((character) => 0x1F1E6 + character.charCodeAt(0) - 65));
+  }
+
+  function nodeHealthStatus(node) {
+    if (!node.checked_at) return "pending";
+    if (node.alive) return "alive";
+    if (node.unverified) return "unverified";
+    return "dead";
+  }
+
+  function nodeStatusRank(node) {
+    switch (nodeHealthStatus(node)) {
+      case "alive": return 0;
+      case "unverified": return 1;
+      case "pending": return 2;
+      default: return 3;
+    }
+  }
+
+  function latencyBand(latency) {
+    const value = Number(latency || 0);
+    if (!value) return "pending";
+    if (value <= 120) return "fast";
+    if (value <= 300) return "mid";
+    if (value <= 600) return "slow";
+    return "bad";
+  }
+
+  function countryBand(country) {
+    const alive = Number(country.alive || 0);
+    if (alive > 0) return latencyBand(country.avg_latency_ms);
+    const dead = Number(country.dead || 0);
+    const unverified = Number(country.unverified || 0);
+    const pending = Number(country.pending || 0);
+    if (pending > 0 && dead === 0 && unverified === 0) return "pending";
+    if (unverified > 0 && dead === 0) return "pending";
+    return "bad";
+  }
+
+  function countryPoint(code, geo) {
+    if (geo?.label && geo.label.length === 2) {
+      return holoProjection(Number(geo.label[1]), Number(geo.label[0]));
+    }
+    const coords = COUNTRY_COORDS[String(code || "").toUpperCase()];
+    if (!coords) return null;
+    return holoProjection(coords[0], coords[1]);
+  }
+
+  function getCountryAggregates() {
+    const inventory = state.nodeInventory;
+    if (!inventory) return { list: [], byCode: new Map() };
+    if (state.countryAggCache?.inventory === inventory && state.countryAggCache?.version === state.countryAggVersion) {
+      return state.countryAggCache;
+    }
+    const byCode = new Map();
+    for (const country of inventory.countries || []) {
+      byCode.set(country.code, {
+        ...country,
+        dead: 0,
+        unverified: 0,
+        pending: 0,
+        loaded: 0,
+        sources: [],
+      });
+    }
+    const computed = new Map();
+    for (const node of inventory.nodes || []) {
+      const code = node.country?.code || "XX";
+      let entry = computed.get(code);
+      if (!entry) {
+        entry = { total: 0, alive: 0, dead: 0, unverified: 0, pending: 0, latencySum: 0, latencyCount: 0, sources: new Map() };
+        computed.set(code, entry);
+      }
+      entry.total += 1;
+      const status = nodeHealthStatus(node);
+      if (status === "alive") {
+        entry.alive += 1;
+        if (node.latency_ms) {
+          entry.latencySum += node.latency_ms;
+          entry.latencyCount += 1;
+        }
+      } else if (status === "unverified") entry.unverified += 1;
+      else if (status === "pending") entry.pending += 1;
+      else entry.dead += 1;
+      if (node.source_name) entry.sources.set(node.source_name, (entry.sources.get(node.source_name) || 0) + 1);
+    }
+    for (const [code, entry] of computed) {
+      let country = byCode.get(code);
+      if (!country) {
+        country = {
+          code,
+          name: inventory.nodes?.find((node) => (node.country?.code || "XX") === code)?.country?.name || "其他",
+          flag: inventory.nodes?.find((node) => (node.country?.code || "XX") === code)?.country?.flag || "🌐",
+          total: entry.total,
+          alive: entry.alive,
+          avg_latency_ms: entry.latencyCount ? Math.round(entry.latencySum / entry.latencyCount) : 0,
+        };
+        byCode.set(code, country);
+      }
+      country.dead = entry.dead;
+      country.unverified = entry.unverified;
+      country.pending = entry.pending;
+      country.loaded = entry.total;
+      country.sources = [...entry.sources.entries()]
+        .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0], "zh-CN"))
+        .slice(0, 5)
+        .map(([name, count]) => ({ name, count }));
+    }
+    const list = [...byCode.values()]
+      .filter((country) => country.total > 0)
+      .sort((left, right) => (right.alive || 0) - (left.alive || 0) || (right.total || 0) - (left.total || 0) || String(left.name).localeCompare(String(right.name), "zh-CN"));
+    const result = { list, byCode };
+    state.countryAggCache = { ...result, inventory, version: state.countryAggVersion };
+    return state.countryAggCache;
+  }
+
+  function filteredNodeList() {
+    const inventory = state.nodeInventory;
+    if (!inventory) return [];
+    const filter = state.nodeFilter;
+    const query = String(filter.q || "").trim().toLowerCase();
+    const countryFilter = String(filter.country || "").toUpperCase();
+    const list = (inventory.nodes || []).filter((node) => {
+      if (filter.source_id && node.source_id !== filter.source_id) return false;
+      if (countryFilter && String(node.country?.code || "XX").toUpperCase() !== countryFilter) return false;
+      if (filter.status && nodeHealthStatus(node) !== filter.status) return false;
+      if (query) {
+        const haystack = `${node.name} ${node.server} ${node.source_name} ${node.type} ${node.country?.name || ""} ${node.country?.code || ""}`.toLowerCase();
+        if (!haystack.includes(query)) return false;
+      }
+      return true;
+    });
+    list.sort((left, right) => compareNodes(left, right, filter.sort, filter.dir));
+    return list;
+  }
+
+  function compareNodes(left, right, sort, dir) {
+    const direction = dir === "desc" ? -1 : 1;
+    const compareText = (a, b) => String(a || "").localeCompare(String(b || ""), "zh-CN", { numeric: true, sensitivity: "base" }) * direction;
+    const compareNumber = (a, b) => (Number(a || 0) - Number(b || 0)) * direction;
+    const statusOrder = (node) => nodeStatusRank(node) * direction;
+    let result = 0;
+    switch (sort) {
+      case "latency": {
+        const latency = (node) => node.latency_ms > 0 ? Number(node.latency_ms) : (direction > 0 ? Number.MAX_SAFE_INTEGER : -1);
+        result = compareNumber(latency(left), latency(right));
+        break;
+      }
+      case "name":
+        result = compareText(left.name, right.name);
+        break;
+      case "country":
+        result = compareText(left.country?.name, right.country?.name) || compareText(left.name, right.name);
+        break;
+      case "source":
+        result = compareText(left.source_name, right.source_name) || compareText(left.name, right.name);
+        break;
+      case "quality":
+        result = compareNumber(left.success_rate || 0, right.success_rate || 0) || compareNumber(left.latency_ms || 0, right.latency_ms || 0);
+        break;
+      case "checked": {
+        const at = (node) => node.checked_at ? new Date(node.checked_at).getTime() : 0;
+        result = compareNumber(at(left), at(right));
+        break;
+      }
+      case "status":
+        result = statusOrder(left) - statusOrder(right);
+        break;
+      default:
+        result = statusOrder(left) - statusOrder(right)
+          || compareNumber(left.latency_ms > 0 ? left.latency_ms : Number.MAX_SAFE_INTEGER, right.latency_ms > 0 ? right.latency_ms : Number.MAX_SAFE_INTEGER)
+          || compareText(left.name, right.name);
+        return result;
+    }
+    if (result) return result;
+    return (nodeStatusRank(left) - nodeStatusRank(right))
+      || compareNumber(left.latency_ms || 0, right.latency_ms || 0)
+      || String(left.name || "").localeCompare(String(right.name || ""), "zh-CN");
+  }
+
+  function healthResultsTemplate() {
+    const inventory = state.nodeInventory;
+    if (!inventory) return "";
+    const filter = state.nodeFilter;
+    const matched = filteredNodeList();
+    const visible = matched.slice(0, filter.limit || 500);
+    const aggregates = getCountryAggregates();
+    const chips = aggregates.list.map((country) => {
+      const band = countryBand(country);
+      return `<button class="chip country-chip band-${band} ${filter.country === country.code ? "is-active" : ""}" data-action="filter-country" data-code="${esc(country.code)}" type="button" title="${esc(country.name)} · 平均 ${country.avg_latency_ms ? `${country.avg_latency_ms}ms` : "—"}">
+        <i class="country-dot"></i>${esc(country.flag || "🌐")} ${esc(country.name)} <b>${country.alive}/${country.total}</b>
+      </button>`;
+    }).join("");
+    const filterActive = Boolean(filter.q || filter.source_id || filter.status || filter.country);
     return `
-      ${worldMapTemplate(countries)}
       <div class="health-summary">
         <div><small>全部节点</small><b>${inventory.total}</b></div>
         <div class="good"><small>可用</small><b>${inventory.alive}</b></div>
@@ -1053,19 +1207,489 @@
         <div class="warn"><small>未验证</small><b>${inventory.unverified}</b></div>
         <div><small>待检测</small><b>${inventory.pending}</b></div>
       </div>
+      ${filterActive ? `<div class="health-scope-bar"><span>当前筛选命中 <b>${matched.length}</b> 个节点</span><button class="text-btn" data-action="clear-health-filter" type="button">清空筛选</button></div>` : ""}
       <div class="country-strip">
-        <button class="chip ${!state.nodeFilter.country ? "is-active" : ""}" data-action="filter-country" data-code="" type="button">全部地区 <b>${inventory.total}</b></button>
-        ${chips}
+        <button class="chip ${!filter.country ? "is-active" : ""}" data-action="filter-country" data-code="" type="button">全部地区 <b>${inventory.total}</b></button>
+        ${chips || `<span class="table-empty">暂无地区数据</span>`}
       </div>
       <div class="node-table-wrap">
-        ${nodeTable(inventory)}
+        ${nodeTable(visible, matched.length)}
       </div>
       <div class="table-footer">
-        <span>显示 ${inventory.nodes.length} / ${inventory.matching} 个匹配节点${inventory.matching > inventory.nodes.length ? "（受显示上限约束）" : ""}</span>
+        <span>显示 ${visible.length} / ${matched.length} 个匹配节点${inventory.total > (inventory.nodes?.length || 0) ? ` · 本地载入 ${inventory.nodes.length}/${inventory.total} 个` : ""}</span>
         <span>${state.nodesLoading ? "正在更新…" : `读取于 ${relTime(inventory.generated_at)}`}
-          ${inventory.matching > inventory.nodes.length ? `<button class="text-btn" data-action="load-more-nodes" type="button">加载更多</button>` : ""}
+          ${matched.length > visible.length ? `<button class="text-btn" data-action="load-more-nodes" type="button">显示更多</button>` : ""}
         </span>
       </div>`;
+  }
+
+  function worldMapTemplate() {
+    const inventory = state.nodeInventory;
+    const aggregates = getCountryAggregates();
+    const countryByCode = aggregates.byCode;
+    const geo = state.worldGeo;
+    const geoIndex = state.worldGeoIndex || new Map();
+    const nodes = aggregates.list
+      .map((country) => {
+        const point = countryPoint(country.code, geoIndex.get(country.code));
+        if (!point) return null;
+        const band = countryBand(country);
+        return {
+          ...country,
+          ...point,
+          band,
+          radius: Math.min(11, 3.4 + Math.sqrt(Math.max(1, country.total)) * 1.2),
+          label: String(country.code || "").toUpperCase(),
+        };
+      })
+      .filter(Boolean)
+      .sort((left, right) => right.total - left.total);
+    const totalAlive = nodes.reduce((sum, node) => sum + (node.alive || 0), 0);
+    const weightedLatency = nodes.reduce((sum, node) => sum + (node.avg_latency_ms || 0) * (node.alive || 0), 0);
+    const avgLatency = totalAlive ? Math.round(weightedLatency / totalAlive) : 0;
+    const selectedCode = String(state.nodeFilter.country || "").toUpperCase();
+    const labels = nodes.length <= 18;
+    const themeLabel = RADAR_THEME_LABELS[state.radarTheme] || "自动";
+    const geoMarkup = geo
+      ? geo.countries.map((country) => {
+        const stats = countryByCode.get(country.code);
+        const band = stats && stats.total > 0 ? countryBand(stats) : "";
+        return `<path class="radar-country ${stats && stats.total > 0 ? `band-${band} has-nodes` : ""} ${selectedCode === country.code ? "is-selected" : ""}" data-map-code="${esc(country.code)}" data-code="${esc(country.code)}" data-action="filter-country" d="${country.path}" fill-rule="evenodd"></path>`;
+      }).join("")
+      : `<path class="radar-country radar-land-fallback" d="${WORLD_LAND_PATH}"></path>`;
+    const nodeMarkup = nodes.map((node, index) => {
+      const delay = -((index * 0.41) % 4.2).toFixed(2);
+      const selected = selectedCode === node.label;
+      return `
+        <g class="radar-node band-${node.band} ${selected ? "is-selected" : ""}" data-map-code="${esc(node.label)}" data-code="${esc(node.label)}" data-action="filter-country" transform="translate(${node.x.toFixed(1)} ${node.y.toFixed(1)})" tabindex="0" role="button" aria-label="${esc(node.flag || "🌐")} ${esc(node.name)}，${node.alive}/${node.total} 可用，平均延迟 ${node.avg_latency_ms || "未知"} 毫秒，点击筛选">
+          <circle class="radar-node-halo" r="${(node.radius + 4).toFixed(1)}"></circle>
+          <circle class="radar-node-pulse" r="${(node.radius + 4).toFixed(1)}" style="animation-delay:${delay}s"></circle>
+          <circle class="radar-node-ring" r="${(node.radius + 2.3).toFixed(1)}"></circle>
+          <circle class="radar-node-core" r="${node.radius.toFixed(1)}"></circle>
+          <circle class="radar-node-white" r="${Math.max(0.9, node.radius * 0.3).toFixed(1)}"></circle>
+          <text class="radar-node-label ${labels ? "" : "is-hidden"}" x="${(node.radius + 6).toFixed(1)}" y="2.6">${esc(node.label)}</text>
+        </g>`;
+    }).join("");
+    const relayMarkup = nodes.map((node) => `<circle class="radar-relay" cx="${node.x.toFixed(1)}" cy="${node.y.toFixed(1)}" r=".8"></circle>`).join("");
+    const emptyMarkup = !nodes.length ? `<text class="radar-empty-label" x="500" y="256" text-anchor="middle">暂无节点 · 等待订阅与健康检测</text>` : "";
+    const loadedCount = geo?.countries?.length || 176;
+    const geoStatus = state.worldGeoError ? "本地轮廓载入失败，已回退简化底图" : state.worldGeo ? `NATURAL EARTH 110m · ${loadedCount} 国` : "正在载入离线国界…";
+    return `
+      <div class="world-map-card holo-map-card" data-radar-theme="${esc(state.radarTheme)}">
+        <div class="world-map-head holo-head">
+          <div class="holo-head-copy">
+            <span class="holo-kicker"><i class="holo-led"></i>NATIONAL HEALTH RADAR <em>// LIVE</em></span>
+            <h3>节点健康雷达</h3>
+            <p>${geoStatus} · 按平均延迟着色，光点大小表示节点规模；悬浮查看统计，点击筛选明细。</p>
+          </div>
+          <div class="holo-head-tools">
+            <div class="holo-telemetry">
+              <span><small>PHYSICAL</small><b>${inventory?.total || 0}</b></span>
+              <span><small>REGIONS</small><b>${nodes.length}</b></span>
+              <span><small>AVG</small><b>${avgLatency ? `${avgLatency}<i>ms</i>` : "—"}</b></span>
+              <span><small>ALIVE</small><b>${inventory?.alive || 0}</b></span>
+            </div>
+            <button class="radar-theme-toggle" data-action="toggle-radar-theme" type="button" title="雷达主题：${themeLabel}" aria-label="切换雷达主题，当前${themeLabel}">
+              ${state.radarTheme === "light" ? ICONS.sun : state.radarTheme === "dark" ? ICONS.moon : ICONS.auto}
+              <span>${themeLabel}</span>
+            </button>
+          </div>
+        </div>
+        <div class="world-map-stage holo-stage" data-map-stage>
+          <div class="holo-frame">
+            <span class="holo-corner tl" aria-hidden="true"></span>
+            <span class="holo-corner tr" aria-hidden="true"></span>
+            <span class="holo-corner bl" aria-hidden="true"></span>
+            <span class="holo-corner br" aria-hidden="true"></span>
+            <div class="holo-readout holo-readout-tl">GRID <b>10°</b> // EQUIRECTANGULAR</div>
+            <div class="holo-readout holo-readout-tr">SCAN <b>//</b> ${state.healthRun?.active ? "RUNNING" : "STANDBY"}</div>
+            <div class="holo-readout holo-readout-bl">NODES <b>${inventory?.total || 0}</b> // REGIONS <b>${nodes.length}</b></div>
+            <div class="holo-readout holo-readout-br">THEME <b>${themeLabel.toUpperCase()}</b> // 110m</div>
+            <svg class="world-map holo-map" viewBox="0 0 1000 500" preserveAspectRatio="xMidYMid meet" role="img" aria-label="国家轮廓与节点健康延迟分布">
+              <defs>
+                <radialGradient id="radar-ocean" cx="50%" cy="42%" r="72%">
+                  <stop class="radar-ocean-stop-1" offset="0%"/>
+                  <stop class="radar-ocean-stop-2" offset="58%"/>
+                  <stop class="radar-ocean-stop-3" offset="100%"/>
+                </radialGradient>
+                <radialGradient id="radar-vignette" cx="50%" cy="50%" r="68%">
+                  <stop class="radar-vignette-stop-1" offset="0%"/>
+                  <stop class="radar-vignette-stop-2" offset="100%"/>
+                </radialGradient>
+                <filter id="radar-node-glow" x="-250%" y="-250%" width="500%" height="500%">
+                  <feGaussianBlur stdDeviation="3.2" result="blur"/>
+                  <feMerge><feMergeNode in="blur"/><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+                </filter>
+                <filter id="radar-country-glow" x="-30%" y="-30%" width="160%" height="160%">
+                  <feGaussianBlur stdDeviation="2.6" result="blur"/>
+                  <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+                </filter>
+              </defs>
+              <rect width="1000" height="500" fill="url(#radar-ocean)"/>
+              <rect width="1000" height="500" fill="url(#radar-vignette)"/>
+              <g class="radar-graticule">
+                ${Array.from({ length: 11 }, (_, index) => `<line x1="${index * 100}" y1="0" x2="${index * 100}" y2="500"/>`).join("")}
+                ${Array.from({ length: 5 }, (_, index) => `<line x1="0" y1="${index * 125}" x2="1000" y2="${index * 125}"/>`).join("")}
+                <line class="radar-equator" x1="0" y1="250" x2="1000" y2="250"/>
+                <line class="radar-meridian" x1="500" y1="0" x2="500" y2="500"/>
+              </g>
+              <g class="radar-countries">${geoMarkup}</g>
+              <g class="radar-relays">${relayMarkup}</g>
+              <g class="radar-nodes">${nodeMarkup}</g>
+              ${emptyMarkup}
+            </svg>
+            <div class="holo-scanline" aria-hidden="true"></div>
+            <div class="radar-tooltip" hidden></div>
+          </div>
+          <div class="world-map-legend holo-legend radar-legend">
+            <span class="holo-legend-title">LATENCY</span>
+            ${Object.entries(LATENCY_BANDS).map(([band, item]) => `<span class="legend-${band}"><i></i>${item.label}</span>`).join("")}
+            <span class="holo-legend-note">HOVER FOR STATS · CLICK TO FILTER</span>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function healthRunTemplate() {
+    const run = state.healthRun;
+    if (!run) return "";
+    const percent = run.total ? Math.min(100, Math.round((run.completed / run.total) * 100)) : 0;
+    const active = Boolean(run.active);
+    const stateLabel = active ? "正在检测" : run.cancelled ? "检测已停止" : "检测完成";
+    const feed = (run.recent || []).slice(0, 6).map((node) => `
+      <span class="run-feed-item band-${latencyBand(node.latency_ms)}">
+        <i></i>${esc(node.flag || "🌐")} ${esc(node.name)} <b>${node.latency_ms ? `${node.latency_ms}ms` : (node.status === "unverified" ? "未验证" : "不可用")}</b>
+      </span>`).join("");
+    return `
+      <div class="health-run ${active ? "is-active" : "is-done"} ${run.cancelled ? "is-cancelled" : ""}">
+        <div class="health-run-head">
+          <span class="health-run-led"></span>
+          <strong>${stateLabel}</strong>
+          <span class="health-run-scope">${esc(run.scopeLabel || "全部节点")}</span>
+          <span class="health-run-count">${run.completed} / ${run.total || "—"}</span>
+          <div class="health-run-actions">
+            ${active ? `<button class="text-btn danger" data-action="cancel-health-check" type="button">停止</button>` : `<button class="text-btn" data-action="dismiss-health-run" type="button">收起</button>`}
+          </div>
+        </div>
+        <div class="health-run-bar"><i style="width:${percent}%"></i></div>
+        <div class="health-run-stats">
+          <span class="good">可用 <b>${run.alive || 0}</b></span>
+          <span class="bad">不可用 <b>${run.dead || 0}</b></span>
+          <span class="warn">未验证 <b>${run.unverified || 0}</b></span>
+          <span>待检测 <b>${run.pending || 0}</b></span>
+          <span class="health-run-percent">${percent}%</span>
+        </div>
+        ${run.error ? `<p class="health-run-error">${esc(run.error)}</p>` : ""}
+        ${feed ? `<div class="health-run-feed">${feed}</div>` : ""}
+      </div>`;
+  }
+
+  function bindMapInteractions() {
+    const stage = $("[data-map-stage]");
+    if (!stage) return;
+    const tooltip = $(".radar-tooltip", stage);
+    if (!tooltip) return;
+    const clear = () => {
+      hideRadarTooltip(tooltip);
+      highlightMapCode("");
+    };
+    stage.addEventListener("pointermove", (event) => {
+      const target = event.target.closest("[data-map-code]");
+      if (!target) {
+        clear();
+        return;
+      }
+      const code = target.dataset.mapCode;
+      highlightMapCode(code);
+      showRadarTooltip(code, event, stage, tooltip);
+    });
+    stage.addEventListener("pointerleave", clear);
+    stage.addEventListener("focusin", (event) => {
+      const target = event.target.closest(".radar-node[data-map-code]");
+      if (!target) return;
+      highlightMapCode(target.dataset.mapCode);
+      showRadarTooltip(target.dataset.mapCode, null, stage, tooltip);
+    });
+    stage.addEventListener("focusout", clear);
+  }
+
+  function highlightMapCode(code) {
+    const active = String(code || "").toUpperCase();
+    $$("#health-map [data-map-code]").forEach((element) => {
+      element.classList.toggle("is-hover", Boolean(active) && element.dataset.mapCode === active);
+    });
+  }
+
+  function hideRadarTooltip(tooltip) {
+    if (tooltip) tooltip.hidden = true;
+  }
+
+  function showRadarTooltip(code, event, stage, tooltip) {
+    const aggregate = getCountryAggregates().byCode.get(String(code || "").toUpperCase());
+    const geo = (state.worldGeo?.countries || []).find((country) => country.code === String(code || "").toUpperCase());
+    if (!aggregate && !geo) {
+      hideRadarTooltip(tooltip);
+      return;
+    }
+    const country = aggregate || {
+      code: geo.code,
+      name: geo.name,
+      flag: flagEmoji(geo.code),
+      total: 0,
+      alive: 0,
+      dead: 0,
+      unverified: 0,
+      pending: 0,
+      avg_latency_ms: 0,
+      sources: [],
+    };
+    const band = country.total > 0 ? countryBand(country) : "pending";
+    const sources = (country.sources || []).slice(0, 3).map((source) => `<span>${esc(source.name)} <b>${source.count}</b></span>`).join("");
+    tooltip.innerHTML = `
+      <div class="radar-tip-head">
+        <span class="radar-tip-flag">${esc(country.flag || flagEmoji(country.code))}</span>
+        <div><strong>${esc(country.name || geo?.name || country.code)}</strong><small>${esc(country.code)} · ${country.total || 0} 个物理节点</small></div>
+      </div>
+      <div class="radar-tip-latency band-${band}">
+        <span>平均延迟</span>
+        <b>${country.alive ? (country.avg_latency_ms ? `${country.avg_latency_ms}<i>ms</i>` : "待检测") : (country.total ? "不可用" : "无节点")}</b>
+      </div>
+      <div class="radar-tip-stats">
+        <span class="good">可用 <b>${country.alive || 0}</b></span>
+        <span class="bad">不可用 <b>${country.dead || 0}</b></span>
+        <span class="warn">未验证 <b>${country.unverified || 0}</b></span>
+        <span>待检测 <b>${country.pending || 0}</b></span>
+      </div>
+      ${sources ? `<div class="radar-tip-sources"><small>TOP SOURCES</small>${sources}</div>` : ""}
+      <div class="radar-tip-hint">${country.total ? "点击国家轮廓或光点筛选下方节点" : "该国家/地区暂无物理节点"}</div>`;
+    tooltip.hidden = false;
+    const frame = tooltip.closest(".holo-frame") || stage;
+    const frameRect = frame.getBoundingClientRect();
+    const tooltipRect = tooltip.getBoundingClientRect();
+    let left = 14;
+    let top = 14;
+    if (event) {
+      left = event.clientX - frameRect.left + 16;
+      top = event.clientY - frameRect.top + 16;
+    } else {
+      left = frameRect.width / 2 - tooltipRect.width / 2;
+      top = 18;
+    }
+    left = Math.max(8, Math.min(left, frameRect.width - tooltipRect.width - 8));
+    top = Math.max(8, Math.min(top, frameRect.height - tooltipRect.height - 8));
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${top}px`;
+  }
+
+  function applyMapFilterState() {
+    const filter = state.nodeFilter;
+    const active = Boolean(filter.q || filter.source_id || filter.status);
+    const matching = new Set(filteredNodeList().map((node) => String(node.country?.code || "XX").toUpperCase()));
+    const selected = String(filter.country || "").toUpperCase();
+    $$("#health-map [data-map-code]").forEach((element) => {
+      const code = String(element.dataset.mapCode || "").toUpperCase();
+      const isSelected = Boolean(selected) && code === selected;
+      element.classList.toggle("is-dimmed", active && !matching.has(code) && !isSelected);
+      element.classList.toggle("is-selected", isSelected);
+    });
+  }
+
+  function toggleRadarTheme() {
+    const index = RADAR_THEMES.indexOf(state.radarTheme);
+    state.radarTheme = RADAR_THEMES[(index + 1) % RADAR_THEMES.length] || "auto";
+    try {
+      localStorage.setItem("clashrev_radar_theme", state.radarTheme);
+    } catch {
+      // localStorage can be unavailable in private-mode sandboxes.
+    }
+    renderHealthMap();
+    toast(`雷达主题：${RADAR_THEME_LABELS[state.radarTheme]}`, "warn");
+  }
+
+  async function runHealthCheck(scope) {
+    if (state.healthRun?.active) {
+      toast("已有健康检测正在进行", "warn");
+      return;
+    }
+    if (scope === "filtered" && !filteredNodeList().length) {
+      toast("当前筛选没有可检测的节点", "warn");
+      return;
+    }
+    const filter = scope === "filtered"
+      ? {
+        source_id: state.nodeFilter.source_id,
+        country: state.nodeFilter.country,
+        status: state.nodeFilter.status,
+        q: state.nodeFilter.q,
+      }
+      : {};
+    const scopeLabel = scope === "filtered"
+      ? `当前筛选${state.nodeFilter.country ? ` · ${state.nodeFilter.country}` : ""}`
+      : "全部节点";
+    const run = {
+      active: true,
+      scope,
+      scopeLabel,
+      total: 0,
+      completed: 0,
+      alive: 0,
+      dead: 0,
+      unverified: 0,
+      pending: 0,
+      recent: [],
+      error: "",
+      cancelled: false,
+      controller: new AbortController(),
+    };
+    state.healthRun = run;
+    renderHealthRun();
+    const headers = new Headers();
+    headers.set("Accept", "application/x-ndjson");
+    headers.set("Content-Type", "application/json");
+    if (state.adminToken) headers.set("X-Admin-Token", state.adminToken);
+    let finished = false;
+    try {
+      const response = await fetch("/api/health/check/stream", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(filter),
+        signal: run.controller.signal,
+      });
+      if (response.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (!response.ok) {
+        const text = await response.text();
+        let message = `健康检测失败（HTTP ${response.status}）`;
+        try {
+          message = JSON.parse(text)?.error?.message || message;
+        } catch {
+          // keep the HTTP fallback
+        }
+        throw new Error(message);
+      }
+      if (!response.body) throw new Error("当前浏览器不支持流式健康检测");
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let newline = buffer.indexOf("\n");
+        while (newline >= 0) {
+          const line = buffer.slice(0, newline).trim();
+          buffer = buffer.slice(newline + 1);
+          if (line) {
+            const event = JSON.parse(line);
+            applyHealthStreamEvent(run, event);
+            if (event.type === "done") finished = true;
+          }
+          newline = buffer.indexOf("\n");
+        }
+      }
+      if (buffer.trim()) {
+        const event = JSON.parse(buffer.trim());
+        applyHealthStreamEvent(run, event);
+        if (event.type === "done") finished = true;
+      }
+    } catch (error) {
+      if (error.name === "AbortError") {
+        run.cancelled = true;
+      } else {
+        run.error = error.message || "健康检测失败";
+        toast(run.error, "error");
+      }
+    } finally {
+      run.active = false;
+      if (!finished && !run.cancelled && !run.error) run.cancelled = true;
+      state.countryAggVersion += 1;
+      state.countryAggCache = null;
+      renderHealthRun();
+      if (state.data) await loadNodes({ silent: true });
+    }
+  }
+
+  function applyHealthStreamEvent(run, event) {
+    if (!event || typeof event !== "object") return;
+    if (event.type === "start") {
+      run.total = event.total || 0;
+      run.pending = event.pending ?? event.total ?? 0;
+    } else if (event.type === "progress") {
+      run.total = event.total || run.total;
+      run.completed = event.completed || 0;
+      run.alive = event.alive || 0;
+      run.dead = event.dead || 0;
+      run.unverified = event.unverified || 0;
+      run.pending = event.pending || 0;
+      if (event.node) {
+        run.recent.unshift(event.node);
+        if (run.recent.length > 8) run.recent.length = 8;
+        applyLiveHealthNode(event.node);
+      }
+    } else if (event.type === "done") {
+      run.total = event.total || run.total;
+      run.completed = event.completed || run.completed;
+      run.alive = event.alive || run.alive;
+      run.dead = event.dead || run.dead;
+      run.unverified = event.unverified || run.unverified;
+      run.pending = event.pending || 0;
+      run.active = false;
+      run.cancelled = Boolean(event.cancelled);
+    } else if (event.type === "error") {
+      run.error = event.error || "健康检测失败";
+    }
+    renderHealthRun();
+  }
+
+  function applyLiveHealthNode(update) {
+    const inventory = state.nodeInventory;
+    if (!inventory || !update?.fingerprint) return;
+    const node = (inventory.nodes || []).find((item) => item.fingerprint === update.fingerprint);
+    if (!node) return;
+    node.alive = update.status === "alive";
+    node.unverified = update.status === "unverified";
+    node.latency_ms = update.latency_ms || 0;
+    node.checked_at = update.checked_at || new Date().toISOString();
+    node.error = update.error || "";
+    state.countryAggVersion += 1;
+    state.countryAggCache = null;
+    const row = document.querySelector(`tr[data-fingerprint="${CSS.escape(update.fingerprint)}"]`);
+    if (!row) return;
+    const statusCell = row.querySelector("[data-live-status]");
+    if (statusCell) statusCell.innerHTML = statusBadge(update.status, STATUS_LABELS);
+    const latencyCell = row.querySelector("[data-live-latency]");
+    if (latencyCell) {
+      latencyCell.textContent = update.latency_ms ? `${update.latency_ms} ms` : "—";
+      latencyCell.className = `latency ${node.alive ? latencyBand(update.latency_ms) : ""}`;
+    }
+    const checkedCell = row.querySelector("[data-live-checked]");
+    if (checkedCell) checkedCell.textContent = relTime(node.checked_at);
+  }
+
+  function cancelHealthCheck() {
+    if (!state.healthRun?.active) return;
+    state.healthRun.controller?.abort();
+    state.healthRun.active = false;
+    state.healthRun.cancelled = true;
+    renderHealthRun();
+    toast("已停止健康检测", "warn");
+  }
+
+  function clearHealthFilter() {
+    state.nodeFilter.q = "";
+    state.nodeFilter.source_id = "";
+    state.nodeFilter.country = "";
+    state.nodeFilter.status = "";
+    state.nodeFilter.limit = 500;
+    const search = $("[data-health-search]");
+    if (search) search.value = "";
+    const source = $("[data-health-source]");
+    if (source) source.value = "";
+    $$("[data-health-status]").forEach((item) => item.classList.toggle("is-active", !item.dataset.healthStatus));
+    renderHealthResults();
+    applyMapFilterState();
   }
 
   function sparkline(values) {
@@ -1082,34 +1706,39 @@
     return `<svg class="sparkline" viewBox="0 0 ${width} ${height}" aria-hidden="true"><polyline points="${points}"/></svg>`;
   }
 
-  function nodeTable(inventory) {
-    if (!inventory.nodes.length) {
+  function nodeTable(nodes) {
+    if (!nodes || !nodes.length) {
       return `<div class="table-empty">没有匹配的节点。尝试清空搜索或切换筛选条件。</div>`;
     }
+    const sortHeader = (key, label) => {
+      const active = state.nodeFilter.sort === key;
+      const dir = active ? state.nodeFilter.dir : (SORT_DEFAULT_DIR[key] || "asc");
+      return `<th class="${active ? "is-sorted" : ""}"><button class="sort-btn" data-action="sort-nodes" data-sort="${key}" data-dir="${dir}" type="button">${label}<i class="sort-arrow">${active ? (dir === "asc" ? "↑" : "↓") : "↕"}</i></button></th>`;
+    };
     return `
       <table class="node-table">
-        <thead><tr><th>状态</th><th>节点</th><th>地区</th><th>来源</th><th>协议</th><th>服务器</th><th>延迟</th><th>质量</th><th>检测时间</th></tr></thead>
+        <thead><tr>${sortHeader("status", "状态")}${sortHeader("name", "节点")}${sortHeader("country", "地区")}${sortHeader("source", "来源")}<th>协议</th><th>服务器</th>${sortHeader("latency", "延迟")}${sortHeader("quality", "质量")}${sortHeader("checked", "检测时间")}</tr></thead>
         <tbody>
-          ${inventory.nodes.map((node) => {
-            const status = node.alive ? "alive" : node.unverified ? "unverified" : node.checked_at ? "dead" : "pending";
+          ${nodes.map((node) => {
+            const status = nodeHealthStatus(node);
             const latency = node.latency_ms ? `${node.latency_ms} ms` : "—";
-            const latencyClass = node.latency_ms && node.latency_ms < 200 ? "good" : node.latency_ms < 600 ? "mid" : "bad";
+            const latencyClass = node.alive ? latencyBand(node.latency_ms) : "";
             const success = node.checked_at ? `${Math.round((node.success_rate ?? (node.alive ? 1 : 0)) * 100)}%` : "—";
             const qualityTitle = node.checks ? `${node.checks} 次探测 · P50 ${node.p50_ms || "—"}ms · P95 ${node.p95_ms || "—"}ms` : "暂无历史样本";
-            return `<tr>
-              <td>${statusBadge(status, STATUS_LABELS)}</td>
+            return `<tr data-fingerprint="${esc(node.fingerprint || "")}">
+              <td data-live-status>${statusBadge(status, STATUS_LABELS)}</td>
               <td><span class="node-name"><span>${esc(node.name)}</span></span>${node.error ? `<span class="node-sub" title="${esc(node.error)}">${esc(truncate(node.error, 36))}</span>` : ""}</td>
-              <td>${esc(node.country.flag || "🌐")} ${esc(node.country.name)}</td>
+              <td><button class="country-cell" data-action="filter-country" data-code="${esc(node.country?.code || "XX")}" type="button">${esc(node.country?.flag || "🌐")} ${esc(node.country?.name || "其他")}</button></td>
               <td title="${esc(node.source_name)}">${esc(truncate(node.source_name, 16))}</td>
               <td class="mono">${esc(node.type)}</td>
               <td class="mono">${esc(node.server)}:${node.port}</td>
-              <td class="latency ${node.alive ? latencyClass : ""}">${latency}</td>
+              <td class="latency ${latencyClass}" data-live-latency>${latency}</td>
               <td class="node-quality" title="${esc(qualityTitle)}">
                 <span>${success}</span>
                 ${node.p50_ms ? `<small>P50 ${node.p50_ms}ms · P95 ${node.p95_ms || "—"}ms</small>` : ""}
                 ${sparkline(node.spark)}
               </td>
-              <td>${node.checked_at ? esc(relTime(node.checked_at)) : "—"}</td>
+              <td data-live-checked>${node.checked_at ? esc(relTime(node.checked_at)) : "—"}</td>
             </tr>`;
           }).join("")}
         </tbody>
@@ -2258,14 +2887,50 @@
       return;
     }
     if (action === "filter-country") {
-      state.nodeFilter.country = target.dataset.code || "";
-      await loadNodes();
-      renderHealthDynamic();
+      state.nodeFilter.country = String(target.dataset.code || "").toUpperCase();
+      state.nodeFilter.limit = 500;
+      renderHealthResults();
+      applyMapFilterState();
       return;
     }
     if (action === "load-more-nodes") {
       state.nodeFilter.limit = 2000;
+      renderHealthResults();
+      return;
+    }
+    if (action === "reload-nodes") {
       await loadNodes();
+      return;
+    }
+    if (action === "sort-nodes") {
+      const sort = target.dataset.sort || "smart";
+      const active = state.nodeFilter.sort === sort;
+      state.nodeFilter.sort = sort;
+      state.nodeFilter.dir = active
+        ? (state.nodeFilter.dir === "asc" ? "desc" : "asc")
+        : (SORT_DEFAULT_DIR[sort] || "asc");
+      renderHealthResults();
+      return;
+    }
+    if (action === "toggle-radar-theme") {
+      toggleRadarTheme();
+      return;
+    }
+    if (action === "check-filtered") {
+      await runHealthCheck("filtered");
+      return;
+    }
+    if (action === "cancel-health-check") {
+      cancelHealthCheck();
+      return;
+    }
+    if (action === "dismiss-health-run") {
+      state.healthRun = null;
+      renderHealthRun();
+      return;
+    }
+    if (action === "clear-health-filter") {
+      clearHealthFilter();
       return;
     }
   }
@@ -2374,14 +3039,8 @@
   }
 
   async function checkAll() {
-    try {
-      const result = await api("/api/health/check", { method: "POST" });
-      toast(`已提交 ${result.queued} 个节点的健康检测`);
-      scheduleDataRefresh([3000, 9000, 18000]);
-    } catch (error) {
-      if (error instanceof UnauthorizedError) handleUnauthorized();
-      else toast(error.message, "error");
-    }
+    if (state.tab !== "health") switchTab("health");
+    await runHealthCheck("all");
   }
 
   async function refreshProfile(id, button) {
@@ -2476,16 +3135,12 @@
     const seq = ++state.nodesSeq;
     state.nodesLoading = true;
     renderHealthDynamic();
-    const query = new URLSearchParams();
-    if (state.nodeFilter.q) query.set("q", state.nodeFilter.q);
-    if (state.nodeFilter.source_id) query.set("source_id", state.nodeFilter.source_id);
-    if (state.nodeFilter.country) query.set("country", state.nodeFilter.country);
-    if (state.nodeFilter.status) query.set("status", state.nodeFilter.status);
-    query.set("limit", String(state.nodeFilter.limit || 500));
     try {
-      const inventory = await api(`/api/nodes?${query.toString()}`);
+      const inventory = await api("/api/nodes?limit=2000");
       if (seq !== state.nodesSeq) return;
       state.nodeInventory = inventory;
+      state.countryAggVersion += 1;
+      state.countryAggCache = null;
       state.nodesLoading = false;
       if (state.tab === "health") renderHealthDynamic();
     } catch (error) {
@@ -2495,7 +3150,7 @@
       }
       if (state.tab === "health") {
         const target = $("#health-dynamic");
-        if (target) target.innerHTML = `<div class="empty-state" style="margin-top:12px"><span class="empty-icon">${ICONS.alert}</span><h3>读取节点失败</h3><p>${esc(error.message)}</p><button class="btn btn-primary" data-action="load-more-nodes" type="button">重试</button></div>`;
+        if (target) target.innerHTML = `<div class="empty-state" style="margin-top:12px"><span class="empty-icon">${ICONS.alert}</span><h3>读取节点失败</h3><p>${esc(error.message)}</p><button class="btn btn-primary" data-action="reload-nodes" type="button">重试</button></div>`;
       }
     } finally {
       if (seq === state.nodesSeq) state.nodesLoading = false;
@@ -2570,11 +3225,19 @@
     }
   }
 
+  function resetHealthRun() {
+    state.healthRun?.controller?.abort();
+    state.healthRun = null;
+    state.countryAggCache = null;
+    state.countryAggVersion += 1;
+  }
+
   function handleUnauthorized() {
     state.adminToken = "";
     state.data = null;
     state.report = null;
     state.reportError = "";
+    resetHealthRun();
     sessionStorage.removeItem(STORAGE_KEY);
     closeModal();
     showLogin("登录状态已失效，请重新输入管理令牌。");
@@ -2587,6 +3250,7 @@
     state.countrySnapshot = null;
     state.report = null;
     state.reportError = "";
+    resetHealthRun();
     sessionStorage.removeItem(STORAGE_KEY);
     showLogin("");
   }

@@ -285,11 +285,11 @@ type CountryCount struct {
 
 // NodeFilter narrows the node inventory.
 type NodeFilter struct {
-	SourceID string
-	Country  string
-	Status   string
-	Query    string
-	Limit    int
+	SourceID string `json:"source_id"`
+	Country  string `json:"country"`
+	Status   string `json:"status"`
+	Query    string `json:"q"`
+	Limit    int    `json:"limit"`
 }
 
 // Nodes returns a filtered, deduplicated inventory of every fetched node.
@@ -327,18 +327,19 @@ func (s *Service) Nodes(filter NodeFilter) NodeInventory {
 			port, _ := proxy["port"].(int)
 			h := state.Health[fingerprint]
 			summary := model.NodeSummary{
-				Name:       name,
-				SourceID:   source.ID,
-				SourceName: source.Name,
-				Type:       typ,
-				Server:     server,
-				Port:       port,
-				Country:    country,
-				Alive:      h.Alive,
-				Unverified: h.Unverified,
-				LatencyMS:  h.LatencyMS,
-				CheckedAt:  h.CheckedAt,
-				Error:      h.Error,
+				Name:        name,
+				SourceID:    source.ID,
+				SourceName:  source.Name,
+				Fingerprint: fingerprint,
+				Type:        typ,
+				Server:      server,
+				Port:        port,
+				Country:     country,
+				Alive:       h.Alive,
+				Unverified:  h.Unverified,
+				LatencyMS:   h.LatencyMS,
+				CheckedAt:   h.CheckedAt,
+				Error:       h.Error,
 			}
 			applyNodeQuality(&summary, h)
 			inventory.Total++

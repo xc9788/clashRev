@@ -6,5 +6,5 @@ import "embed"
 
 // FS contains the frontend assets served by the HTTP server.
 //
-//go:embed index.html app.js styles.css favicon.svg
+//go:embed index.html app.js styles.css favicon.svg worldCountries.json
 var FS embed.FS
