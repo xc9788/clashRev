@@ -168,22 +168,22 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 			GeoMMDBURL:        cfg.GeoMMDBURL,
 			GeoASNURL:         cfg.GeoASNURL,
 			VersionCheck:      cfg.MihomoVersionCheck,
-			GatewayEnabled:    cfg.GatewayEnabled,
-			GatewayIP:         cfg.GatewayIP,
-			GatewayTProxyPort: cfg.GatewayTProxyPort,
-			GatewayDNSPort:    cfg.GatewayDNSPort,
+			GatewayEnabled:    s.cfg.GatewayEnabled,
+			GatewayIP:         s.cfg.GatewayIP,
+			GatewayTProxyPort: s.cfg.GatewayTProxyPort,
+			GatewayDNSPort:    s.cfg.GatewayDNSPort,
 		}, logger)
 		if err != nil {
 			return nil, err
 		}
 		s.core = manager
 		s.netgate = netgate.New(netgate.Options{
-			Enabled:    cfg.GatewayEnabled,
-			IP:         cfg.GatewayIP,
-			Interface:  cfg.GatewayInterface,
-			TProxyPort: cfg.GatewayTProxyPort,
-			DNSPort:    cfg.GatewayDNSPort,
-			Firewall:   cfg.GatewayFirewall,
+			Enabled:    s.cfg.GatewayEnabled,
+			IP:         s.cfg.GatewayIP,
+			Interface:  s.cfg.GatewayInterface,
+			TProxyPort: s.cfg.GatewayTProxyPort,
+			DNSPort:    s.cfg.GatewayDNSPort,
+			Firewall:   s.cfg.GatewayFirewall,
 		}, logger)
 		s.gwAuth = &gatewayAuth{svc: s}
 		s.gateway = gateway.New(gateway.Options{
