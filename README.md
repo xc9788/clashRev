@@ -252,8 +252,11 @@ ClashRev 不再在进程内解析节点，而是把节点写入外部 mihomo 配
 - **认证与配额**：在“本地代理”页添加账号，设置 `quota_gb` 和到期时间；账号变更、停用、配额降低会立即断开现有连接；
 - **节点选择与测速**：规则模式下提供类似 Clash 客户端的策略组/节点选择器；`Selector` 组默认第一项，支持整组节点并发测速；`URLTest`/`Fallback`/`LoadBalance` 由内核自动选择；
 - **流量监控与转发日志**：实时显示上下行速率、累计流量、连接数曲线，并按用户/状态/关键字筛选每条转发连接的目标、流量、耗时与错误；
+- **流量记录（持久化）**：逐条连接的明细保存 24 小时，按小时聚合的站点流量保存 7 天；可按客户端 IP、站点（抖音、B 站、腾讯、Google 等）筛选，站点规则内置并支持本地 JSON 与远端拉取，分类时自动合并 `data/mihomo/GeoSite.dat` 中同名分类；
 - 没有托管账号且未设置 `CLASHREV_CORE_AUTH` 时，代理不要求认证；
 - 如果只想本机使用，设置 `CLASHREV_CORE_ALLOW_LAN=false`、`CLASHREV_CORE_BIND_ADDRESS=127.0.0.1`；
+- **持久化流量记录**：SQLite 文件位于 `data/traffic.db`，逐条明细保留 24 小时，按小时聚合保留 7 天；按客户端 IP 与站点汇总，支持抖音、B 站、腾讯、微信、Google、YouTube 等内置分类；
+- **站点规则**：内置常见站点，可通过 `data/traffic-sites.json` 追加或覆盖；配置里的 `remote_url` 可指向一个同格式 JSON，服务启动后和每 24 小时（可调）拉取一次，支持 ETag；分类时会读取 `data/mihomo/GeoSite.dat` 中与站点 id 同名的分类（如 `DOUYIN`、`BILIBILI`），随现有 GEO 更新自动生效；
 - 输出订阅本身仍然由 `/sub/<token>` 提供，和本地代理互不影响。
 
 控制台和代理是两个独立监听：修改控制台端口或反向代理不会影响 `18787`，反之亦然。内核热重启/升级期间，`18787` 监听保持；已有连接可能中断，新连接在内核恢复后继续。
@@ -414,7 +417,7 @@ CLASHREV_PUBLIC_BASE_URL='https://sub.example.com'
 ## 数据与安全
 
 - 控制台默认只监听回环地址；绑定到 `0.0.0.0` 等非回环地址时必须设置 `CLASHREV_ADMIN_TOKEN`，否则直接拒绝启动。
-- `data/` 权限 `0700`，`state.json` 和快照权限 `0600`。但订阅 URL 和节点凭据仍是明文存储，请像保护 SSH 私钥一样保护数据目录。
+- `data/` 权限 `0700`，`state.json`、快照、`traffic.db` 权限 `0600`。但订阅 URL 和节点凭据仍是明文存储，请像保护 SSH 私钥一样保护数据目录；`traffic.db` 还包含客户端 IP 和访问目标，请按内部数据保护。
 - 管理 API 使用 `X-Admin-Token` 或 `Authorization: Bearer ...`；token 使用常量时间比较。
 - 节点矩阵 API 只返回协议、服务器和端口，不返回密码/UUID；完整凭据在管理端下载的 YAML、订阅输出和 `data/snapshots/` 中。
 - `/api/sources/export` 生成的备份包含订阅 URL、token、拉取代理凭据、节点密码/UUID，请像私钥一样保管，不要提交到 Git 或公开分享。
@@ -488,6 +491,12 @@ CLASHREV_PUBLIC_BASE_URL='https://sub.example.com'
 | `POST` | `/api/proxy/groups/{name}/test` | 整组节点并发测速 |
 | `GET` | `/api/proxy/logs` | 转发连接日志，支持 `limit/user/status/q` |
 | `DELETE` | `/api/proxy/logs` | 清空内存中的转发日志 |
+| `GET` | `/api/proxy/traffic` | 持久化流量明细，支持 `ip/site/user/status/from/to/limit` |
+| `GET` | `/api/proxy/traffic/summary` | 7 天站点/客户端/按天汇总，`group_by=site\|ip\|day` |
+| `DELETE` | `/api/proxy/traffic` | 清空持久化明细与汇总 |
+| `GET` | `/api/proxy/traffic/sites` | 当前生效的站点规则 |
+| `PUT` | `/api/proxy/traffic/sites` | 保存站点规则、远端地址与刷新周期 |
+| `POST` | `/api/proxy/traffic/sites/refresh` | 立即拉取远端站点规则 |
 | `GET` | `/api/proxy/users` | 代理账号与配额 |
 | `POST` | `/api/proxy/users` | 创建代理账号 |
 | `PUT` | `/api/proxy/users/{username}` | 修改配额、到期时间或启停 |

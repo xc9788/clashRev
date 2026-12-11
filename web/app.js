@@ -198,6 +198,13 @@
     proxyLogs: [],
     proxyLoading: false,
     proxyFilters: { user: "", status: "", q: "" },
+    trafficSummary: [],
+    trafficLogs: [],
+    trafficSites: { sites: [], remote_url: "", refresh_hours: 24 },
+    trafficFilters: { ip: "", site: "", days: 7 },
+    trafficLoading: false,
+    trafficAvailable: true,
+    trafficTimer: null,
     proxySearchTimer: null,
     searchTimer: null,
     groupEditorTimer: null,
@@ -221,6 +228,8 @@
     if (state.tab === "proxy") {
       loadProxyMonitor({ silent: true });
       loadProxyGroups({ silent: true });
+      loadTrafficSites({ silent: true });
+      loadTraffic({ silent: true });
     }
     state.pollTimer = window.setInterval(() => {
       if (!document.hidden && !state.modalOpen && !$("#login-screen:not([hidden])")) {
@@ -232,6 +241,11 @@
         loadProxyMonitor({ silent: true });
       }
     }, 1000);
+    window.setInterval(() => {
+      if (state.tab === "proxy" && !document.hidden && !state.modalOpen) {
+        loadTraffic({ silent: true });
+      }
+    }, 5000);
   }
 
   async function boot() {
@@ -376,6 +390,11 @@
         clearTimeout(state.proxySearchTimer);
         state.proxySearchTimer = window.setTimeout(() => loadProxyMonitor({ silent: true }), 250);
       }
+      if (event.target.matches("[data-traffic-ip]")) {
+        state.trafficFilters.ip = event.target.value.trim();
+        clearTimeout(state.trafficTimer);
+        state.trafficTimer = window.setTimeout(() => loadTraffic({ silent: true }), 300);
+      }
       if (event.target.matches("[data-health-search]")) {
         state.nodeFilter.q = event.target.value;
         state.nodeFilter.limit = 500;
@@ -444,6 +463,14 @@
         state.proxyFilters.status = event.target.value;
         loadProxyMonitor({ silent: true });
       }
+      if (event.target.matches("[data-traffic-site]")) {
+        state.trafficFilters.site = event.target.value;
+        loadTraffic({ silent: true });
+      }
+      if (event.target.matches("[data-traffic-days]")) {
+        state.trafficFilters.days = Number(event.target.value) || 7;
+        loadTraffic({ silent: true });
+      }
       if (event.target.matches("[data-health-source]")) {
         state.nodeFilter.source_id = event.target.value;
         state.nodeFilter.limit = 500;
@@ -475,6 +502,8 @@
     if (tab === "proxy") {
       loadProxyMonitor({ silent: false });
       loadProxyGroups({ silent: false });
+      loadTrafficSites({ silent: true });
+      loadTraffic({ silent: true });
     }
   }
 
@@ -855,6 +884,31 @@
           <div id="proxy-log-body">${proxyLogsTemplate()}</div>
         </div>
       </section>
+      <section class="panel proxy-history-panel">
+        <div class="panel-head">
+          <div><h3>流量记录</h3><p>按客户端 IP 与站点汇总近 7 天流量；逐条明细保留 24 小时</p></div>
+          <div class="panel-actions">
+            <button class="btn btn-small btn-ghost" data-action="edit-traffic-sites" type="button">${ICONS.globe} 站点规则</button>
+            <button class="btn btn-small btn-ghost" data-action="clear-traffic" type="button">${ICONS.trash} 清空</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="proxy-log-filters traffic-filters">
+            <input type="search" data-traffic-ip placeholder="按客户端 IP 筛选，如 192.168.1.23" value="${escAttr(state.trafficFilters.ip)}" autocomplete="off">
+            <select data-traffic-site aria-label="按站点筛选">
+              <option value="">全部站点</option>
+              ${(state.trafficSites.sites || []).map((site) => `<option value="${escAttr(site.id)}" ${state.trafficFilters.site === site.id ? "selected" : ""}>${esc(site.name || site.id)}</option>`).join("")}
+              <option value="other" ${state.trafficFilters.site === "other" ? "selected" : ""}>其他 / 未分类</option>
+            </select>
+            <select data-traffic-days aria-label="汇总周期">
+              ${[[1, "最近 1 天"], [3, "最近 3 天"], [7, "最近 7 天"]].map(([value, label]) => `<option value="${value}" ${Number(state.trafficFilters.days) === value ? "selected" : ""}>${label}</option>`).join("")}
+            </select>
+            <span class="form-note">小时聚合 · 自动清理过期数据</span>
+          </div>
+          <div id="traffic-summary">${trafficSummaryTemplate()}</div>
+          <div id="traffic-detail">${trafficDetailTemplate()}</div>
+        </div>
+      </section>
       ${proxyUsersTemplate()}`;
   }
 
@@ -959,6 +1013,184 @@
         <td>${fmtNumber(entry.duration_ms || 0)} ms</td>
       </tr>`).join("")}</tbody>
     </table></div>`;
+  }
+
+  function trafficSummaryTemplate() {
+    const items = state.trafficSummary || [];
+    if (!state.trafficAvailable) {
+      return `<div class="table-empty">流量记录未启用。请确认数据目录可写后重启服务。</div>`;
+    }
+    if (!items.length) {
+      return `<div class="table-empty">暂无汇总数据。发起代理请求后，这里会按站点累计上下行流量。</div>`;
+    }
+    const totalUp = items.reduce((sum, item) => sum + (item.up || 0), 0);
+    const totalDown = items.reduce((sum, item) => sum + (item.down || 0), 0);
+    const totalConns = items.reduce((sum, item) => sum + (item.conns || 0), 0);
+    const max = Math.max(1, ...items.map((item) => (item.up || 0) + (item.down || 0)));
+    return `
+      <div class="proxy-traffic-head traffic-summary-head">
+        <div><small>汇总下行</small><b>${fmtBytes(totalDown)}</b></div>
+        <div><small>汇总上行</small><b>${fmtBytes(totalUp)}</b></div>
+        <div><small>连接数</small><b>${fmtNumber(totalConns)}</b></div>
+        <div><small>站点数</small><b>${fmtNumber(items.length)}</b></div>
+      </div>
+      <div class="traffic-site-list">
+        ${items.map((item) => {
+          const total = (item.up || 0) + (item.down || 0);
+          const width = Math.max(2, Math.round((total / max) * 100));
+          return `<div class="traffic-site-row">
+            <span class="traffic-site-name">${esc(item.name || item.site || "其他")}</span>
+            <span class="traffic-site-bar"><i style="width:${width}%"></i></span>
+            <span class="traffic-site-value mono">↓ ${fmtBytes(item.down || 0)} · ↑ ${fmtBytes(item.up || 0)}</span>
+            <span class="traffic-site-conns">${fmtNumber(item.conns || 0)} 连接${item.errors ? ` · ${fmtNumber(item.errors)} 异常` : ""}</span>
+          </div>`;
+        }).join("")}
+      </div>`;
+  }
+
+  function trafficDetailTemplate() {
+    const logs = state.trafficLogs || [];
+    if (!logs.length) {
+      return `<div class="table-empty">最近 24 小时暂无逐条明细。</div>`;
+    }
+    const statusLabels = { ok: "正常", quota: "配额用尽", auth_failed: "认证失败", upstream_error: "上游异常", error: "连接异常" };
+    const siteNames = {};
+    (state.trafficSites.sites || []).forEach((site) => { siteNames[site.id] = site.name || site.id; });
+    return `<div class="node-table-wrap"><table class="node-table proxy-log-table traffic-detail-table">
+      <thead><tr><th>时间</th><th>用户</th><th>客户端</th><th>站点</th><th>目标</th><th>上行</th><th>下行</th><th>状态</th></tr></thead>
+      <tbody>${logs.map((entry) => `<tr>
+        <td class="mono">${esc(fmtDateTime(entry.ts))}</td>
+        <td>${esc(entry.user || "—")}</td>
+        <td class="mono">${esc(entry.client_ip || "—")}</td>
+        <td>${esc(siteNames[entry.site] || (entry.site === "other" ? "其他" : entry.site || "—"))}</td>
+        <td class="mono" title="${escAttr(entry.host || "")}">${esc(entry.host || "—")}</td>
+        <td>${fmtBytes(entry.up || 0)}</td>
+        <td>${fmtBytes(entry.down || 0)}</td>
+        <td><span class="badge ${entry.status === "ok" ? "ok" : entry.status === "auth_failed" ? "warn" : "error"}">${esc(statusLabels[entry.status] || entry.status || "—")}</span></td>
+      </tr>`).join("")}</tbody>
+    </table></div>`;
+  }
+
+  function renderTraffic() {
+    const summary = $("#traffic-summary");
+    if (summary) summary.innerHTML = trafficSummaryTemplate();
+    const detail = $("#traffic-detail");
+    if (detail) detail.innerHTML = trafficDetailTemplate();
+  }
+
+  async function loadTrafficSites({ silent = false } = {}) {
+    try {
+      const data = await api("/api/proxy/traffic/sites");
+      state.trafficSites = { sites: data.sites || [], remote_url: data.remote_url || "", refresh_hours: data.refresh_hours || 24 };
+      if (state.tab === "proxy") {
+        renderApp();
+        renderTraffic();
+      }
+    } catch (error) {
+      if (error instanceof UnauthorizedError) {
+        handleUnauthorized();
+        return;
+      }
+      if (!silent) toast(error.message, "error");
+    }
+  }
+
+  async function loadTraffic({ silent = false } = {}) {
+    if (state.trafficLoading) return;
+    state.trafficLoading = true;
+    try {
+      const filters = state.trafficFilters;
+      const summaryParams = new URLSearchParams({ group_by: "site", days: String(filters.days || 7) });
+      if (filters.ip) summaryParams.set("ip", filters.ip);
+      if (filters.site) summaryParams.set("site", filters.site);
+      const detailParams = new URLSearchParams({ days: "1", limit: "120" });
+      if (filters.ip) detailParams.set("ip", filters.ip);
+      if (filters.site) detailParams.set("site", filters.site);
+      const [summary, detail] = await Promise.all([
+        api(`/api/proxy/traffic/summary?${summaryParams.toString()}`),
+        api(`/api/proxy/traffic?${detailParams.toString()}`),
+      ]);
+      state.trafficSummary = summary.items || [];
+      state.trafficLogs = detail.logs || [];
+      state.trafficAvailable = true;
+      if (state.tab === "proxy") renderTraffic();
+    } catch (error) {
+      if (error instanceof UnauthorizedError) {
+        handleUnauthorized();
+        return;
+      }
+      state.trafficAvailable = false;
+      if (!silent) toast(error.message, "error");
+      if (state.tab === "proxy") renderTraffic();
+    } finally {
+      state.trafficLoading = false;
+    }
+  }
+
+  function openTrafficSitesModal() {
+    const cfg = state.trafficSites || {};
+    const sites = Array.isArray(cfg.sites) ? cfg.sites : [];
+    openModal(`
+      <div class="modal-head">
+        <div><h2>流量站点规则</h2><p>内置常见站点；可追加自定义域名，或从远端 JSON 拉取最新规则</p></div>
+        <button class="icon-btn modal-close" data-action="close-modal" type="button" aria-label="关闭">${ICONS.close}</button>
+      </div>
+      <div class="modal-body">
+        <label class="field"><span>远端规则地址（可选）</span>
+          <input data-traffic-remote type="url" spellcheck="false" placeholder="https://example.com/traffic-sites.json" value="${escAttr(cfg.remote_url || "")}">
+          <small>返回与下方相同的 JSON；每 ${escAttr(String(cfg.refresh_hours || 24))} 小时检查一次，支持 ETag。留空则只用本地规则。</small>
+        </label>
+        <label class="field"><span>刷新间隔（小时）</span>
+          <input data-traffic-refresh type="number" min="1" max="168" value="${escAttr(String(cfg.refresh_hours || 24))}">
+          <small>远端拉取失败时继续使用本地缓存，不影响代理。</small>
+        </label>
+        <label class="field"><span>站点规则 JSON</span>
+          <textarea data-traffic-sites-json rows="16" spellcheck="false" class="mono">${esc(JSON.stringify(sites, null, 2))}</textarea>
+          <small>域名默认按后缀匹配；<code>=example.com</code> 表示精确匹配，<code>*.example.com</code> 等价于后缀。GeoSite.dat 中的同名分类会自动合并。</small>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-action="refresh-traffic-sites" type="button">立即拉取远端</button>
+        <button class="btn btn-ghost" data-action="close-modal" type="button">取消</button>
+        <button class="btn btn-primary" data-action="save-traffic-sites" type="button">保存规则</button>
+      </div>`, { wide: true });
+  }
+
+  async function saveTrafficSites() {
+    let sites;
+    try {
+      sites = JSON.parse($("[data-traffic-sites-json]")?.value || "[]");
+      if (!Array.isArray(sites)) throw new Error("站点列表必须是数组");
+    } catch (error) {
+      toast(`站点规则 JSON 无效：${error.message}`, "error");
+      return;
+    }
+    const remoteURL = $("[data-traffic-remote]")?.value.trim() || "";
+    const refreshHours = Number($("[data-traffic-refresh]")?.value || 24);
+    try {
+      const result = await api("/api/proxy/traffic/sites", {
+        method: "PUT",
+        body: { version: 1, remote_url: remoteURL, refresh_hours: refreshHours, sites },
+      });
+      state.trafficSites = { sites: result.sites || [], remote_url: result.remote_url || "", refresh_hours: result.refresh_hours || 24 };
+      closeModal();
+      if (state.tab === "proxy") renderApp();
+      toast("站点规则已保存", "success");
+      await loadTraffic({ silent: true });
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+
+  async function refreshTrafficSites() {
+    try {
+      await api("/api/proxy/traffic/sites/refresh", { method: "POST" });
+      toast("已拉取远端站点规则", "success");
+      await loadTrafficSites({ silent: true });
+      await loadTraffic({ silent: true });
+    } catch (error) {
+      toast(error.message, "error");
+    }
   }
 
   function renderProxyChart() {
@@ -4118,6 +4350,32 @@
       } catch (error) {
         toast(error.message, "error");
       }
+      return;
+    }
+    if (action === "clear-traffic") {
+      const confirmed = await confirmDialog({ title: "清空流量记录", message: "将删除全部逐条明细和 7 天汇总数据，且无法恢复。", confirmLabel: "清空", danger: true });
+      if (!confirmed) return;
+      try {
+        await api("/api/proxy/traffic", { method: "DELETE" });
+        state.trafficSummary = [];
+        state.trafficLogs = [];
+        renderTraffic();
+        toast("流量记录已清空", "success");
+      } catch (error) {
+        toast(error.message, "error");
+      }
+      return;
+    }
+    if (action === "edit-traffic-sites") {
+      openTrafficSitesModal();
+      return;
+    }
+    if (action === "save-traffic-sites") {
+      await saveTrafficSites();
+      return;
+    }
+    if (action === "refresh-traffic-sites") {
+      await refreshTrafficSites();
       return;
     }
     if (action === "add-proxy-user") {

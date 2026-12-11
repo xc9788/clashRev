@@ -181,3 +181,116 @@ func waitAddr(t *testing.T, server *Server) string {
 	t.Fatal("gateway did not start")
 	return ""
 }
+
+func TestOnLogCallbackReceivesSummary(t *testing.T) {
+	upstream, stopUpstream := startFakeUpstream(t)
+	defer stopUpstream()
+	received := make(chan LogEntry, 4)
+	server := New(Options{
+		ListenAddr:   "127.0.0.1:0",
+		UpstreamAddr: upstream,
+		OnLog:        func(entry LogEntry) { received <- entry },
+	}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = server.Start(ctx) }()
+	addr := waitAddr(t, server)
+
+	client := proxyClient(addr, "")
+	defer client.CloseIdleConnections()
+	if status := request(t, client); status != http.StatusOK {
+		t.Fatalf("status = %d", status)
+	}
+	select {
+	case entry := <-received:
+		if entry.Target != "example.test" || entry.Up <= 0 || entry.Down <= 0 || entry.Status != "ok" {
+			t.Fatalf("unexpected entry: %+v", entry)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for OnLog callback")
+	}
+}
+
+func TestSOCKS5NoAuthRecordsTarget(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		handshake := make([]byte, 3)
+		if _, err := io.ReadFull(conn, handshake); err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte{0x05, 0x00})
+		head := make([]byte, 4)
+		if _, err := io.ReadFull(conn, head); err != nil {
+			return
+		}
+		length := 0
+		switch head[3] {
+		case 0x01:
+			length = 4
+		case 0x03:
+			size := make([]byte, 1)
+			_, _ = io.ReadFull(conn, size)
+			length = int(size[0])
+		case 0x04:
+			length = 16
+		}
+		rest := make([]byte, length+2)
+		if _, err := io.ReadFull(conn, rest); err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		_, _ = io.Copy(io.Discard, conn)
+	}()
+
+	received := make(chan LogEntry, 2)
+	server := New(Options{
+		ListenAddr:   "127.0.0.1:0",
+		UpstreamAddr: listener.Addr().String(),
+		OnLog:        func(entry LogEntry) { received <- entry },
+	}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = server.Start(ctx) }()
+	addr := waitAddr(t, server)
+
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		t.Fatal(err)
+	}
+	reply := make([]byte, 2)
+	if _, err := io.ReadFull(conn, reply); err != nil || reply[0] != 0x05 || reply[1] != 0x00 {
+		t.Fatalf("method reply = %v, err=%v", reply, err)
+	}
+	host := []byte("example.test")
+	request := append([]byte{0x05, 0x01, 0x00, 0x03, byte(len(host))}, host...)
+	request = append(request, 0x00, 0x50)
+	if _, err := conn.Write(request); err != nil {
+		t.Fatal(err)
+	}
+	response := make([]byte, 10)
+	if _, err := io.ReadFull(conn, response); err != nil {
+		t.Fatalf("read socks reply: %v", err)
+	}
+	_ = conn.Close()
+	select {
+	case entry := <-received:
+		if entry.Target != "example.test:80" || entry.User != "anonymous" {
+			t.Fatalf("unexpected entry: %+v", entry)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SOCKS log")
+	}
+}

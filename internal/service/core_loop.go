@@ -282,6 +282,9 @@ func (s *Service) CoreUpdateGeo() error {
 			s.addEvent("warn", fmt.Sprintf("GEO 数据更新失败：%s", err.Error()))
 			return
 		}
+		if s.traffic != nil {
+			s.traffic.ReloadSites()
+		}
 		s.addEvent("info", "GEO 数据更新完成，内核已热重启")
 	}()
 	return nil
@@ -322,6 +325,9 @@ func (s *Service) autoUpdateGeo(ctx context.Context) {
 	if err := s.core.UpdateGeo(updateCtx); err != nil {
 		s.addEvent("warn", fmt.Sprintf("GEO 数据自动更新失败：%s", err.Error()))
 		return
+	}
+	if s.traffic != nil {
+		s.traffic.ReloadSites()
 	}
 	s.addEvent("info", "GEO 数据自动更新完成，内核已热重启")
 }
