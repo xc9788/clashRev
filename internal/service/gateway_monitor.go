@@ -135,17 +135,21 @@ func (s *Service) observeTransparent(conns []core.Connection, gatewayIP string, 
 		if _, ok := current[id]; ok {
 			continue
 		}
+		ident := s.clientIdentity(item.sourceIP)
 		entry := gateway.LogEntry{
-			ID:         s.transparent.next,
-			At:         item.start,
-			Source:     "网关",
-			User:       "网关",
-			Client:     item.sourceIP,
-			Target:     item.target,
-			Status:     "ok",
-			DurationMS: now.Sub(item.start).Milliseconds(),
-			Up:         item.up,
-			Down:       item.down,
+			ID:          s.transparent.next,
+			At:          item.start,
+			Source:      "网关",
+			User:        "网关",
+			Client:      item.sourceIP,
+			ClientMAC:   ident.MAC,
+			ClientName:  ident.Name,
+			ClientScope: deviceScope(ident),
+			Target:      item.target,
+			Status:      "ok",
+			DurationMS:  now.Sub(item.start).Milliseconds(),
+			Up:          item.up,
+			Down:        item.down,
 		}
 		s.transparent.next++
 		if entry.DurationMS < 0 {

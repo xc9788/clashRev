@@ -915,7 +915,7 @@
             <select data-proxy-log-status aria-label="按状态筛选">
               ${[["", "全部状态"], ["ok", "转发正常"], ["quota", "配额用尽"], ["auth_failed", "认证失败"], ["upstream_error", "上游异常"], ["error", "连接异常"]].map(([value, label]) => `<option value="${value}" ${state.proxyFilters.status === value ? "selected" : ""}>${label}</option>`).join("")}
             </select>
-            <input type="search" data-proxy-log-q placeholder="搜索来源 / 目标 / 客户端 / 错误" value="${escAttr(state.proxyFilters.q)}" autocomplete="off">
+            <input type="search" data-proxy-log-q placeholder="搜索来源 / 目标 / 客户端 / MAC / 错误" value="${escAttr(state.proxyFilters.q)}" autocomplete="off">
             <span class="form-note">自动刷新，保留最近 1000 条</span>
           </div>
           <div id="proxy-log-body">${proxyLogsTemplate()}</div>
@@ -927,7 +927,7 @@
     return `
       <section class="panel proxy-history-panel">
         <div class="panel-head">
-          <div><h3>流量记录</h3><p>按客户端 IP 与站点汇总近 7 天流量；逐条明细保留 24 小时，包含透明网关流量</p></div>
+          <div><h3>流量记录</h3><p>按客户端 IP 与站点汇总近 7 天流量；明细保留 24 小时并附带客户端 MAC / 主机名（同网段可观测）</p></div>
           <div class="panel-actions">
             <button class="btn btn-small btn-ghost" data-action="edit-traffic-sites" type="button">${ICONS.globe} 站点规则</button>
             <button class="btn btn-small btn-ghost" data-action="clear-traffic" type="button">${ICONS.trash} 清空</button>
@@ -1128,6 +1128,15 @@
     `;
   }
 
+  function clientDeviceCell(ip, mac, name, scope) {
+    const primary = esc(ip || "—");
+    const parts = [mac, name].filter(Boolean);
+    const remote = scope === "wan" && ip ? `<span class="badge muted device-tag">非本网段</span>` : "";
+    if (!parts.length && !remote) return `<span class="mono">${primary}</span>`;
+    const meta = parts.length ? esc(parts.join(" · ")) : "MAC 不可见";
+    return `<div class="client-device"><span class="mono">${primary}${remote}</span><small class="mono">${meta}</small></div>`;
+  }
+
   function proxyLogsTemplate() {
     const logs = state.proxyLogs || [];
     if (!logs.length) {
@@ -1140,7 +1149,7 @@
         <td class="mono">${esc(fmtDateTime(entry.at))}</td>
         <td><span class="badge ${entry.source === "网关" ? "blue" : "muted"}">${esc(entry.source || "代理")}</span></td>
         <td>${esc(entry.user || "—")}</td>
-        <td class="mono">${esc(entry.client || "—")}</td>
+        <td>${clientDeviceCell(entry.client, entry.client_mac, entry.client_name, entry.client_scope)}</td>
         <td class="mono">${esc(entry.target || "—")}</td>
         <td><span class="badge ${entry.status === "ok" ? "ok" : entry.status === "auth_failed" ? "warn" : "error"}">${esc(statusLabels[entry.status] || entry.status)}</span></td>
         <td>${fmtBytes(entry.up || 0)}</td>
@@ -1196,7 +1205,7 @@
       <tbody>${logs.map((entry) => `<tr>
         <td class="mono">${esc(fmtDateTime(entry.ts))}</td>
         <td>${esc(entry.user || "—")}</td>
-        <td class="mono">${esc(entry.client_ip || "—")}</td>
+        <td>${clientDeviceCell(entry.client_ip, entry.client_mac, entry.client_name, entry.client_scope)}</td>
         <td>${esc(siteNames[entry.site] || (entry.site === "other" ? "其他" : entry.site || "—"))}</td>
         <td class="mono" title="${escAttr(entry.host || "")}">${esc(entry.host || "—")}</td>
         <td>${fmtBytes(entry.up || 0)}</td>

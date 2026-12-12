@@ -173,6 +173,7 @@ mihomo 侧在网关模式下改为：`allow-lan=true`、`bind-address=0.0.0.0`�
 - 过滤 loopback 和本机网关 IP，避免把 18787 的回环上游连接重复统计；
 - 连接关闭时生成 `gateway.LogEntry`（来源“网关”）写入内存日志，并写入 `traffic.Store`；
 - 每秒按连接字节增量累计上下行和连接数，合并到本地代理页的曲线；
+- 连接关闭时用 `internal/device` 把源地址解析成 MAC / 主机名：邻居表（`/proc/net/arp`）按 IP 反查，缺失时发一个 UDP 包触发内核 ARP；主机名优先取本机 dnsmasq 租约，其次反向 DNS；跨网段客户端只标记 `wan`，不伪造 MAC；
 - 长连接只在关闭时生成明细，实时曲线仍按秒更新。
 
 ## 4.2 外部内核与代理网关

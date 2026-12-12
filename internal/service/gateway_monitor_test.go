@@ -1,10 +1,14 @@
 package service
 
 import (
+	"net"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"clashrev/internal/core"
+	"clashrev/internal/device"
 	"clashrev/internal/gateway"
 )
 
@@ -73,5 +77,48 @@ func TestFilterProxyLogsBySourceAndQuery(t *testing.T) {
 	got := filterProxyLogs(logs, gateway.LogFilter{Limit: 10, Query: "b.example"})
 	if len(got) != 1 || got[0].Source != "网关" {
 		t.Fatalf("unexpected filtered logs: %+v", got)
+	}
+}
+
+func TestObserveTransparentEnrichesDeviceIdentity(t *testing.T) {
+	arp := filepath.Join(t.TempDir(), "arp")
+	if err := os.WriteFile(arp, []byte("IP address HW type Flags HW address Mask Device\n192.168.2.23 0x1 0x2 aa:bb:cc:dd:ee:ff * eth0\n"), 0o600); err != nil {
+		t.Fatalf("write arp: %v", err)
+	}
+	resolver := device.New(device.Options{
+		ARPPath: arp,
+		Subnets: func() []*net.IPNet {
+			return []*net.IPNet{{IP: net.IPv4(192, 168, 2, 0).To4(), Mask: net.CIDRMask(24, 32)}}
+		},
+	})
+	s := &Service{transparent: newTransparentMonitor(), devices: resolver}
+	start := time.Now().Add(-2 * time.Second)
+	s.observeTransparent([]core.Connection{{
+		ID:     "c1",
+		Start:  start,
+		Upload: 10, Download: 20,
+		Metadata: core.ConnectionMetadata{SourceIP: "192.168.2.23", Host: "example.com", DestinationPort: "443"},
+	}}, "192.168.1.10", time.Now())
+	s.observeTransparent(nil, "192.168.1.10", time.Now())
+
+	logs := s.transparent.logsCopy()
+	if len(logs) != 1 {
+		t.Fatalf("logs = %d", len(logs))
+	}
+	if logs[0].ClientMAC != "aa:bb:cc:dd:ee:ff" || logs[0].ClientScope != "lan" {
+		t.Fatalf("device fields = %+v", logs[0])
+	}
+}
+
+func TestEnrichLogIdentityStripsPort(t *testing.T) {
+	arp := filepath.Join(t.TempDir(), "arp")
+	if err := os.WriteFile(arp, []byte("IP address HW type Flags HW address Mask Device\n192.168.2.30 0x1 0x2 11:22:33:44:55:66 * eth0\n"), 0o600); err != nil {
+		t.Fatalf("write arp: %v", err)
+	}
+	s := &Service{devices: device.New(device.Options{ARPPath: arp, Subnets: func() []*net.IPNet { return nil }})}
+	entry := gateway.LogEntry{Client: "192.168.2.30:51234"}
+	s.enrichLogIdentity(&entry)
+	if entry.ClientMAC != "11:22:33:44:55:66" || entry.ClientScope != "wan" {
+		t.Fatalf("enriched entry = %+v", entry)
 	}
 }
