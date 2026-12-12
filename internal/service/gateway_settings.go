@@ -28,6 +28,7 @@ type GatewaySettingsInput struct {
 	TUNDevice  *string `json:"tun_device"`
 	TUNStack   *string `json:"tun_stack"`
 	IPv6Block  *bool   `json:"ipv6_block"`
+	BlockQUIC  *bool   `json:"quic_block"`
 }
 
 // ensureGatewaySettings initializes the persisted gateway settings from
@@ -49,6 +50,7 @@ func (s *Service) ensureGatewaySettings() {
 			TUNDevice:  s.cfg.GatewayTUNDevice,
 			TUNStack:   s.cfg.GatewayTUNStack,
 			IPv6Block:  s.cfg.GatewayIPv6Block,
+			BlockQUIC:  model.BoolPtr(s.cfg.GatewayBlockQUIC),
 		}
 		changed = true
 	}
@@ -74,6 +76,12 @@ func (s *Service) ensureGatewaySettings() {
 		gw.TUNStack = s.cfg.GatewayTUNStack
 	}
 	gw.TUNStack = normalizeGatewayTUNStack(gw.TUNStack)
+	// States persisted before QUIC blocking existed carry a nil pointer. Fill
+	// it from the environment/derived default so existing deployments pick up
+	// the safe behaviour without an extra migration step.
+	if gw.BlockQUIC == nil {
+		gw.BlockQUIC = model.BoolPtr(s.cfg.GatewayBlockQUIC)
+	}
 	if gw != *s.state.Gateway {
 		s.state.Gateway = &gw
 		changed = true
@@ -88,6 +96,7 @@ func (s *Service) ensureGatewaySettings() {
 	s.cfg.GatewayTUNDevice = gw.TUNDevice
 	s.cfg.GatewayTUNStack = gw.TUNStack
 	s.cfg.GatewayIPv6Block = gw.IPv6Block
+	s.cfg.GatewayBlockQUIC = gw.BlockQUICEnabled()
 	if changed {
 		s.persistLocked()
 	}
@@ -108,6 +117,7 @@ func (s *Service) GatewaySettings() GatewaySettingsView {
 		TUNDevice:  s.cfg.GatewayTUNDevice,
 		TUNStack:   s.cfg.GatewayTUNStack,
 		IPv6Block:  s.cfg.GatewayIPv6Block,
+		BlockQUIC:  model.BoolPtr(s.cfg.GatewayBlockQUIC),
 	}
 	if s.state.Gateway != nil {
 		gw = *s.state.Gateway
@@ -151,6 +161,9 @@ func (s *Service) UpdateGatewaySettings(ctx context.Context, input GatewaySettin
 	if input.IPv6Block != nil {
 		next.IPv6Block = *input.IPv6Block
 	}
+	if input.BlockQUIC != nil {
+		next.BlockQUIC = model.BoolPtr(*input.BlockQUIC)
+	}
 	next.Mode = normalizeGatewayMode(next.Mode)
 	next.Firewall = normalizeGatewayFirewall(next.Firewall)
 	next.TUNStack = normalizeGatewayTUNStack(next.TUNStack)
@@ -180,6 +193,7 @@ func (s *Service) UpdateGatewaySettings(ctx context.Context, input GatewaySettin
 	s.cfg.GatewayTUNDevice = next.TUNDevice
 	s.cfg.GatewayTUNStack = next.TUNStack
 	s.cfg.GatewayIPv6Block = next.IPv6Block
+	s.cfg.GatewayBlockQUIC = next.BlockQUICEnabled()
 	s.persistLocked()
 	s.mu.Unlock()
 
@@ -200,6 +214,7 @@ func (s *Service) UpdateGatewaySettings(ctx context.Context, input GatewaySettin
 			s.cfg.GatewayTUNDevice = old.TUNDevice
 			s.cfg.GatewayTUNStack = old.TUNStack
 			s.cfg.GatewayIPv6Block = old.IPv6Block
+			s.cfg.GatewayBlockQUIC = old.BlockQUICEnabled()
 			s.persistLocked()
 			s.mu.Unlock()
 			_ = s.core.SetGateway(ctx, old.Enabled, old.Mode, old.IP, old.TProxyPort, old.DNSPort, old.TUNDevice, old.TUNStack)
@@ -208,7 +223,7 @@ func (s *Service) UpdateGatewaySettings(ctx context.Context, input GatewaySettin
 	}
 	if next.Enabled && (s.core == nil || !s.core.Status().Running) {
 		if s.netgate != nil {
-			s.netgate.Configure(netgate.Options{Enabled: true, Mode: next.Mode, IP: next.IP, Interface: next.Interface, TProxyPort: next.TProxyPort, DNSPort: next.DNSPort, Firewall: next.Firewall, TUNDevice: next.TUNDevice, IPv6Block: next.IPv6Block})
+			s.netgate.Configure(netgate.Options{Enabled: true, Mode: next.Mode, IP: next.IP, Interface: next.Interface, TProxyPort: next.TProxyPort, DNSPort: next.DNSPort, Firewall: next.Firewall, TUNDevice: next.TUNDevice, IPv6Block: next.IPv6Block, BlockQUIC: next.BlockQUICEnabled()})
 			s.netgate.Stop()
 			s.netgate.SetError("本地代理内核未运行，请先创建并启用输出订阅")
 		}
@@ -225,6 +240,7 @@ func (s *Service) UpdateGatewaySettings(ctx context.Context, input GatewaySettin
 			Firewall:   next.Firewall,
 			TUNDevice:  next.TUNDevice,
 			IPv6Block:  next.IPv6Block,
+			BlockQUIC:  next.BlockQUICEnabled(),
 		}
 		if err := s.netgate.Update(ctx, opts); err != nil {
 			// Keep the saved settings: the operator can fix privileges and press

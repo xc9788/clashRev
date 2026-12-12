@@ -94,3 +94,20 @@ func TestNodeRecordAliveDays(t *testing.T) {
 		t.Fatalf("alive days=%d", days)
 	}
 }
+
+func TestGatewaySettingsBlockQUICDefault(t *testing.T) {
+	// States persisted before the option existed carry nil: QUIC stays enabled
+	// because the builder compensates through UDP-capable nodes instead.
+	var legacy GatewaySettings
+	if legacy.BlockQUICEnabled() {
+		t.Fatal("legacy state must keep QUIC enabled")
+	}
+	disabled := false
+	if (GatewaySettings{BlockQUIC: &disabled}).BlockQUICEnabled() {
+		t.Fatal("explicit false must keep QUIC enabled")
+	}
+	enabled := true
+	if !(GatewaySettings{BlockQUIC: &enabled}).BlockQUICEnabled() {
+		t.Fatal("explicit true must keep QUIC rejected")
+	}
+}

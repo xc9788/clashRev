@@ -71,6 +71,7 @@ type Config struct {
 	GatewayTUNDevice  string
 	GatewayTUNStack   string
 	GatewayIPv6Block  bool
+	GatewayBlockQUIC  bool
 }
 
 // Load reads CLASHREV_* variables and validates them.
@@ -128,6 +129,11 @@ func Load() (Config, error) {
 		GatewayTUNDevice:  env("CLASHREV_GATEWAY_TUN_DEVICE", "clashrev0"),
 		GatewayTUNStack:   env("CLASHREV_GATEWAY_TUN_STACK", "mixed"),
 		GatewayIPv6Block:  loader.boolean("CLASHREV_GATEWAY_IPV6_BLOCK", false),
+		// QUIC stays enabled by default: generated rules send HTTP/3 through the
+		// UDP-capable group, and only reject it when no node supports UDP. This
+		// gateway-level switch is a manual last resort that forces every
+		// forwarded UDP/443 to TCP.
+		GatewayBlockQUIC: loader.boolean("CLASHREV_GATEWAY_BLOCK_QUIC", false),
 	}
 	if loader.err != nil {
 		return Config{}, loader.err

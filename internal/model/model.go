@@ -44,6 +44,9 @@ const (
 	GroupByRegion   = "region"
 	GroupBySource   = "source"
 	GroupByProtocol = "protocol"
+	// GroupByUDP is not a user-selectable dimension: the builder always emits
+	// the UDP-capable group so QUIC/HTTP3 can bypass TCP-only nodes.
+	GroupByUDP = "udp"
 
 	// GroupType* is the Clash proxy-group type used for generated groups.
 	GroupTypeSelect      = "select"
@@ -494,6 +497,23 @@ type GatewaySettings struct {
 	// gateway), so AAAA-capable domestic sites fall back to IPv4 instead of
 	// bypassing the gateway.
 	IPv6Block bool `json:"ipv6_block,omitempty"`
+	// BlockQUIC rejects forwarded QUIC (HTTP/3) so browsers fall back to TCP.
+	// QUIC is normally compensated through the UDP-capable node group; this
+	// switch is a manual last resort (default off).
+	BlockQUIC *bool `json:"quic_block,omitempty"`
+}
+
+// BoolPtr returns a pointer to value, used for optional persisted booleans
+// whose absence has a non-zero default.
+func BoolPtr(value bool) *bool { return &value }
+
+// BlockQUICEnabled resolves the persisted QUIC switch. States written before
+// the option existed default to off so HTTP/3 keeps working.
+func (g GatewaySettings) BlockQUICEnabled() bool {
+	if g.BlockQUIC == nil {
+		return false
+	}
+	return *g.BlockQUIC
 }
 
 // ProxySettings are runtime-editable settings for the public proxy gateway.

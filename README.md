@@ -29,7 +29,7 @@ ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换�
 - **真实协议检测**：节点默认交给外部 mihomo 的 outbound 实现，通过真实代理请求测试 URL，验证握手、认证和出口链路，而不只是 TCP 端口可达；不支持的协议自动回退 TCP 并在结果中标注。
 - **UDP 协议可验证**：Hysteria / Hysteria2 / TUIC / WireGuard 等 TCP 探测无法判断的节点，现在可以通过内核控制器真实测速；仅 mihomo 也不支持的协议才标记为“未验证”。
 - **本地/局域网混合代理**：公开端口 `18787` 由 ClashRev 网关持有，转发到仅监听回环的 mihomo `18786`；浏览器、终端或局域网设备可把 HTTP/SOCKS5 代理指向它。
-- **透明网关模式**：在 Linux 主机上自动或固定局域网 IP，支持 **TPROXY**（nftables，TCP+UDP）和 **TUN**（mihomo，TCP/UDP/QUIC）两种模式；客户端零配置，透明连接会进入转发日志和流量记录。默认只做重定向 / DNS / 主机自身出站的源地址伪装，转发进 TUN 的客户端流量保留真实源 IP，nftables 链策略为 accept，不安装限制性防火墙。
+- **透明网关模式**：在 Linux 主机上自动或固定局域网 IP，支持 **TPROXY**（nftables，TCP+UDP）和 **TUN**（mihomo，TCP/UDP）两种模式；客户端零配置，透明连接会进入转发日志和流量记录。QUIC/HTTP3 由自动生成的「📡 UDP 节点」组补偿，只经声明支持 UDP 的节点转发；确实没有 UDP 节点时才拒绝 QUIC 让浏览器回落 TCP，避免人机验证、CDN 等 HTTP/3 资源经代理黑洞加载不出来。默认只做重定向 / DNS / 主机自身出站的源地址伪装，转发进 TUN 的客户端流量保留真实源 IP，nftables 链策略为 accept，不安装限制性防火墙。
 - **代理用户与配额**：支持后台添加/停用账号、设置流量配额和到期时间；认证、配额、账号变更立即生效，无需重启代理。密码只保存加盐哈希。
 - **内核热版本升级**：界面检测到新版本后可下载对应平台二进制、校验 SHA256、原子替换并重启内核；公开代理端口保持监听，升级失败自动回滚旧二进制。
 - **GEO 数据管理**：GeoIP / GeoSite / ASN 文件支持状态查看、远程大小比对和在线更新，镜像地址可替换；更新后内核热重启加载新数据。
@@ -50,7 +50,7 @@ ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换�
 - **单节点池**：不选择任何维度时只生成全局自动选择与故障转移组。
 - **本地网络组**：自动生成只包含 `DIRECT` 的 `🏠 本地网络` 选择组，局域网、私有地址和 SSH 默认直连，不会被代理选择影响。
 - **默认本地网络**：主选择组 `🚀 节点选择` 默认指向 `🏠 本地网络`，新导入的配置不会静默接管全部流量；需要代理时切换到自动选择或地区组。
-- **规则输出**：内置局域网/本地域名直连、SSH（TCP 22）默认直连、中国 GEOIP 直连 + MATCH 兜底；支持自定义规则。
+- **规则输出**：内置局域网/本地域名直连、SSH（TCP 22）默认直连、`GEOSITE,cn` / 中国 GEOIP 直连，并在 `MATCH` 前追加 QUIC（UDP 443/8443）到「📡 UDP 节点」组的补偿规则（没有 UDP 节点时改为 `REJECT` 回落 TCP）；支持自定义规则。
 - **本地管理界面**：中文暗色控制台，内置总览、订阅源、输出订阅、本地代理、节点健康、体检报告六个页面；前端随二进制嵌入，无需构建工具。
 - **安全默认值**：控制台裸机默认只监听 `127.0.0.1`；代理默认开放到局域网但认证可选，可按需收紧。数据文件权限 `0600`，订阅 URL 不写入日志。
 
@@ -282,7 +282,7 @@ ClashRev 不再在进程内解析节点，而是把节点写入外部 mihomo 配
 
 ```bash
 CLASHREV_GATEWAY_ENABLED=true
-# tproxy（TCP+UDP，nftables）或 tun（TCP/UDP/QUIC，mihomo TUN）
+# tproxy（TCP+UDP，nftables）或 tun（TCP/UDP，mihomo TUN；QUIC 走 UDP 节点组）
 CLASHREV_GATEWAY_MODE=tproxy
 # 可选；留空时自动选择默认路由网卡上的私有 IPv4
 CLASHREV_GATEWAY_IP=192.168.1.10
@@ -304,6 +304,8 @@ CLASHREV_GATEWAY_TUN_STACK=mixed
 - 主机通过 DHCP 获取地址也可以，程序会读取网卡上的实际 IPv4；但建议在主路由做 **DHCP 静态保留**，否则租约变化后网关地址会漂移。也可以用 `CLASHREV_GATEWAY_IP` 指定固定地址。多网卡/VPN/TUN 环境程序会优先物理私网地址并避开 docker/veth/tun/tailscale 等虚拟网卡；仍建议用 `CLASHREV_GATEWAY_INTERFACE` 明确指定入口网卡。
 - 下游路由器的 WAN/默认网关指向该 IP，DNS 也指向它；下游 LAN 客户端保持 DHCP 自动获取。程序按入口网卡透明接管，不按源网段过滤；下游路由器对客户端做 NAT 时不同网段也可用。若下游路由器不做 NAT 且 LAN 与主机不同网段，需要额外添加回程路由（程序不自动添加）。
 - 默认只操作专用的 `inet clashrev` 表：`prerouting` 做 TPROXY、`dns_redirect` 把 53 重定向到 mihomo DNS、`postrouting` 只对公网目标做源地址伪装（TUN 模式下跳过 TUN 设备，不伪装下游客户端）；所有链 `policy accept`，不会阻断局域网或管理流量。设置 `CLASHREV_GATEWAY_FIREWALL=off` 可完全不改防火墙（包括不写 `ip_forward`），由外部系统自行配置 TPROXY 与转发。
+- **QUIC（HTTP/3）的 UDP 节点补偿**：QUIC 走 UDP，节点如果只支持 TCP 就会黑洞，浏览器未必会为人机验证（Cloudflare Turnstile 等）、部分 CDN 子资源重试 TCP，表现就是“某网站的人机验证加载不出来”。ClashRev 会在生成配置时自动建立 **`📡 UDP 节点`** 组，只收录 `udp: true` 的节点以及 Hysteria/Hysteria2/TUIC/WireGuard 这类 UDP-only 节点，并在默认规则末尾、`MATCH` 之前插入
+  `AND,((NETWORK,udp),(DST-PORT,443)),📡 UDP 节点`（8443 同理）。这样 HTTP/3 始终走支持 UDP 的节点，TCP 仍按原策略组选路；只有**一个 UDP 节点都没有**时才把目标换成 `REJECT`，让浏览器立即回落 TCP。该组类型跟随输出配置的 `group_type`（`select`/`url-test`/`fallback`/`load-balance`/`smart`），在控制台预览与客户端菜单里都能看到。若确认节点虚标 UDP、需要把所有转发的 UDP/443 强制改成 TCP，可手动勾选「强制拒绝 QUIC」（`CLASHREV_GATEWAY_BLOCK_QUIC=true` / API `quic_block: true`），TPROXY 会在 `prerouting` 的 TPROXY 规则之前拒绝、TUN 会在独立 `forward` 链拒绝，仅影响经本机转发的流量。
 - **IPv6 与透明网关**：ClashRev 只接管 IPv4。入口网卡存在全局/ULA IPv6 时，控制台和体检报告会提示“IPv6 会绕过网关”；勾选「阻断局域网 IPv6」（或设置 `CLASHREV_GATEWAY_IPV6_BLOCK=true`）会额外安装 `table ip6 clashrev`，丢弃该网卡转发的 IPv6（链路本地/组播放行），让支持 AAAA 的国内站点回落到 IPv4 经网关转发。该 ip6 表单独下发，容器或内核不支持 IPv6 netfilter 时只告警，不会回滚 IPv4 转发规则。该开关默认关闭，只影响经本机转发的流量，不影响本机自身 IPv6。
 - 网关模式启用且未显式设置 `CLASHREV_ADDR` 时，控制台默认监听 `0.0.0.0:8787`，因此 `http://<网关IP>:8787` 和本机 `http://127.0.0.1:8787` 都可访问；非回环监听仍强制要求 `CLASHREV_ADMIN_TOKEN`。如果 `.env` 里显式写了 `CLASHREV_ADDR=127.0.0.1:8787`，需要改成 `0.0.0.0:8787` 或具体网关 IP，否则只能本机访问。
 - 控制台“本地代理 → 透明网关”会显示解析到的 IP、网卡/网段、TPROXY/DNS 端口、防火墙状态和错误；“转发日志”中来源为“网关”的记录就是透明流量，连接关闭后落一条明细；“流量记录”会按站点/客户端累计。实时曲线按秒更新，进行中的连接不会提前写入明细。
@@ -320,10 +322,10 @@ CLASHREV_GATEWAY_TUN_STACK=mixed
 
 TUN 模式的特点：
 
-- mihomo 自己创建 TUN 接口，原 TCP/UDP/QUIC 全部进入内核；
+- mihomo 自己创建 TUN 接口，原 TCP/UDP（以及未被拒绝的 QUIC）全部进入内核；
 - 不再使用 `tproxy-port`、`mark`、`ip rule`、`table 100`，绕开 TPROXY assign；
 - 仍保留 DNS 重定向到 mihomo `1053`；源地址伪装只作用于主机自身出站流量，转发进 TUN 的客户端流量保留原始源地址，因此转发日志和流量记录能看到真实客户端 IP；
-- 支持 TCP、UDP、QUIC；
+- 支持 TCP、UDP；QUIC 由「📡 UDP 节点」组自动补偿，只有没有 UDP 节点时才回落 TCP；
 - 转发日志会把同网段客户端解析为 IP + MAC + 主机名（MAC 来自本机邻居表，主机名来自本机 dnsmasq 租约或反向 DNS）；经下游路由器 NAT 的设备只能看到路由器地址，MAC 不可见；
 - 需要 `/dev/net/tun`、root 或 `CAP_NET_ADMIN`。
 
@@ -349,7 +351,7 @@ TUN 模式不依赖 TPROXY 的策略路由，适合飞牛/群晖等 Docker macvl
 
 - 当前只处理 IPv4；IPv6 流量不会被透明接管。可在控制台开启「阻断局域网 IPv6」（`CLASHREV_GATEWAY_IPV6_BLOCK=true`）把转发的 IPv6 丢弃，让客户端回落到 IPv4，或在下游路由器关闭 IPv6。
 - 依赖 mihomo 的 TPROXY 与 fake-ip DNS。客户端使用 DoH/DoT 绕过 53 端口时，域名规则可能退化为 IP 规则。
-- UDP/QUIC 是否可用取决于订阅节点是否支持 UDP；不支持 UDP 的节点会表现为连接失败或回落。
+- UDP/QUIC 是否可用取决于订阅节点是否支持 UDP；生成配置会自动把 HTTP/3 补偿到「📡 UDP 节点」组（只含声明支持 UDP 的节点），完全没有 UDP 节点时才让浏览器回落 TCP。
 - 下游路由器如果再 NAT 一层，会形成双 NAT；主机游戏/端口映射可能需要 DMZ 或改为旁路由网关模式。
 - Docker 部署需要 `network_mode: host`、`cap_add: [NET_ADMIN, NET_RAW]`，并允许容器写 `/proc/sys/net/ipv4/ip_forward`；默认 compose 只发布显式代理端口，不启用网关模式。
 
@@ -459,10 +461,11 @@ socks5h://user:password@127.0.0.1:1080
 | `CLASHREV_GATEWAY_TPROXY_PORT` | `18785` | mihomo TPROXY 监听端口，不能与内部/公开端口冲突 |
 | `CLASHREV_GATEWAY_DNS_PORT` | `1053` | mihomo DNS 监听端口，nftables 会把 53 重定向到这里 |
 | `CLASHREV_GATEWAY_FIREWALL` | `nftables` | `nftables` 安装重定向/NAT 规则；`off` 完全交给外部防火墙 |
-| `CLASHREV_GATEWAY_MODE` | `tproxy` | `tproxy` 用 nftables TPROXY（TCP+UDP）；`tun` 用 mihomo TUN（TCP/UDP/QUIC，推荐 Docker/macvlan） |
+| `CLASHREV_GATEWAY_MODE` | `tproxy` | `tproxy` 用 nftables TPROXY（TCP+UDP）；`tun` 用 mihomo TUN（TCP/UDP，推荐 Docker/macvlan；QUIC 走 UDP 节点组） |
 | `CLASHREV_GATEWAY_TUN_DEVICE` | `clashrev0` | TUN 模式创建的接口名 |
 | `CLASHREV_GATEWAY_TUN_STACK` | `mixed` | TUN 栈：`mixed` / `gvisor` / `system` |
 | `CLASHREV_GATEWAY_IPV6_BLOCK` | `false` | 丢弃入口网卡转发的 IPv6，迫使 AAAA 站点回落 IPv4 经透明网关；仅首次默认值，控制台可改 |
+| `CLASHREV_GATEWAY_BLOCK_QUIC` | `false` | 手动强制拒绝入口网卡转发的 QUIC（UDP/443）并回落 TCP；默认关闭，HTTP/3 由「📡 UDP 节点」组自动补偿，仅当节点虚标 UDP 时使用；控制台可改 |
 | `CLASHREV_CORE_ALLOW_LAN` | `true` | 是否允许局域网访问代理网关 |
 | `CLASHREV_CORE_AUTH` | 空 | 可选的静态认证 `user:pass`，逗号分隔多个；托管账号优先 |
 | `CLASHREV_CORE_PROFILE` | 空 | 固定使用的输出配置 ID 或名称；空为第一个启用配置 |

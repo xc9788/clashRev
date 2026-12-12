@@ -119,6 +119,57 @@ func TestRenderTUNNFTDefaultsDeviceName(t *testing.T) {
 	}
 }
 
+func TestRenderNFTRejectsQUICBeforeTPROXY(t *testing.T) {
+	script := RenderNFT(RuleConfig{Interface: "eth0", IP: "172.16.8.240", BlockQUIC: true})
+	reject := `iifname "eth0" meta l4proto udp th dport 443 reject`
+	if !strings.Contains(script, reject) {
+		t.Fatalf("QUIC must be rejected when BlockQUIC is set:\n%s", script)
+	}
+	// The reject must run before TPROXY, otherwise QUIC is delivered to the
+	// kernel and black-holes instead of falling back to TCP.
+	rejectAt := strings.Index(script, reject)
+	tproxyAt := strings.Index(script, "tproxy to :18785")
+	if rejectAt < 0 || tproxyAt < 0 || rejectAt > tproxyAt {
+		t.Fatalf("QUIC reject must precede TPROXY:\n%s", script)
+	}
+	// DNS and private destinations still short-circuit before the reject.
+	if !strings.Contains(script, `meta l4proto { tcp, udp } th dport 53 return`) {
+		t.Fatalf("DNS return rule missing:\n%s", script)
+	}
+}
+
+func TestRenderTUNNFTRejectsForwardedQUIC(t *testing.T) {
+	script := RenderNFT(RuleConfig{Mode: "tun", Interface: "eth0", BlockQUIC: true})
+	for _, want := range []string{
+		"chain forward",
+		"type filter hook forward priority filter; policy accept;",
+		`iifname "eth0" ip daddr { 10.0.0.0/8`,
+		`iifname "eth0" meta l4proto udp th dport 443 reject`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("TUN script missing %q:\n%s", want, script)
+		}
+	}
+	// A forward chain is only needed for the QUIC guard; it must not appear
+	// when the option is off.
+	off := RenderNFT(RuleConfig{Mode: "tun", Interface: "eth0"})
+	if strings.Contains(off, "chain forward") {
+		t.Fatalf("forward chain must be opt-in:\n%s", off)
+	}
+}
+
+func TestRenderNFTQUICGuardDisabled(t *testing.T) {
+	for _, cfg := range []RuleConfig{
+		{Interface: "eth0", IP: "172.16.8.240"},
+		{Mode: "tun", Interface: "eth0"},
+	} {
+		script := RenderNFT(cfg)
+		if strings.Contains(script, "th dport 443 reject") {
+			t.Fatalf("QUIC guard must be opt-in:\n%s", script)
+		}
+	}
+}
+
 func TestRenderIPv6Guard(t *testing.T) {
 	script := RenderIPv6Guard(RuleConfig{Interface: "eth0", BlockIPv6: true})
 	for _, want := range []string{

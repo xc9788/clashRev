@@ -78,6 +78,7 @@
     protocol: "节点协议",
     custom: "自定义",
     manual: "手动分组",
+    udp: "UDP",
   };
   const GROUP_TYPE_LABELS = {
     select: "手动选择",
@@ -1010,6 +1011,7 @@
     const tunDevice = settings.tun_device || "clashrev0";
     const tunStack = settings.tun_stack || "mixed";
     const ipv6Block = Boolean(settings.ipv6_block ?? status.ipv6_block);
+    const quicBlock = Boolean(settings.quic_block ?? status.quic_block ?? false);
     const ipv6 = Array.isArray(status.ipv6) ? status.ipv6 : [];
     const summary = enabled ? `
       <div class="gateway-summary">
@@ -1080,6 +1082,10 @@
             <label class="gateway-toggle-row">
               <input type="checkbox" data-gateway-ipv6-block ${ipv6Block ? "checked" : ""}>
               <span><b>阻断局域网 IPv6</b><small>ClashRev 只接管 IPv4。勾选后丢弃入口网卡转发的 IPv6（链路本地/组播除外），让支持 AAAA 的国内站点回落到 IPv4 经网关转发；仅影响经本机转发的流量，不影响本机 IPv6。</small></span>
+            </label>
+            <label class="gateway-toggle-row">
+              <input type="checkbox" data-gateway-quic-block ${quicBlock ? "checked" : ""}>
+              <span><b>强制拒绝 QUIC（HTTP/3）</b><small>默认关闭。QUIC 默认会自动走「📡 UDP 节点」组补偿，只有该组为空时才拒绝并让浏览器回落 TCP。仅当所有节点都声明支持 UDP 但实际仍不可用（节点虚标 UDP）时，才建议勾选此项把所有转发的 UDP/443 强制改成 TCP。</small></span>
             </label>
             <div class="panel-actions">
               <button class="btn btn-small btn-primary" data-action="save-gateway" type="button">${ICONS.check} 保存并应用</button>
@@ -1483,6 +1489,7 @@
       tun_device: ($("[data-gateway-tun-device]")?.value || "").trim(),
       tun_stack: $("[data-gateway-tun-stack]")?.value || "mixed",
       ipv6_block: Boolean($("[data-gateway-ipv6-block]")?.checked),
+      quic_block: Boolean($("[data-gateway-quic-block]")?.checked),
     };
     try {
       const result = await api("/api/gateway", { method: "PUT", body: payload });

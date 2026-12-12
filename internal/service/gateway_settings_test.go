@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"testing"
 
 	"clashrev/internal/config"
@@ -74,5 +75,49 @@ func TestNormalizeGatewayModeAndStack(t *testing.T) {
 	}
 	if got := normalizeGatewayTUNStack("bad"); got != "mixed" {
 		t.Fatalf("normalizeGatewayTUNStack(bad) = %q", got)
+	}
+}
+
+func TestUpdateGatewaySettingsPersistsQUICBlock(t *testing.T) {
+	env := newTestEnv(t, "")
+	mode := "tproxy"
+	firewall := "nftables"
+	tproxyPort := 18785
+	dnsPort := 1053
+	base := GatewaySettingsInput{
+		Mode: &mode, Firewall: &firewall, TProxyPort: &tproxyPort, DNSPort: &dnsPort,
+	}
+	enabled := true
+	base.BlockQUIC = &enabled
+	view, err := env.svc.UpdateGatewaySettings(context.Background(), base)
+	if err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	if !view.BlockQUICEnabled() {
+		t.Fatalf("quic_block not persisted as enabled: %+v", view.GatewaySettings)
+	}
+	if !env.svc.cfg.GatewayBlockQUIC {
+		t.Fatal("resolved config must follow the persisted switch")
+	}
+
+	disabled := false
+	view, err = env.svc.UpdateGatewaySettings(context.Background(), GatewaySettingsInput{BlockQUIC: &disabled})
+	if err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	if view.BlockQUICEnabled() {
+		t.Fatalf("quic_block not persisted as disabled: %+v", view.GatewaySettings)
+	}
+	if env.svc.cfg.GatewayBlockQUIC {
+		t.Fatal("resolved config must follow the persisted switch")
+	}
+
+	// Omitting the field must keep the current value.
+	view, err = env.svc.UpdateGatewaySettings(context.Background(), GatewaySettingsInput{})
+	if err != nil {
+		t.Fatalf("noop: %v", err)
+	}
+	if view.BlockQUICEnabled() {
+		t.Fatalf("omitted quic_block must not flip the setting: %+v", view.GatewaySettings)
 	}
 }
