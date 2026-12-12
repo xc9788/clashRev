@@ -1010,6 +1010,7 @@
     const tunDevice = settings.tun_device || "clashrev0";
     const tunStack = settings.tun_stack || "mixed";
     const ipv6Block = Boolean(settings.ipv6_block ?? status.ipv6_block);
+    const quicBlock = Boolean(settings.quic_block ?? status.quic_block ?? true);
     const ipv6 = Array.isArray(status.ipv6) ? status.ipv6 : [];
     const summary = enabled ? `
       <div class="gateway-summary">
@@ -1080,6 +1081,10 @@
             <label class="gateway-toggle-row">
               <input type="checkbox" data-gateway-ipv6-block ${ipv6Block ? "checked" : ""}>
               <span><b>阻断局域网 IPv6</b><small>ClashRev 只接管 IPv4。勾选后丢弃入口网卡转发的 IPv6（链路本地/组播除外），让支持 AAAA 的国内站点回落到 IPv4 经网关转发；仅影响经本机转发的流量，不影响本机 IPv6。</small></span>
+            </label>
+            <label class="gateway-toggle-row">
+              <input type="checkbox" data-gateway-quic-block ${quicBlock ? "checked" : ""}>
+              <span><b>拒绝 QUIC（HTTP/3）</b><small>默认勾选：丢弃入口网卡转发的 UDP/443 并回 ICMP，让浏览器立即改用 TCP。经代理节点的 QUIC 在节点不支持 UDP 或上游封锁时会黑洞，人机验证（Cloudflare Turnstile 等）和部分 CDN 资源会一直加载不出来；全部节点都支持 UDP/QUIC 时可取消勾选恢复 HTTP/3。</small></span>
             </label>
             <div class="panel-actions">
               <button class="btn btn-small btn-primary" data-action="save-gateway" type="button">${ICONS.check} 保存并应用</button>
@@ -1483,6 +1488,7 @@
       tun_device: ($("[data-gateway-tun-device]")?.value || "").trim(),
       tun_stack: $("[data-gateway-tun-stack]")?.value || "mixed",
       ipv6_block: Boolean($("[data-gateway-ipv6-block]")?.checked),
+      quic_block: Boolean($("[data-gateway-quic-block]")?.checked),
     };
     try {
       const result = await api("/api/gateway", { method: "PUT", body: payload });

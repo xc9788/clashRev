@@ -144,6 +144,7 @@ func (s *Service) rebuildCore(ctx context.Context) {
 				Firewall:   settings.Firewall,
 				TUNDevice:  settings.TUNDevice,
 				IPv6Block:  settings.IPv6Block,
+				BlockQUIC:  settings.BlockQUICEnabled(),
 			}
 			var err error
 			if !s.netgate.Status().Enabled {

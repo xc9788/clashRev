@@ -494,6 +494,24 @@ type GatewaySettings struct {
 	// gateway), so AAAA-capable domestic sites fall back to IPv4 instead of
 	// bypassing the gateway.
 	IPv6Block bool `json:"ipv6_block,omitempty"`
+	// BlockQUIC rejects forwarded QUIC (HTTP/3) so browsers fall back to TCP
+	// instead of waiting on a QUIC handshake the proxy path cannot complete.
+	// A nil pointer means the deployment was persisted before this option
+	// existed: the built-in default (enabled) applies.
+	BlockQUIC *bool `json:"quic_block,omitempty"`
+}
+
+// BoolPtr returns a pointer to value, used for optional persisted booleans
+// whose absence has a non-zero default.
+func BoolPtr(value bool) *bool { return &value }
+
+// BlockQUICEnabled resolves the persisted QUIC switch, defaulting to enabled
+// for states written before the option existed.
+func (g GatewaySettings) BlockQUICEnabled() bool {
+	if g.BlockQUIC == nil {
+		return true
+	}
+	return *g.BlockQUIC
 }
 
 // ProxySettings are runtime-editable settings for the public proxy gateway.

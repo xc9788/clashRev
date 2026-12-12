@@ -44,6 +44,9 @@ type Options struct {
 	// IPv6Block drops forwarded IPv6 so clients fall back to the IPv4
 	// transparent proxy instead of bypassing it with AAAA-capable sites.
 	IPv6Block bool
+	// BlockQUIC rejects forwarded QUIC so browsers fall back to TCP instead of
+	// waiting on a proxy path that cannot carry HTTP/3 reliably.
+	BlockQUIC bool
 	Logger    *slog.Logger
 }
 
@@ -60,6 +63,7 @@ type Status struct {
 	Firewall   string `json:"firewall,omitempty"`
 	TUNDevice  string `json:"tun_device,omitempty"`
 	IPv6Block  bool   `json:"ipv6_block,omitempty"`
+	BlockQUIC  bool   `json:"quic_block,omitempty"`
 	// IPv6 lists the global/ULA addresses found on the entry interface. A
 	// non-empty list means the LAN has IPv6 available and some clients will
 	// bypass the IPv4-only gateway unless IPv6 is blocked there.
@@ -133,6 +137,7 @@ func (m *Manager) Configure(opts Options) {
 	m.status.Firewall = opts.Firewall
 	m.status.TUNDevice = opts.TUNDevice
 	m.status.IPv6Block = opts.IPv6Block
+	m.status.BlockQUIC = opts.BlockQUIC
 	m.status.UpdatedAt = time.Now()
 }
 
@@ -160,6 +165,7 @@ func (m *Manager) Update(ctx context.Context, opts Options) error {
 		Firewall:   opts.Firewall,
 		TUNDevice:  opts.TUNDevice,
 		IPv6Block:  opts.IPv6Block,
+		BlockQUIC:  opts.BlockQUIC,
 		UpdatedAt:  time.Now(),
 	}
 	m.applied = false
@@ -219,6 +225,7 @@ func (m *Manager) Start(ctx context.Context) error {
 		Firewall:   m.opts.Firewall,
 		TUNDevice:  m.opts.TUNDevice,
 		IPv6Block:  m.opts.IPv6Block,
+		BlockQUIC:  m.opts.BlockQUIC,
 		UpdatedAt:  time.Now(),
 	}
 	if err := m.startLocked(ctx); err != nil {
@@ -308,6 +315,7 @@ func (m *Manager) startLocked(ctx context.Context) error {
 				TProxyPort: m.opts.TProxyPort,
 				DNSPort:    m.opts.DNSPort,
 				TUNDevice:  m.opts.TUNDevice,
+				BlockQUIC:  m.opts.BlockQUIC,
 			}), "-f", "-"); err != nil {
 				m.restoreForwarding()
 				return fmt.Errorf("安装 TUN 模式 nftables 规则失败: %w", err)
@@ -326,6 +334,7 @@ func (m *Manager) startLocked(ctx context.Context) error {
 		CIDR:       cidr,
 		TProxyPort: m.opts.TProxyPort,
 		DNSPort:    m.opts.DNSPort,
+		BlockQUIC:  m.opts.BlockQUIC,
 	}), "-f", "-"); err != nil {
 		m.restoreForwarding()
 		return fmt.Errorf("安装 nftables 规则失败: %w", err)

@@ -22,6 +22,14 @@ type RuleConfig struct {
 	// separate transaction: a kernel/netns without the ip6 family must not roll
 	// back the IPv4 redirect rules that make the gateway work.
 	BlockIPv6 bool
+	// BlockQUIC rejects forwarded QUIC (UDP/443) with an ICMP port unreachable.
+	// Relaying HTTP/3 through an arbitrary proxy node is unreliable: a node
+	// without UDP support, or an upstream that filters QUIC, makes the exchange
+	// black-hole instead of failing. Browsers then wait for the QUIC handshake
+	// timeout and do not always retry the affected subresources over TCP, which
+	// is exactly how captcha widgets and some CDNs end up blank. Rejecting the
+	// first datagram makes the browser fall back to TCP immediately.
+	BlockQUIC bool
 }
 
 // privateDestinations are never transparently proxied: LAN-to-LAN traffic and
@@ -61,6 +69,13 @@ func RenderNFT(cfg RuleConfig) string {
 	// redirected query is not stolen by the transparent proxy listener.
 	fmt.Fprintf(&b, "    iifname %q meta l4proto { tcp, udp } th dport 53 return\n", iface)
 	fmt.Fprintf(&b, "    iifname %q ip daddr { %s } return\n", iface, privateDestinations)
+	// QUIC (HTTP/3) is UDP and cannot be TPROXY-relayed reliably through every
+	// upstream node. Reject it before the TPROXY rule so the client (browser,
+	// captcha widget, CDN request) retries over TCP instead of hanging on a
+	// black-holed QUIC handshake.
+	if cfg.BlockQUIC {
+		fmt.Fprintf(&b, "    iifname %q meta l4proto udp th dport 443 reject\n", iface)
+	}
 	// Do not filter on the host's own LAN CIDR: a downstream router may route
 	// its clients' private addresses without NAT, and those packets still need
 	// to reach the transparent listener.
@@ -104,6 +119,16 @@ func renderTUNNFT(cfg RuleConfig) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "table ip clashrev {\n")
+	if cfg.BlockQUIC {
+		// A filter chain is needed because TUN mode has no TPROXY hook to
+		// reject from; forwarded LAN QUIC is refused before it reaches the TUN
+		// so the client falls back to TCP (see BlockQUIC).
+		fmt.Fprintf(&b, "  chain forward {\n")
+		fmt.Fprintf(&b, "    type filter hook forward priority filter; policy accept;\n")
+		fmt.Fprintf(&b, "    iifname %q ip daddr { %s } return\n", iface, privateDestinations)
+		fmt.Fprintf(&b, "    iifname %q meta l4proto udp th dport 443 reject\n", iface)
+		fmt.Fprintf(&b, "  }\n")
+	}
 	fmt.Fprintf(&b, "  chain dns_redirect {\n")
 	fmt.Fprintf(&b, "    type nat hook prerouting priority dstnat; policy accept;\n")
 	fmt.Fprintf(&b, "    iifname %q meta l4proto { tcp, udp } th dport 53 redirect to :%d\n", iface, cfg.DNSPort)

@@ -474,6 +474,7 @@ GET /api/gateway
     "firewall": "nftables",
     "tun_device": "clashrev0",
     "ipv6_block": true,
+    "quic_block": true,
     "ipv6": ["2408:8207:1234::1"],
     "updated_at": "2026-01-01T00:00:00Z"
   },
@@ -488,12 +489,13 @@ GET /api/gateway
     "tun_device": "clashrev0",
     "tun_stack": "mixed",
     "ipv6_block": true,
+    "quic_block": true,
     "status": { "enabled": true, "running": true }
   }
 }
 ```
 
-`gateway` 是实时状态：`enabled` 表示配置开关，`running` 表示 nftables/策略路由已生效，`error` 会说明缺少 root/CAP_NET_ADMIN、`nft`/`ip` 命令或防火墙被设为 `off` 等状态。`ipv6` 列出入口网卡上的全局/ULA IPv6 地址（非空即表示 LAN 有 IPv6，会绕过只接管 IPv4 的网关）；`ipv6_block` 表示是否已额外安装 `table ip6 clashrev` 丢弃转发的 IPv6。`settings` 是持久化设置，`ip`/`interface` 为空表示自动检测；`/api/bootstrap` 同时返回 `gateway` 与 `gateway_settings`。
+`gateway` 是实时状态：`enabled` 表示配置开关，`running` 表示 nftables/策略路由已生效，`error` 会说明缺少 root/CAP_NET_ADMIN、`nft`/`ip` 命令或防火墙被设为 `off` 等状态。`ipv6` 列出入口网卡上的全局/ULA IPv6 地址（非空即表示 LAN 有 IPv6，会绕过只接管 IPv4 的网关）；`ipv6_block` 表示是否已额外安装 `table ip6 clashrev` 丢弃转发的 IPv6；`quic_block` 表示是否已拒绝入口网卡转发的 QUIC（UDP/443），使浏览器回落到 TCP。`settings` 是持久化设置，`ip`/`interface` 为空表示自动检测；`/api/bootstrap` 同时返回 `gateway` 与 `gateway_settings`。
 
 ```http
 PUT /api/gateway
@@ -509,11 +511,12 @@ Content-Type: application/json
   "firewall": "nftables",
   "tun_device": "clashrev0",
   "tun_stack": "mixed",
-  "ipv6_block": false
+  "ipv6_block": false,
+  "quic_block": true
 }
 ```
 
-所有字段可选；`mode` 为 `tproxy` 或 `tun`；`ip` 必须是 IPv4 或空字符串，`interface` 必须是本机存在的网卡名，`firewall` 为 `nftables` 或 `off`；TUN 模式还接受 `tun_device` 和 `tun_stack`（`mixed` / `gvisor` / `system`）；`ipv6_block` 为布尔值，开启后会丢弃入口网卡转发的 IPv6（链路本地/组播除外），让支持 AAAA 的站点回落 IPv4 经网关。保存后写入 `state.json`，并立即重载 mihomo 配置与主机转发规则；如果规则安装失败，设置仍会保留，响应中的 `gateway.error` 会给出原因，可修复权限后调用 apply 重试。`CLASHREV_GATEWAY_*` 只作为首次默认值。
+所有字段可选；`mode` 为 `tproxy` 或 `tun`；`ip` 必须是 IPv4 或空字符串，`interface` 必须是本机存在的网卡名，`firewall` 为 `nftables` 或 `off`；TUN 模式还接受 `tun_device` 和 `tun_stack`（`mixed` / `gvisor` / `system`）；`ipv6_block` 为布尔值，开启后会丢弃入口网卡转发的 IPv6（链路本地/组播除外），让支持 AAAA 的站点回落 IPv4 经网关；`quic_block` 为布尔值，开启后拒绝入口网卡转发的 QUIC（UDP/443），让浏览器立即回落 TCP（默认开启，确认节点支持 UDP/QUIC 后可关闭）。保存后写入 `state.json`，并立即重载 mihomo 配置与主机转发规则；如果规则安装失败，设置仍会保留，响应中的 `gateway.error` 会给出原因，可修复权限后调用 apply 重试。`CLASHREV_GATEWAY_*` 只作为首次默认值。
 
 ```http
 POST /api/gateway/apply
