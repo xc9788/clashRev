@@ -98,6 +98,12 @@ func (s *Service) CreateProxyUser(input ProxyUserInput) (ProxyUserView, error) {
 		return ProxyUserView{}, conflict("用户名已存在")
 	}
 	s.state.ProxyUsers = append(s.state.ProxyUsers, user)
+	if s.gwAuth != nil {
+		// Drop any counter orphaned by a previous account with the same name so
+		// the new account starts from zero usage.
+		s.gwAuth.removeUser(username)
+		s.gwAuth.applyUser(user)
+	}
 	s.eventLocked("info", fmt.Sprintf("已添加代理用户「%s」", username), "", "")
 	s.persistLocked()
 	s.mu.Unlock()
@@ -133,6 +139,9 @@ func (s *Service) UpdateProxyUser(username string, input ProxyUserInput) (ProxyU
 	}
 	user.ExpiresAt = input.ExpiresAt
 	user.UpdatedAt = s.now()
+	if s.gwAuth != nil {
+		s.gwAuth.applyUser(*user)
+	}
 	view := proxyUserView(*user)
 	s.eventLocked("info", fmt.Sprintf("已更新代理用户「%s」", username), "", "")
 	s.persistLocked()
@@ -155,6 +164,9 @@ func (s *Service) DeleteProxyUser(username string) error {
 			break
 		}
 	}
+	if s.gwAuth != nil {
+		s.gwAuth.removeUser(username)
+	}
 	s.eventLocked("warn", fmt.Sprintf("已删除代理用户「%s」", user.Username), "", "")
 	s.persistLocked()
 	s.mu.Unlock()
@@ -172,6 +184,9 @@ func (s *Service) ResetProxyUsage(username string) (ProxyUserView, error) {
 	}
 	user.UsedBytes = 0
 	user.UpdatedAt = s.now()
+	if s.gwAuth != nil {
+		s.gwAuth.resetUsage(username)
+	}
 	view := proxyUserView(*user)
 	s.persistLocked()
 	s.mu.Unlock()
