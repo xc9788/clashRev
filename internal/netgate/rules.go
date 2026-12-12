@@ -18,6 +18,10 @@ type RuleConfig struct {
 	// keep its original source address so the forwarding log and the traffic
 	// store can attribute connections to the real downstream client.
 	TUNDevice string
+	// BlockIPv6 is consumed by RenderIPv6Guard, which the manager installs as a
+	// separate transaction: a kernel/netns without the ip6 family must not roll
+	// back the IPv4 redirect rules that make the gateway work.
+	BlockIPv6 bool
 }
 
 // privateDestinations are never transparently proxied: LAN-to-LAN traffic and
@@ -110,6 +114,33 @@ func renderTUNNFT(cfg RuleConfig) string {
 	// address; everything else (host dials, forwarded traffic leaving via a
 	// physical NIC) is still translated.
 	fmt.Fprintf(&b, "    oifname != %q ip daddr != { %s } masquerade\n", tun, privateDestinations)
+	fmt.Fprintf(&b, "  }\n")
+	fmt.Fprintf(&b, "}\n")
+	return b.String()
+}
+
+// RenderIPv6Guard drops forwarded IPv6 traffic from the LAN interface when the
+// operator asked ClashRev to force clients onto the IPv4 transparent proxy.
+// Link-local and multicast destinations return early so neighbour discovery and
+// LAN management keep working; only routed (global/ULA) traffic is dropped.
+//
+// It is a standalone nftables script so the manager can install it in its own
+// transaction and treat an unsupported ip6 family as a warning instead of
+// failing the whole gateway.
+func RenderIPv6Guard(cfg RuleConfig) string {
+	if !cfg.BlockIPv6 {
+		return ""
+	}
+	iface := strings.TrimSpace(cfg.Interface)
+	if iface == "" {
+		iface = "lo"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "table ip6 clashrev {\n")
+	fmt.Fprintf(&b, "  chain forward {\n")
+	fmt.Fprintf(&b, "    type filter hook forward priority filter; policy accept;\n")
+	fmt.Fprintf(&b, "    iifname %q ip6 daddr { fe80::/10, ff00::/8 } return\n", iface)
+	fmt.Fprintf(&b, "    iifname %q drop\n", iface)
 	fmt.Fprintf(&b, "  }\n")
 	fmt.Fprintf(&b, "}\n")
 	return b.String()

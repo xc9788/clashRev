@@ -850,3 +850,22 @@ func TestBuildGroupTypeFallbackAndLoadBalance(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultRulesMatchDomesticDomainsBeforeGeoIP(t *testing.T) {
+	rules := DefaultRules()
+	geoSite, geoIP := -1, -1
+	for index, rule := range rules {
+		switch rule {
+		case "GEOSITE,cn,DIRECT":
+			geoSite = index
+		case "GEOIP,CN,DIRECT":
+			geoIP = index
+		}
+	}
+	if geoSite < 0 || geoIP < 0 {
+		t.Fatalf("default rules missing domestic rules: %v", rules)
+	}
+	if geoSite > geoIP {
+		t.Fatalf("GEOSITE,cn must run before GEOIP,CN so misclassified CDN IPs stay direct: %v", rules)
+	}
+}

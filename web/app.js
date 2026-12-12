@@ -1009,6 +1009,8 @@
     const mode = settings.mode || status.mode || "tproxy";
     const tunDevice = settings.tun_device || "clashrev0";
     const tunStack = settings.tun_stack || "mixed";
+    const ipv6Block = Boolean(settings.ipv6_block ?? status.ipv6_block);
+    const ipv6 = Array.isArray(status.ipv6) ? status.ipv6 : [];
     const summary = enabled ? `
       <div class="gateway-summary">
         <div><small>网关地址</small><b class="mono">${esc(address)}</b></div>
@@ -1025,6 +1027,8 @@
         <div class="panel-body">
           ${summary}
           ${status.error ? `<div class="gateway-warning">${esc(status.error)}</div>` : ""}
+          ${enabled && ipv6.length && !ipv6Block ? `<div class="gateway-warning">入口网卡检测到 IPv6（<code>${esc(ipv6.join("、"))}</code>）：ClashRev 只接管 IPv4，下游设备访问支持 IPv6 的国内站点会绕过网关直连。建议勾选下方「阻断局域网 IPv6」，或在下游路由器关闭 IPv6。</div>` : ""}
+          ${enabled && running && ipv6Block && !status.ipv6_block ? `<div class="gateway-warning">已请求阻断 IPv6，但 ip6 规则未生效（容器/内核可能不支持 IPv6 netfilter）。IPv4 转发不受影响，请查看网关日志；也可改用关闭下游路由器 IPv6 的方式。</div>` : ""}
           ${enabled && !lanAdmin ? `<div class="gateway-warning">控制台当前监听 <code>${esc(adminAddr)}</code>，局域网设备无法通过 IP:8787 访问。请把 <code>CLASHREV_ADDR</code> 设为 <code>0.0.0.0:8787</code> 并重启服务；本机仍可用 127.0.0.1:8787。</div>` : ""}
           <div class="gateway-form">
             <label class="gateway-toggle-row">
@@ -1073,6 +1077,10 @@
                 <small>默认只做重定向和主机自身出站的源地址伪装，不安装限制性规则。</small>
               </label>
             </div>
+            <label class="gateway-toggle-row">
+              <input type="checkbox" data-gateway-ipv6-block ${ipv6Block ? "checked" : ""}>
+              <span><b>阻断局域网 IPv6</b><small>ClashRev 只接管 IPv4。勾选后丢弃入口网卡转发的 IPv6（链路本地/组播除外），让支持 AAAA 的国内站点回落到 IPv4 经网关转发；仅影响经本机转发的流量，不影响本机 IPv6。</small></span>
+            </label>
             <div class="panel-actions">
               <button class="btn btn-small btn-primary" data-action="save-gateway" type="button">${ICONS.check} 保存并应用</button>
               ${enabled ? `<button class="btn btn-small btn-ghost" data-action="apply-gateway" type="button">${ICONS.refresh} 重新应用规则</button>` : ""}
@@ -1474,6 +1482,7 @@
       firewall: $("[data-gateway-firewall]")?.value || "nftables",
       tun_device: ($("[data-gateway-tun-device]")?.value || "").trim(),
       tun_stack: $("[data-gateway-tun-stack]")?.value || "mixed",
+      ipv6_block: Boolean($("[data-gateway-ipv6-block]")?.checked),
     };
     try {
       const result = await api("/api/gateway", { method: "PUT", body: payload });

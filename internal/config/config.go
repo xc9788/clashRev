@@ -70,6 +70,7 @@ type Config struct {
 	GatewayFirewall   string
 	GatewayTUNDevice  string
 	GatewayTUNStack   string
+	GatewayIPv6Block  bool
 }
 
 // Load reads CLASHREV_* variables and validates them.
@@ -126,6 +127,7 @@ func Load() (Config, error) {
 		GatewayFirewall:   env("CLASHREV_GATEWAY_FIREWALL", "nftables"),
 		GatewayTUNDevice:  env("CLASHREV_GATEWAY_TUN_DEVICE", "clashrev0"),
 		GatewayTUNStack:   env("CLASHREV_GATEWAY_TUN_STACK", "mixed"),
+		GatewayIPv6Block:  loader.boolean("CLASHREV_GATEWAY_IPV6_BLOCK", false),
 	}
 	if loader.err != nil {
 		return Config{}, loader.err

@@ -143,6 +143,7 @@ func (s *Service) rebuildCore(ctx context.Context) {
 				DNSPort:    settings.DNSPort,
 				Firewall:   settings.Firewall,
 				TUNDevice:  settings.TUNDevice,
+				IPv6Block:  settings.IPv6Block,
 			}
 			var err error
 			if !s.netgate.Status().Enabled {

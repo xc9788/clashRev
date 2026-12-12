@@ -68,7 +68,7 @@ proxy-groups:
 rules:
   - MATCH,PROXY
 `)
-	if err := m.writeConfig(raw); err != nil {
+	if _, err := m.writeConfig(raw); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(m.configPath)
@@ -100,6 +100,16 @@ rules:
 	}
 	if _, exists := cfg["authentication"]; exists {
 		t.Fatal("gateway handles authentication; kernel must not keep static auth")
+	}
+	sniffer, _ := cfg["sniffer"].(map[string]any)
+	if sniffer["enable"] != true {
+		t.Fatalf("sniffer.enable = %v, want true so DoH/raw-IP traffic keeps a domain for rules and logs", sniffer["enable"])
+	}
+	sniff, _ := sniffer["sniff"].(map[string]any)
+	for _, protocol := range []string{"HTTP", "TLS", "QUIC"} {
+		if _, ok := sniff[protocol]; !ok {
+			t.Fatalf("sniffer.sniff missing %s: %#v", protocol, sniff)
+		}
 	}
 }
 

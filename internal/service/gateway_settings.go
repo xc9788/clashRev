@@ -27,6 +27,7 @@ type GatewaySettingsInput struct {
 	Firewall   *string `json:"firewall"`
 	TUNDevice  *string `json:"tun_device"`
 	TUNStack   *string `json:"tun_stack"`
+	IPv6Block  *bool   `json:"ipv6_block"`
 }
 
 // ensureGatewaySettings initializes the persisted gateway settings from
@@ -47,6 +48,7 @@ func (s *Service) ensureGatewaySettings() {
 			Firewall:   s.cfg.GatewayFirewall,
 			TUNDevice:  s.cfg.GatewayTUNDevice,
 			TUNStack:   s.cfg.GatewayTUNStack,
+			IPv6Block:  s.cfg.GatewayIPv6Block,
 		}
 		changed = true
 	}
@@ -85,6 +87,7 @@ func (s *Service) ensureGatewaySettings() {
 	s.cfg.GatewayFirewall = gw.Firewall
 	s.cfg.GatewayTUNDevice = gw.TUNDevice
 	s.cfg.GatewayTUNStack = gw.TUNStack
+	s.cfg.GatewayIPv6Block = gw.IPv6Block
 	if changed {
 		s.persistLocked()
 	}
@@ -104,6 +107,7 @@ func (s *Service) GatewaySettings() GatewaySettingsView {
 		Firewall:   s.cfg.GatewayFirewall,
 		TUNDevice:  s.cfg.GatewayTUNDevice,
 		TUNStack:   s.cfg.GatewayTUNStack,
+		IPv6Block:  s.cfg.GatewayIPv6Block,
 	}
 	if s.state.Gateway != nil {
 		gw = *s.state.Gateway
@@ -144,6 +148,9 @@ func (s *Service) UpdateGatewaySettings(ctx context.Context, input GatewaySettin
 	if input.TUNStack != nil {
 		next.TUNStack = strings.TrimSpace(*input.TUNStack)
 	}
+	if input.IPv6Block != nil {
+		next.IPv6Block = *input.IPv6Block
+	}
 	next.Mode = normalizeGatewayMode(next.Mode)
 	next.Firewall = normalizeGatewayFirewall(next.Firewall)
 	next.TUNStack = normalizeGatewayTUNStack(next.TUNStack)
@@ -172,6 +179,7 @@ func (s *Service) UpdateGatewaySettings(ctx context.Context, input GatewaySettin
 	s.cfg.GatewayFirewall = next.Firewall
 	s.cfg.GatewayTUNDevice = next.TUNDevice
 	s.cfg.GatewayTUNStack = next.TUNStack
+	s.cfg.GatewayIPv6Block = next.IPv6Block
 	s.persistLocked()
 	s.mu.Unlock()
 
@@ -191,6 +199,7 @@ func (s *Service) UpdateGatewaySettings(ctx context.Context, input GatewaySettin
 			s.cfg.GatewayFirewall = old.Firewall
 			s.cfg.GatewayTUNDevice = old.TUNDevice
 			s.cfg.GatewayTUNStack = old.TUNStack
+			s.cfg.GatewayIPv6Block = old.IPv6Block
 			s.persistLocked()
 			s.mu.Unlock()
 			_ = s.core.SetGateway(ctx, old.Enabled, old.Mode, old.IP, old.TProxyPort, old.DNSPort, old.TUNDevice, old.TUNStack)
@@ -199,7 +208,7 @@ func (s *Service) UpdateGatewaySettings(ctx context.Context, input GatewaySettin
 	}
 	if next.Enabled && (s.core == nil || !s.core.Status().Running) {
 		if s.netgate != nil {
-			s.netgate.Configure(netgate.Options{Enabled: true, Mode: next.Mode, IP: next.IP, Interface: next.Interface, TProxyPort: next.TProxyPort, DNSPort: next.DNSPort, Firewall: next.Firewall, TUNDevice: next.TUNDevice})
+			s.netgate.Configure(netgate.Options{Enabled: true, Mode: next.Mode, IP: next.IP, Interface: next.Interface, TProxyPort: next.TProxyPort, DNSPort: next.DNSPort, Firewall: next.Firewall, TUNDevice: next.TUNDevice, IPv6Block: next.IPv6Block})
 			s.netgate.Stop()
 			s.netgate.SetError("本地代理内核未运行，请先创建并启用输出订阅")
 		}
@@ -215,6 +224,7 @@ func (s *Service) UpdateGatewaySettings(ctx context.Context, input GatewaySettin
 			DNSPort:    next.DNSPort,
 			Firewall:   next.Firewall,
 			TUNDevice:  next.TUNDevice,
+			IPv6Block:  next.IPv6Block,
 		}
 		if err := s.netgate.Update(ctx, opts); err != nil {
 			// Keep the saved settings: the operator can fix privileges and press
