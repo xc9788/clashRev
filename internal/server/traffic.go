@@ -11,6 +11,7 @@ import (
 
 func (s *Server) handleTrafficLogs(w http.ResponseWriter, r *http.Request) {
 	from, to, days := trafficRange(r, 1)
+	page, pageSize := pageParams(r, 50, 500)
 	filter := traffic.Filter{
 		IP:     strings.TrimSpace(r.URL.Query().Get("ip")),
 		User:   strings.TrimSpace(r.URL.Query().Get("user")),
@@ -19,19 +20,23 @@ func (s *Server) handleTrafficLogs(w http.ResponseWriter, r *http.Request) {
 		Query:  strings.TrimSpace(r.URL.Query().Get("q")),
 		From:   from,
 		To:     to,
-		Limit:  queryInt(r, "limit", 200),
+		Offset: (page - 1) * pageSize,
+		Limit:  pageSize,
 	}
-	logs, err := s.svc.TrafficLogs(filter)
+	logs, total, err := s.svc.TrafficLogs(filter)
 	if err != nil {
 		s.writeServiceError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"logs":  logs,
-		"days":  days,
-		"from":  from,
-		"to":    to,
-		"count": len(logs),
+		"logs":      logs,
+		"days":      days,
+		"from":      from,
+		"to":        to,
+		"total":     total,
+		"page":      page,
+		"page_size": pageSize,
+		"count":     len(logs),
 	})
 }
 

@@ -254,8 +254,8 @@ ClashRev 不再在进程内解析节点，而是把节点写入外部 mihomo 配
 - **出口订阅与模式**：可在“本地代理”页选择任一启用的输出订阅作为出口，并切换 `规则 / 全局 / 直连` 三种模式；
 - **认证与配额**：在“本地代理”页添加账号，设置 `quota_gb` 和到期时间；账号变更、停用、配额降低会立即断开现有连接；
 - **节点选择与测速**：规则模式下提供类似 Clash 客户端的策略组/节点选择器；`Selector` 组未手动选择时使用组内第一项，手动选择会写入 mihomo 缓存并在内核重启后恢复；支持整组节点并发测速；`URLTest`/`Fallback`/`LoadBalance` 由内核自动选择；
-- **流量监控与转发日志**：实时显示上下行速率、累计流量、连接数曲线，并按用户/状态/关键字筛选每条转发连接的目标、流量、耗时与错误；同网段客户端会补充 MAC 与主机名，跨路由 / NAT 的设备标注“非本网段”且不伪造 MAC；
-- **流量记录（持久化）**：逐条连接的明细保存 24 小时，按小时聚合的站点流量保存 7 天；可按客户端 IP、站点（抖音、B 站、腾讯、Google 等）筛选，站点规则内置并支持本地 JSON 与远端拉取，分类时自动合并 `data/mihomo/GeoSite.dat` 中同名分类；
+- **流量监控与转发日志**：实时显示上下行速率、累计流量、连接数曲线，并按用户/状态/关键字筛选每条转发连接的目标、目标协议、实际转发节点、流量、耗时与错误；日志和流量明细均支持服务端分页，避免一次性拉取过多数据；同网段客户端会补充 MAC 与主机名，跨路由 / NAT 的设备标注“非本网段”且不伪造 MAC；
+- **流量记录（持久化）**：逐条连接的明细保存 24 小时，按小时聚合的站点流量保存 7 天；明细记录目标协议与实际转发节点并支持分页，可按客户端 IP、站点（抖音、B 站、腾讯、Google 等）筛选，站点规则内置并支持本地 JSON 与远端拉取，分类时自动合并 `data/mihomo/GeoSite.dat` 中同名分类；
 - 没有托管账号且未设置 `CLASHREV_CORE_AUTH` 时，代理不要求认证；
 - 如果只想本机使用，设置 `CLASHREV_CORE_ALLOW_LAN=false`、`CLASHREV_CORE_BIND_ADDRESS=127.0.0.1`；
 - **持久化流量记录**：SQLite 文件位于 `data/traffic.db`，逐条明细保留 24 小时，按小时聚合保留 7 天；按客户端 IP 与站点汇总，支持抖音、B 站、腾讯、微信、Google、YouTube 等内置分类；
@@ -592,9 +592,9 @@ CLASHREV_PUBLIC_BASE_URL='https://sub.example.com'
 | `GET` | `/api/proxy/groups` | 内核当前策略组、当前选择和节点 |
 | `PUT` | `/api/proxy/groups/{name}` | 切换 `Selector` 组的节点 |
 | `POST` | `/api/proxy/groups/{name}/test` | 整组节点并发测速 |
-| `GET` | `/api/proxy/logs` | 转发连接日志，支持 `limit/user/status/q` |
+| `GET` | `/api/proxy/logs` | 转发连接日志，分页（`page/page_size`），支持 `user/status/q`；含目标协议与实际转发节点 |
 | `DELETE` | `/api/proxy/logs` | 清空内存中的转发日志 |
-| `GET` | `/api/proxy/traffic` | 持久化流量明细，支持 `ip/site/user/status/from/to/limit` |
+| `GET` | `/api/proxy/traffic` | 持久化流量明细，分页（`page/page_size`），支持 `ip/site/user/status/from/to`；含目标协议与实际转发节点 |
 | `GET` | `/api/proxy/traffic/summary` | 7 天站点/客户端/按天汇总，`group_by=site\|ip\|day` |
 | `DELETE` | `/api/proxy/traffic` | 清空持久化明细与汇总 |
 | `GET` | `/api/proxy/traffic/sites` | 当前生效的站点规则 |

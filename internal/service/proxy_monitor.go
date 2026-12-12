@@ -29,9 +29,10 @@ func (s *Service) ProxyStats() gateway.TrafficStats {
 	return stats
 }
 
-// ProxyLogs returns recent forwarded connection summaries from both the
-// explicit proxy and the transparent gateway.
-func (s *Service) ProxyLogs(filter gateway.LogFilter) []gateway.LogEntry {
+// ProxyLogs returns one page of recent forwarded connection summaries from
+// both the explicit proxy and the transparent gateway, plus the total number
+// of entries that match the filter.
+func (s *Service) ProxyLogs(filter gateway.LogFilter) ([]gateway.LogEntry, int) {
 	s.gatewayMu.RLock()
 	server := s.gateway
 	s.gatewayMu.RUnlock()
@@ -42,17 +43,37 @@ func (s *Service) ProxyLogs(filter gateway.LogFilter) []gateway.LogEntry {
 	logs = append(logs, s.transparent.logsCopy()...)
 	for i := range logs {
 		s.enrichLogIdentity(&logs[i])
+		s.enrichLogRoute(&logs[i])
 	}
 	return filterProxyLogs(logs, filter)
 }
 
-func filterProxyLogs(logs []gateway.LogEntry, filter gateway.LogFilter) []gateway.LogEntry {
+// enrichLogRoute fills the actual kernel chain for entries created by the
+// explicit proxy. Transparent entries already carry it.
+func (s *Service) enrichLogRoute(entry *gateway.LogEntry) {
+	if entry == nil || entry.Node != "" {
+		return
+	}
+	if route, ok := s.transparent.lookupRoute(entry.Target); ok {
+		entry.Node = route.node
+		entry.Chain = route.chain
+		if entry.Protocol == "" {
+			entry.Protocol = route.protocol
+		}
+	}
+}
+
+func filterProxyLogs(logs []gateway.LogEntry, filter gateway.LogFilter) ([]gateway.LogEntry, int) {
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 200
 	}
 	if limit > 1000 {
 		limit = 1000
+	}
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
 	}
 	query := strings.ToLower(strings.TrimSpace(filter.Query))
 	user := strings.TrimSpace(filter.User)
@@ -63,7 +84,7 @@ func filterProxyLogs(logs []gateway.LogEntry, filter gateway.LogFilter) []gatewa
 		}
 		return logs[i].At.After(logs[j].At)
 	})
-	out := make([]gateway.LogEntry, 0, limit)
+	matched := make([]gateway.LogEntry, 0, len(logs))
 	for _, entry := range logs {
 		if user != "" && entry.User != user {
 			continue
@@ -72,17 +93,22 @@ func filterProxyLogs(logs []gateway.LogEntry, filter gateway.LogFilter) []gatewa
 			continue
 		}
 		if query != "" {
-			haystack := strings.ToLower(entry.Source + " " + entry.User + " " + entry.Client + " " + entry.ClientMAC + " " + entry.ClientName + " " + entry.Target + " " + entry.Status + " " + entry.Error)
+			haystack := strings.ToLower(entry.Source + " " + entry.User + " " + entry.Client + " " + entry.ClientMAC + " " + entry.ClientName + " " + entry.Target + " " + entry.Protocol + " " + entry.Node + " " + entry.Chain + " " + entry.Status + " " + entry.Error)
 			if !strings.Contains(haystack, query) {
 				continue
 			}
 		}
-		out = append(out, entry)
-		if len(out) >= limit {
-			break
-		}
+		matched = append(matched, entry)
 	}
-	return out
+	total := len(matched)
+	if offset >= total {
+		return []gateway.LogEntry{}, total
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	return matched[offset:end], total
 }
 
 // dropProxyConnections closes active gateway connections after auth/quota

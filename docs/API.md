@@ -436,17 +436,18 @@ GET /api/proxy/stats
 ### 转发日志
 
 ```http
-GET /api/proxy/logs?limit=200&user=alice&status=ok&q=example.com
+GET /api/proxy/logs?page=1&page_size=50&user=alice&status=ok&q=example.com
 ```
 
 | 参数 | 说明 |
 | --- | --- |
-| `limit` | 返回条数，默认 200，最大 1000 |
+| `page` | 页码，从 1 开始，默认 1 |
+| `page_size` | 每页条数，默认 50，最大 200 |
 | `user` | 精确匹配代理用户名 |
 | `status` | `ok` / `quota` / `auth_failed` / `upstream_error` / `error` |
-| `q` | 在用户、客户端、目标、状态、错误中模糊搜索 |
+| `q` | 在用户、客户端、目标、协议、节点、状态、错误中模糊搜索 |
 
-每条记录包含时间、来源（`代理` / `网关`）、用户、客户端 IP、目标 `host:port`、状态、上下行字节、耗时和错误；不含密码或 URL 查询参数。透明网关连接在关闭后进入该列表，用户为 `网关`。
+响应包含 `logs`、`total`（匹配总数）、`page`、`page_size` 和 `count`。每条记录包含时间、来源（`代理` / `网关`）、用户、客户端 IP、目标 `host:port`、目标协议（`protocol`，如 `HTTPS` / `HTTP` / `QUIC` / `DNS` / `TCP`）、实际转发节点（`node`，mihomo 链路最后一跳）与完整链路（`chain`）、状态、上下行字节、耗时和错误；不含密码或 URL 查询参数。透明网关连接在关闭后进入该列表，用户为 `网关`；显式代理会在内核暴露该连接时补齐实际节点，极短连接可能显示 `—`。
 
 ```http
 DELETE /api/proxy/logs
@@ -520,7 +521,7 @@ POST /api/gateway/apply
 内存日志只保留最近 1000 条；持久化记录由 SQLite（`data/traffic.db`）提供，逐条明细保留 **24 小时**，按小时聚合保留 **7 天**。记录只保存客户端 IP / MAC / 主机名、目标 host、站点分类、状态和上下行字节，不保存 URL 路径、查询串或密码。
 
 ```http
-GET /api/proxy/traffic?days=1&ip=192.168.1.23&site=douyin&limit=200
+GET /api/proxy/traffic?days=1&ip=192.168.1.23&site=douyin&page=1&page_size=50
 ```
 
 | 参数 | 说明 |
@@ -531,8 +532,9 @@ GET /api/proxy/traffic?days=1&ip=192.168.1.23&site=douyin&limit=200
 | `site` | 站点 id，例如 `douyin`、`bilibili`、`other` |
 | `user` | 精确匹配代理用户名 |
 | `status` | `ok` / `quota` / `auth_failed` / `upstream_error` / `error` |
-| `q` | 在用户、目标、站点、状态、客户端 MAC 与主机名中模糊搜索 |
-| `limit` | 返回条数，默认 200，最大 1000 |
+| `q` | 在用户、目标、协议、节点、站点、状态、客户端 MAC 与主机名中模糊搜索 |
+| `page` | 页码，从 1 开始，默认 1 |
+| `page_size` | 每页条数，默认 50，最大 500 |
 
 响应：
 
@@ -540,6 +542,9 @@ GET /api/proxy/traffic?days=1&ip=192.168.1.23&site=douyin&limit=200
 {
   "days": 1,
   "count": 1,
+  "total": 1,
+  "page": 1,
+  "page_size": 50,
   "logs": [
     {
       "ts": "2026-01-01T12:00:00Z",
@@ -549,6 +554,9 @@ GET /api/proxy/traffic?days=1&ip=192.168.1.23&site=douyin&limit=200
       "client_name": "iphone",
       "client_scope": "lan",
       "host": "www.douyin.com",
+      "protocol": "HTTPS",
+      "node": "🇯🇵 日本 01",
+      "chain": "Proxy → 🇯🇵 日本 01",
       "site": "douyin",
       "status": "ok",
       "up": 1024,
@@ -559,7 +567,7 @@ GET /api/proxy/traffic?days=1&ip=192.168.1.23&site=douyin&limit=200
 }
 ```
 
-`client_scope` 为 `lan`（同网段，MAC 可观测）或 `wan`（经路由器 / NAT 进入），schema 1 的历史行该字段为空。MAC 与主机名仅在主机能观测到时返回。
+`client_scope` 为 `lan`（同网段，MAC 可观测）或 `wan`（经路由器 / NAT 进入），schema 1 的历史行该字段为空。MAC 与主机名仅在主机能观测到时返回。`protocol` 为目标协议，`node` 为实际转发节点（内核链路最后一跳），`chain` 为完整链路；schema 2 及更早的历史行这些字段为空，界面显示 `—`。
 
 按站点、客户端或自然日汇总：
 

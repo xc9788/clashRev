@@ -32,7 +32,7 @@ const (
 	flushInterval  = 500 * time.Millisecond
 	queueSize      = 4096
 	cleanupPeriod  = time.Hour
-	schemaVersion  = 2
+	schemaVersion  = 3
 	databaseName   = "traffic.db"
 	siteConfigName = "traffic-sites.json"
 )
@@ -49,11 +49,18 @@ type Entry struct {
 	// and "wan" for one that only reaches the proxy through a router.
 	ClientScope string `json:"client_scope,omitempty"`
 	Host        string `json:"host"`
-	Site        string `json:"site"`
-	Status      string `json:"status"`
-	Up          int64  `json:"up"`
-	Down        int64  `json:"down"`
-	DurationMS  int64  `json:"duration_ms"`
+	// Protocol is the target application protocol (HTTPS/HTTP/QUIC/DNS/TCP…).
+	Protocol string `json:"protocol,omitempty"`
+	// Node is the proxy node that actually carried the connection and Chain is
+	// the full kernel chain. Both are empty when the kernel did not expose the
+	// connection (e.g. a very short explicit-proxy connection).
+	Node       string `json:"node,omitempty"`
+	Chain      string `json:"chain,omitempty"`
+	Site       string `json:"site"`
+	Status     string `json:"status"`
+	Up         int64  `json:"up"`
+	Down       int64  `json:"down"`
+	DurationMS int64  `json:"duration_ms"`
 }
 
 // Filter selects recent detail rows.
@@ -65,6 +72,7 @@ type Filter struct {
 	Query  string
 	From   time.Time
 	To     time.Time
+	Offset int
 	Limit  int
 }
 
@@ -222,6 +230,9 @@ func migrate(db *sql.DB) error {
 			client_scope TEXT NOT NULL DEFAULT '',
 			user TEXT NOT NULL,
 			host TEXT NOT NULL,
+			protocol TEXT NOT NULL DEFAULT '',
+			node TEXT NOT NULL DEFAULT '',
+			chain TEXT NOT NULL DEFAULT '',
 			site TEXT NOT NULL,
 			status TEXT NOT NULL,
 			up INTEGER NOT NULL,
@@ -248,23 +259,73 @@ func migrate(db *sql.DB) error {
 			return fmt.Errorf("migrate traffic database: %w", err)
 		}
 	}
-	if version == 1 {
-		// Schema 1 stored only the client address; add the device columns in
-		// place so the 24h detail window survives the upgrade.
-		for _, stmt := range []string{
-			`ALTER TABLE traffic_conn ADD COLUMN client_mac TEXT NOT NULL DEFAULT ''`,
-			`ALTER TABLE traffic_conn ADD COLUMN client_name TEXT NOT NULL DEFAULT ''`,
-			`ALTER TABLE traffic_conn ADD COLUMN client_scope TEXT NOT NULL DEFAULT ''`,
-		} {
-			if _, err := db.Exec(stmt); err != nil {
-				return fmt.Errorf("migrate traffic database to schema 2: %w", err)
+	// Add every historical column that is missing instead of trusting the
+	// version number alone. This keeps the upgrade safe if an earlier start was
+	// interrupted between two ALTER TABLE statements: the next start simply
+	// adds the remaining columns and stamps the new version.
+	wanted := []struct {
+		name string
+		ddl  string
+	}{
+		{"client_mac", `ALTER TABLE traffic_conn ADD COLUMN client_mac TEXT NOT NULL DEFAULT ''`},
+		{"client_name", `ALTER TABLE traffic_conn ADD COLUMN client_name TEXT NOT NULL DEFAULT ''`},
+		{"client_scope", `ALTER TABLE traffic_conn ADD COLUMN client_scope TEXT NOT NULL DEFAULT ''`},
+		{"protocol", `ALTER TABLE traffic_conn ADD COLUMN protocol TEXT NOT NULL DEFAULT ''`},
+		{"node", `ALTER TABLE traffic_conn ADD COLUMN node TEXT NOT NULL DEFAULT ''`},
+		{"chain", `ALTER TABLE traffic_conn ADD COLUMN chain TEXT NOT NULL DEFAULT ''`},
+	}
+	existing, err := tableColumns(db, "traffic_conn")
+	if err != nil {
+		return err
+	}
+	for _, column := range wanted {
+		if _, ok := existing[column.name]; ok {
+			continue
+		}
+		if _, err := db.Exec(column.ddl); err != nil {
+			// Tolerate a concurrent/partially applied migration that won the
+			// race between our check and the ALTER.
+			if now, checkErr := tableColumns(db, "traffic_conn"); checkErr == nil {
+				if _, ok := now[column.name]; ok {
+					continue
+				}
 			}
+			return fmt.Errorf("migrate traffic database to schema %d: %w", schemaVersion, err)
 		}
 	}
 	if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
 		return fmt.Errorf("write schema version: %w", err)
 	}
 	return nil
+}
+
+// tableColumns returns the column names of a table. The database schema is
+// small and fixed, so the returned set is enough for idempotent migrations.
+func tableColumns(db *sql.DB, table string) (map[string]struct{}, error) {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return nil, fmt.Errorf("read %s columns: %w", table, err)
+	}
+	defer rows.Close()
+	out := map[string]struct{}{}
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			kind       string
+			notNull    int
+			defaultV   any
+			primaryKey int
+		)
+		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultV, &primaryKey); err != nil {
+			return nil, fmt.Errorf("scan %s columns: %w", table, err)
+		}
+		out[name] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read %s columns: %w", table, err)
+	}
+	return out, nil
 }
 
 // Record enqueues one connection summary. It never blocks the proxy data path;
@@ -329,8 +390,8 @@ func (s *Store) writeBatch(batch []Entry) error {
 		return err
 	}
 	defer tx.Rollback()
-	connStmt, err := tx.Prepare(`INSERT INTO traffic_conn(ts, client_ip, client_mac, client_name, client_scope, user, host, site, status, up, down, ms)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	connStmt, err := tx.Prepare(`INSERT INTO traffic_conn(ts, client_ip, client_mac, client_name, client_scope, user, host, protocol, node, chain, site, status, up, down, ms)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -368,7 +429,10 @@ func (s *Store) writeBatch(batch []Entry) error {
 		}
 		unix := ts.Unix()
 		hour := unix / 3600
-		if _, err := connStmt.Exec(unix, ip, entry.ClientMAC, entry.ClientName, entry.ClientScope, user, host, site, status, entry.Up, entry.Down, entry.DurationMS); err != nil {
+		protocol := strings.TrimSpace(entry.Protocol)
+		node := strings.TrimSpace(entry.Node)
+		chain := strings.TrimSpace(entry.Chain)
+		if _, err := connStmt.Exec(unix, ip, entry.ClientMAC, entry.ClientName, entry.ClientScope, user, host, protocol, node, chain, site, status, entry.Up, entry.Down, entry.DurationMS); err != nil {
 			return err
 		}
 		if _, err := hourStmt.Exec(hour, ip, site, entry.Up, entry.Down, errors); err != nil {
@@ -429,6 +493,13 @@ func (s *Store) Close() error {
 
 // Logs returns detail rows, newest first.
 func (s *Store) Logs(filter Filter) ([]Entry, error) {
+	out, _, err := s.LogsPage(filter)
+	return out, err
+}
+
+// LogsPage returns one page of detail rows plus the total number of rows that
+// match the filter (ignoring the page window).
+func (s *Store) LogsPage(filter Filter) ([]Entry, int, error) {
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 200
@@ -436,13 +507,54 @@ func (s *Store) Logs(filter Filter) ([]Entry, error) {
 	if limit > maxDetailRows {
 		limit = maxDetailRows
 	}
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	clause, args, empty := s.logWhere(filter)
+	if empty {
+		return []Entry{}, 0, nil
+	}
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM traffic_conn`+clause, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	queryArgs := append(append([]any(nil), args...), limit, offset)
+	sqlText := `SELECT ts, client_ip, client_mac, client_name, client_scope, user, host, protocol, node, chain, site, status, up, down, ms FROM traffic_conn` +
+		clause + ` ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`
+	rows, err := s.db.Query(sqlText, queryArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]Entry, 0, limit)
+	for rows.Next() {
+		var (
+			ts    int64
+			ip    []byte
+			entry Entry
+			durMS int64
+		)
+		if err := rows.Scan(&ts, &ip, &entry.ClientMAC, &entry.ClientName, &entry.ClientScope, &entry.User, &entry.Host, &entry.Protocol, &entry.Node, &entry.Chain, &entry.Site, &entry.Status, &entry.Up, &entry.Down, &durMS); err != nil {
+			return nil, 0, err
+		}
+		entry.TS = time.Unix(ts, 0).In(s.loc)
+		entry.ClientIP = formatIP(ip)
+		entry.DurationMS = durMS
+		out = append(out, entry)
+	}
+	return out, total, rows.Err()
+}
+
+// logWhere builds the shared WHERE clause used by paging and counting.
+func (s *Store) logWhere(filter Filter) (string, []any, bool) {
 	var where []string
 	var args []any
 	if ip := parseIP(filter.IP); ip.IsValid() {
 		where = append(where, "client_ip = ?")
 		args = append(args, ip.AsSlice())
 	} else if strings.TrimSpace(filter.IP) != "" {
-		return []Entry{}, nil
+		return "", nil, true
 	}
 	if user := strings.TrimSpace(filter.User); user != "" {
 		where = append(where, "user = ?")
@@ -457,8 +569,8 @@ func (s *Store) Logs(filter Filter) ([]Entry, error) {
 		args = append(args, status)
 	}
 	if query := strings.ToLower(strings.TrimSpace(filter.Query)); query != "" {
-		where = append(where, `(instr(lower(user), ?) > 0 OR instr(lower(host), ?) > 0 OR instr(lower(site), ?) > 0 OR instr(lower(status), ?) > 0 OR instr(lower(client_mac), ?) > 0 OR instr(lower(client_name), ?) > 0)`)
-		args = append(args, query, query, query, query, query, query)
+		where = append(where, `(instr(lower(user), ?) > 0 OR instr(lower(host), ?) > 0 OR instr(lower(site), ?) > 0 OR instr(lower(status), ?) > 0 OR instr(lower(client_mac), ?) > 0 OR instr(lower(client_name), ?) > 0 OR instr(lower(protocol), ?) > 0 OR instr(lower(node), ?) > 0 OR instr(lower(chain), ?) > 0)`)
+		args = append(args, query, query, query, query, query, query, query, query, query)
 	}
 	from, to := filter.From, filter.To
 	if from.IsZero() {
@@ -469,31 +581,7 @@ func (s *Store) Logs(filter Filter) ([]Entry, error) {
 	}
 	where = append(where, "ts >= ?", "ts <= ?")
 	args = append(args, from.Unix(), to.Unix())
-	args = append(args, limit)
-	sqlText := `SELECT ts, client_ip, client_mac, client_name, client_scope, user, host, site, status, up, down, ms FROM traffic_conn WHERE ` +
-		strings.Join(where, " AND ") + ` ORDER BY ts DESC, id DESC LIMIT ?`
-	rows, err := s.db.Query(sqlText, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]Entry, 0, limit)
-	for rows.Next() {
-		var (
-			ts    int64
-			ip    []byte
-			entry Entry
-			durMS int64
-		)
-		if err := rows.Scan(&ts, &ip, &entry.ClientMAC, &entry.ClientName, &entry.ClientScope, &entry.User, &entry.Host, &entry.Site, &entry.Status, &entry.Up, &entry.Down, &durMS); err != nil {
-			return nil, err
-		}
-		entry.TS = time.Unix(ts, 0).In(s.loc)
-		entry.ClientIP = formatIP(ip)
-		entry.DurationMS = durMS
-		out = append(out, entry)
-	}
-	return out, rows.Err()
+	return " WHERE " + strings.Join(where, " AND "), args, false
 }
 
 // Summary returns hourly aggregates grouped by site, client IP or day.

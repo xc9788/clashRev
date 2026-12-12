@@ -13,6 +13,7 @@ import (
 	"clashrev/internal/config"
 	"clashrev/internal/service"
 	"clashrev/internal/store"
+	"clashrev/internal/traffic"
 	"clashrev/web"
 )
 
@@ -99,16 +100,123 @@ func TestTrafficAPI(t *testing.T) {
 		t.Fatalf("summary items = %+v", summary.Items)
 	}
 
-	response, raw = do(http.MethodGet, "/api/proxy/traffic?limit=10", "")
+	response, raw = do(http.MethodGet, "/api/proxy/traffic?page=2&page_size=50", "")
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("GET traffic status=%d body=%s", response.StatusCode, raw)
 	}
-	if !strings.Contains(string(raw), `"logs"`) {
-		t.Fatalf("traffic response = %s", raw)
+	var detail struct {
+		Logs     []any `json:"logs"`
+		Total    int   `json:"total"`
+		Page     int   `json:"page"`
+		PageSize int   `json:"page_size"`
+	}
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Total != 0 || detail.Page != 2 || detail.PageSize != 50 || detail.Logs == nil {
+		t.Fatalf("traffic page = %+v", detail)
+	}
+
+	response, raw = do(http.MethodGet, "/api/proxy/logs?page=1&page_size=20", "")
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("GET proxy logs status=%d body=%s", response.StatusCode, raw)
+	}
+	var proxyLogs struct {
+		Logs     []any `json:"logs"`
+		Total    int   `json:"total"`
+		Page     int   `json:"page"`
+		PageSize int   `json:"page_size"`
+	}
+	if err := json.Unmarshal(raw, &proxyLogs); err != nil {
+		t.Fatal(err)
+	}
+	if proxyLogs.Page != 1 || proxyLogs.PageSize != 20 || proxyLogs.Logs == nil {
+		t.Fatalf("proxy logs page = %+v", proxyLogs)
 	}
 
 	response, raw = do(http.MethodDelete, "/api/proxy/traffic", "")
 	if response.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"ok":true`) {
 		t.Fatalf("DELETE traffic status=%d body=%s", response.StatusCode, raw)
+	}
+}
+
+func TestTrafficAPIPaginationAndRouteFields(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Config{
+		Addr: "127.0.0.1:0", DataDir: dir, AdminToken: "top-secret",
+		MaxBodyBytes: 2 << 20, Timezone: "UTC", Location: time.UTC,
+		ShutdownTimeout: time.Second, OnDemandTimeout: 2 * time.Second,
+		CoreEnabled: true, CoreMixedPort: 18787, CoreInternalPort: 18786,
+		CoreMode: "rule", CoreBindAddress: "127.0.0.1",
+		GeoUpdateInterval: 24 * time.Hour,
+	}
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := service.New(cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	recorder := svc.Traffic()
+	if recorder == nil {
+		t.Fatal("traffic recorder not enabled")
+	}
+	now := time.Now()
+	for i := 0; i < 3; i++ {
+		recorder.Record(traffic.Entry{
+			TS:       now.Add(time.Duration(i) * time.Second),
+			User:     "alice",
+			ClientIP: "192.168.1.20",
+			Host:     "www.douyin.com:443",
+			Protocol: "HTTPS",
+			Node:     "🇯🇵 日本 01",
+			Chain:    "Proxy → 🇯🇵 日本 01",
+			Status:   "ok",
+			Up:       1,
+			Down:     2,
+		})
+	}
+	handler := New(cfg, svc, slog.New(slog.NewTextHandler(io.Discard, nil)), web.FS).Handler()
+	server := httptest.NewServer(handler)
+	defer server.Close()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		request, _ := http.NewRequest(http.MethodGet, server.URL+"/api/proxy/traffic?page=1&page_size=2", nil)
+		request.Header.Set("X-Admin-Token", "top-secret")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		var detail struct {
+			Logs []struct {
+				Protocol string `json:"protocol"`
+				Node     string `json:"node"`
+				Chain    string `json:"chain"`
+			} `json:"logs"`
+			Total    int `json:"total"`
+			Page     int `json:"page"`
+			PageSize int `json:"page_size"`
+		}
+		if err := json.Unmarshal(raw, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if detail.Total == 3 {
+			if len(detail.Logs) != 2 || detail.Page != 1 || detail.PageSize != 2 {
+				t.Fatalf("pagination = %+v", detail)
+			}
+			if detail.Logs[0].Protocol != "HTTPS" || detail.Logs[0].Node != "🇯🇵 日本 01" || detail.Logs[0].Chain != "Proxy → 🇯🇵 日本 01" {
+				t.Fatalf("route fields = %+v", detail.Logs[0])
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("traffic rows did not flush: %+v", detail)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }

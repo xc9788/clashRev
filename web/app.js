@@ -197,10 +197,16 @@
     proxyGroupName: "",
     proxyGroupTesting: false,
     proxyLogs: [],
+    proxyLogsTotal: 0,
+    proxyPage: 1,
+    proxyPageSize: 50,
     proxyLoading: false,
     proxyFilters: { user: "", status: "", q: "" },
     trafficSummary: [],
     trafficLogs: [],
+    trafficLogsTotal: 0,
+    trafficPage: 1,
+    trafficPageSize: 50,
     trafficSites: { sites: [], remote_url: "", refresh_hours: 24 },
     trafficFilters: { ip: "", site: "", days: 7 },
     trafficLoading: false,
@@ -243,7 +249,7 @@
       }
     }, 1000);
     window.setInterval(() => {
-      if (state.tab === "proxy" && !document.hidden && !state.modalOpen) {
+      if (state.tab === "proxy" && state.proxyTab === "traffic" && !document.hidden && !state.modalOpen) {
         loadTraffic({ silent: true });
       }
     }, 5000);
@@ -339,6 +345,25 @@
       if (tab === "accounts") loadProxyGroups({ silent: true });
     });
     document.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-page-target]");
+      if (!button || button.disabled) return;
+      const target = button.dataset.pageTarget;
+      const delta = Number(button.dataset.pageDelta || 0);
+      if (target === "traffic") {
+        const pages = Math.max(1, Math.ceil((state.trafficLogsTotal || 0) / (state.trafficPageSize || 50)));
+        const next = Math.min(pages, Math.max(1, (state.trafficPage || 1) + delta));
+        if (next === state.trafficPage) return;
+        state.trafficPage = next;
+        loadTraffic({ silent: true });
+        return;
+      }
+      const pages = Math.max(1, Math.ceil((state.proxyLogsTotal || 0) / (state.proxyPageSize || 50)));
+      const next = Math.min(pages, Math.max(1, (state.proxyPage || 1) + delta));
+      if (next === state.proxyPage) return;
+      state.proxyPage = next;
+      loadProxyMonitor({ silent: true });
+    });
+    document.addEventListener("click", (event) => {
       const button = event.target.closest("[data-health-status]");
       if (!button) return;
       state.nodeFilter.status = button.dataset.healthStatus || "";
@@ -394,16 +419,19 @@
       }
       if (event.target.matches("[data-proxy-log-user]")) {
         state.proxyFilters.user = event.target.value;
+        state.proxyPage = 1;
         clearTimeout(state.proxySearchTimer);
         state.proxySearchTimer = window.setTimeout(() => loadProxyMonitor({ silent: true }), 250);
       }
       if (event.target.matches("[data-proxy-log-q]")) {
         state.proxyFilters.q = event.target.value;
+        state.proxyPage = 1;
         clearTimeout(state.proxySearchTimer);
         state.proxySearchTimer = window.setTimeout(() => loadProxyMonitor({ silent: true }), 250);
       }
       if (event.target.matches("[data-traffic-ip]")) {
         state.trafficFilters.ip = event.target.value.trim();
+        state.trafficPage = 1;
         clearTimeout(state.trafficTimer);
         state.trafficTimer = window.setTimeout(() => loadTraffic({ silent: true }), 300);
       }
@@ -473,15 +501,30 @@
       }
       if (event.target.matches("[data-proxy-log-status]")) {
         state.proxyFilters.status = event.target.value;
+        state.proxyPage = 1;
         loadProxyMonitor({ silent: true });
       }
       if (event.target.matches("[data-traffic-site]")) {
         state.trafficFilters.site = event.target.value;
+        state.trafficPage = 1;
         loadTraffic({ silent: true });
       }
       if (event.target.matches("[data-traffic-days]")) {
         state.trafficFilters.days = Number(event.target.value) || 7;
+        state.trafficPage = 1;
         loadTraffic({ silent: true });
+      }
+      if (event.target.matches("[data-page-size]")) {
+        const size = Number(event.target.value) || 50;
+        if (event.target.dataset.pageSize === "traffic") {
+          state.trafficPageSize = size;
+          state.trafficPage = 1;
+          loadTraffic({ silent: true });
+        } else {
+          state.proxyPageSize = size;
+          state.proxyPage = 1;
+          loadProxyMonitor({ silent: true });
+        }
       }
       if (event.target.matches("[data-health-source]")) {
         state.nodeFilter.source_id = event.target.value;
@@ -915,7 +958,7 @@
             <select data-proxy-log-status aria-label="按状态筛选">
               ${[["", "全部状态"], ["ok", "转发正常"], ["quota", "配额用尽"], ["auth_failed", "认证失败"], ["upstream_error", "上游异常"], ["error", "连接异常"]].map(([value, label]) => `<option value="${value}" ${state.proxyFilters.status === value ? "selected" : ""}>${label}</option>`).join("")}
             </select>
-            <input type="search" data-proxy-log-q placeholder="搜索来源 / 目标 / 客户端 / MAC / 错误" value="${escAttr(state.proxyFilters.q)}" autocomplete="off">
+            <input type="search" data-proxy-log-q placeholder="搜索来源 / 目标 / 协议 / 节点 / 客户端 / MAC / 错误" value="${escAttr(state.proxyFilters.q)}" autocomplete="off">
             <span class="form-note">自动刷新，保留最近 1000 条</span>
           </div>
           <div id="proxy-log-body">${proxyLogsTemplate()}</div>
@@ -1137,26 +1180,45 @@
     return `<div class="client-device"><span class="mono">${primary}${remote}</span><small class="mono">${meta}</small></div>`;
   }
 
+  function pagerTemplate(target, page, pageSize, total) {
+    const pages = Math.max(1, Math.ceil((total || 0) / pageSize));
+    const current = Math.min(pages, Math.max(1, page || 1));
+    const sizes = [20, 50, 100];
+    return `<div class="pager">
+      <span class="form-note">共 ${fmtNumber(total || 0)} 条 · 第 ${current} / ${pages} 页</span>
+      <div class="pager-actions">
+        <select data-page-size="${target}" aria-label="每页条数">
+          ${sizes.map((size) => `<option value="${size}" ${size === pageSize ? "selected" : ""}>每页 ${size} 条</option>`).join("")}
+        </select>
+        <button class="btn btn-small btn-ghost" data-page-target="${target}" data-page-delta="-1" type="button" ${current <= 1 ? "disabled" : ""}>上一页</button>
+        <button class="btn btn-small btn-ghost" data-page-target="${target}" data-page-delta="1" type="button" ${current >= pages ? "disabled" : ""}>下一页</button>
+      </div>
+    </div>`;
+  }
+
   function proxyLogsTemplate() {
     const logs = state.proxyLogs || [];
     if (!logs.length) {
-      return `<div class="table-empty">暂无转发记录。发起一次代理或透明网关请求后会显示来源、用户、目标、流量和耗时。</div>`;
+      return `<div class="table-empty">暂无转发记录。发起一次代理或透明网关请求后会显示来源、用户、目标、协议、转发节点、流量和耗时。</div>`;
     }
     const statusLabels = { ok: "正常", quota: "配额用尽", auth_failed: "认证失败", upstream_error: "上游异常", error: "连接异常" };
     return `<div class="node-table-wrap"><table class="node-table proxy-log-table">
-      <thead><tr><th>时间</th><th>来源</th><th>用户</th><th>客户端</th><th>目标</th><th>状态</th><th>上行</th><th>下行</th><th>耗时</th></tr></thead>
+      <thead><tr><th>时间</th><th>来源</th><th>用户</th><th>客户端</th><th>目标</th><th>协议</th><th>转发节点</th><th>状态</th><th>上行</th><th>下行</th><th>耗时</th></tr></thead>
       <tbody>${logs.map((entry) => `<tr title="${escAttr(entry.error || "")}">
         <td class="mono">${esc(fmtDateTime(entry.at))}</td>
         <td><span class="badge ${entry.source === "网关" ? "blue" : "muted"}">${esc(entry.source || "代理")}</span></td>
         <td>${esc(entry.user || "—")}</td>
         <td>${clientDeviceCell(entry.client, entry.client_mac, entry.client_name, entry.client_scope)}</td>
         <td class="mono">${esc(entry.target || "—")}</td>
+        <td><span class="badge muted">${esc(entry.protocol || "—")}</span></td>
+        <td class="mono proxy-node-cell" title="${escAttr(entry.chain || "")}">${esc(entry.node || "—")}</td>
         <td><span class="badge ${entry.status === "ok" ? "ok" : entry.status === "auth_failed" ? "warn" : "error"}">${esc(statusLabels[entry.status] || entry.status)}</span></td>
         <td>${fmtBytes(entry.up || 0)}</td>
         <td>${fmtBytes(entry.down || 0)}</td>
         <td>${fmtNumber(entry.duration_ms || 0)} ms</td>
       </tr>`).join("")}</tbody>
-    </table></div>`;
+    </table></div>
+    ${pagerTemplate("logs", state.proxyPage, state.proxyPageSize, state.proxyLogsTotal)}`;
   }
 
   function trafficSummaryTemplate() {
@@ -1201,18 +1263,21 @@
     const siteNames = {};
     (state.trafficSites.sites || []).forEach((site) => { siteNames[site.id] = site.name || site.id; });
     return `<div class="node-table-wrap"><table class="node-table proxy-log-table traffic-detail-table">
-      <thead><tr><th>时间</th><th>用户</th><th>客户端</th><th>站点</th><th>目标</th><th>上行</th><th>下行</th><th>状态</th></tr></thead>
+      <thead><tr><th>时间</th><th>用户</th><th>客户端</th><th>站点</th><th>目标</th><th>协议</th><th>转发节点</th><th>上行</th><th>下行</th><th>状态</th></tr></thead>
       <tbody>${logs.map((entry) => `<tr>
         <td class="mono">${esc(fmtDateTime(entry.ts))}</td>
         <td>${esc(entry.user || "—")}</td>
         <td>${clientDeviceCell(entry.client_ip, entry.client_mac, entry.client_name, entry.client_scope)}</td>
         <td>${esc(siteNames[entry.site] || (entry.site === "other" ? "其他" : entry.site || "—"))}</td>
         <td class="mono" title="${escAttr(entry.host || "")}">${esc(entry.host || "—")}</td>
+        <td><span class="badge muted">${esc(entry.protocol || "—")}</span></td>
+        <td class="mono proxy-node-cell" title="${escAttr(entry.chain || "")}">${esc(entry.node || "—")}</td>
         <td>${fmtBytes(entry.up || 0)}</td>
         <td>${fmtBytes(entry.down || 0)}</td>
         <td><span class="badge ${entry.status === "ok" ? "ok" : entry.status === "auth_failed" ? "warn" : "error"}">${esc(statusLabels[entry.status] || entry.status || "—")}</span></td>
       </tr>`).join("")}</tbody>
-    </table></div>`;
+    </table></div>
+    ${pagerTemplate("traffic", state.trafficPage, state.trafficPageSize, state.trafficLogsTotal)}`;
   }
 
   function renderTraffic() {
@@ -1241,13 +1306,18 @@
 
   async function loadTraffic({ silent = false } = {}) {
     if (state.trafficLoading) return;
+    if (state.tab === "proxy" && state.proxyTab !== "traffic") return;
     state.trafficLoading = true;
     try {
       const filters = state.trafficFilters;
       const summaryParams = new URLSearchParams({ group_by: "site", days: String(filters.days || 7) });
       if (filters.ip) summaryParams.set("ip", filters.ip);
       if (filters.site) summaryParams.set("site", filters.site);
-      const detailParams = new URLSearchParams({ days: "1", limit: "120" });
+      const detailParams = new URLSearchParams({
+        days: "1",
+        page: String(state.trafficPage || 1),
+        page_size: String(state.trafficPageSize || 50),
+      });
       if (filters.ip) detailParams.set("ip", filters.ip);
       if (filters.site) detailParams.set("site", filters.site);
       const [summary, detail] = await Promise.all([
@@ -1256,6 +1326,12 @@
       ]);
       state.trafficSummary = summary.items || [];
       state.trafficLogs = detail.logs || [];
+      state.trafficLogsTotal = Number(detail.total || 0);
+      const pages = Math.max(1, Math.ceil(state.trafficLogsTotal / (state.trafficPageSize || 50)));
+      if (state.trafficPage > pages) {
+        state.trafficPage = pages;
+        window.setTimeout(() => loadTraffic({ silent: true }), 0);
+      }
       state.trafficAvailable = true;
       if (state.tab === "proxy") renderTraffic();
     } catch (error) {
@@ -1351,19 +1427,30 @@
     if (state.proxyLoading) return;
     state.proxyLoading = true;
     try {
-      const params = new URLSearchParams({ limit: "300" });
+      const wantLogs = state.tab === "proxy" && state.proxyTab === "logs";
+      const params = new URLSearchParams({
+        page: String(state.proxyPage || 1),
+        page_size: String(state.proxyPageSize || 50),
+      });
       if (state.proxyFilters.user) params.set("user", state.proxyFilters.user);
       if (state.proxyFilters.status) params.set("status", state.proxyFilters.status);
       if (state.proxyFilters.q) params.set("q", state.proxyFilters.q);
-      const [stats, logs] = await Promise.all([
-        api("/api/proxy/stats"),
-        api(`/api/proxy/logs?${params.toString()}`),
-      ]);
+      const requests = [api("/api/proxy/stats")];
+      if (wantLogs) requests.push(api(`/api/proxy/logs?${params.toString()}`));
+      const [stats, logs] = await Promise.all(requests);
       state.proxyStats = stats.stats || null;
-      state.proxyLogs = logs.logs || [];
+      if (logs) {
+        state.proxyLogs = logs.logs || [];
+        state.proxyLogsTotal = Number(logs.total || 0);
+        const pages = Math.max(1, Math.ceil(state.proxyLogsTotal / (state.proxyPageSize || 50)));
+        if (state.proxyPage > pages) {
+          state.proxyPage = pages;
+          window.setTimeout(() => loadProxyMonitor({ silent: true }), 0);
+        }
+      }
       if (state.tab === "proxy") {
         renderProxyChart();
-        renderProxyLogs();
+        if (wantLogs) renderProxyLogs();
       }
     } catch (error) {
       if (error instanceof UnauthorizedError) {
@@ -4566,6 +4653,8 @@
       try {
         await api("/api/proxy/logs", { method: "DELETE" });
         state.proxyLogs = [];
+        state.proxyLogsTotal = 0;
+        state.proxyPage = 1;
         renderProxyLogs();
         toast("转发日志已清空", "success");
       } catch (error) {
@@ -4580,6 +4669,8 @@
         await api("/api/proxy/traffic", { method: "DELETE" });
         state.trafficSummary = [];
         state.trafficLogs = [];
+        state.trafficLogsTotal = 0;
+        state.trafficPage = 1;
         renderTraffic();
         toast("流量记录已清空", "success");
       } catch (error) {
