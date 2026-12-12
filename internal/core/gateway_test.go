@@ -41,7 +41,7 @@ func testManager(t *testing.T, enabled bool) *Manager {
 
 func TestGatewayConfigEnablesTPROXY(t *testing.T) {
 	m := testManager(t, true)
-	if err := m.writeConfig([]byte(gatewaySampleConfig)); err != nil {
+	if _, err := m.writeConfig([]byte(gatewaySampleConfig)); err != nil {
 		t.Fatalf("writeConfig: %v", err)
 	}
 	raw, err := os.ReadFile(m.configPath)
@@ -92,7 +92,7 @@ func TestGatewayConfigEnablesTPROXY(t *testing.T) {
 
 func TestGatewayConfigDisabledKeepsLoopback(t *testing.T) {
 	m := testManager(t, false)
-	if err := m.writeConfig([]byte(gatewaySampleConfig)); err != nil {
+	if _, err := m.writeConfig([]byte(gatewaySampleConfig)); err != nil {
 		t.Fatalf("writeConfig: %v", err)
 	}
 	raw, err := os.ReadFile(m.configPath)
@@ -180,7 +180,7 @@ func TestGatewayConfigEnablesTUN(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if err := m.writeConfig([]byte(gatewaySampleConfig)); err != nil {
+	if _, err := m.writeConfig([]byte(gatewaySampleConfig)); err != nil {
 		t.Fatalf("writeConfig: %v", err)
 	}
 	raw, err := os.ReadFile(m.configPath)

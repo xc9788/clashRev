@@ -18,6 +18,12 @@ type RuleConfig struct {
 	// keep its original source address so the forwarding log and the traffic
 	// store can attribute connections to the real downstream client.
 	TUNDevice string
+	// BlockIPv6 drops forwarded IPv6 from the entry interface. ClashRev only
+	// takes over IPv4, so a LAN that still advertises IPv6 would send domestic
+	// AAAA-capable sites (Bilibili, Taobao, Douyin, ...) straight past the
+	// gateway. Dropping IPv6 forwarding forces clients back to IPv4, where the
+	// gateway can see and proxy them.
+	BlockIPv6 bool
 }
 
 // privateDestinations are never transparently proxied: LAN-to-LAN traffic and
@@ -44,7 +50,7 @@ func RenderNFT(cfg RuleConfig) string {
 		cfg.DNSPort = 1053
 	}
 	if strings.EqualFold(strings.TrimSpace(cfg.Mode), "tun") {
-		return renderTUNNFT(cfg)
+		return renderTUNNFT(cfg) + renderIPv6Guard(cfg)
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "table ip clashrev {\n")
@@ -77,7 +83,7 @@ func RenderNFT(cfg RuleConfig) string {
 	}
 	fmt.Fprintf(&b, "  }\n")
 	fmt.Fprintf(&b, "}\n")
-	return b.String()
+	return b.String() + renderIPv6Guard(cfg)
 }
 
 // renderTUNNFT keeps only DNS redirection and the source NAT that the host
@@ -110,6 +116,29 @@ func renderTUNNFT(cfg RuleConfig) string {
 	// address; everything else (host dials, forwarded traffic leaving via a
 	// physical NIC) is still translated.
 	fmt.Fprintf(&b, "    oifname != %q ip daddr != { %s } masquerade\n", tun, privateDestinations)
+	fmt.Fprintf(&b, "  }\n")
+	fmt.Fprintf(&b, "}\n")
+	return b.String()
+}
+
+// renderIPv6Guard drops forwarded IPv6 traffic from the LAN interface when the
+// operator asked ClashRev to force clients onto the IPv4 transparent proxy.
+// Link-local and multicast destinations return early so neighbour discovery and
+// LAN management keep working; only routed (global/ULA) traffic is dropped.
+func renderIPv6Guard(cfg RuleConfig) string {
+	if !cfg.BlockIPv6 {
+		return ""
+	}
+	iface := strings.TrimSpace(cfg.Interface)
+	if iface == "" {
+		iface = "lo"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "table ip6 clashrev {\n")
+	fmt.Fprintf(&b, "  chain forward {\n")
+	fmt.Fprintf(&b, "    type filter hook forward priority filter; policy accept;\n")
+	fmt.Fprintf(&b, "    iifname %q ip6 daddr { fe80::/10, ff00::/8 } return\n", iface)
+	fmt.Fprintf(&b, "    iifname %q drop\n", iface)
 	fmt.Fprintf(&b, "  }\n")
 	fmt.Fprintf(&b, "}\n")
 	return b.String()

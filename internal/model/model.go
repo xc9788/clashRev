@@ -490,6 +490,10 @@ type GatewaySettings struct {
 	Firewall   string `json:"firewall,omitempty"`
 	TUNDevice  string `json:"tun_device,omitempty"`
 	TUNStack   string `json:"tun_stack,omitempty"`
+	// IPv6Block drops forwarded IPv6 when ClashRev cannot proxy it (IPv4-only
+	// gateway), so AAAA-capable domestic sites fall back to IPv4 instead of
+	// bypassing the gateway.
+	IPv6Block bool `json:"ipv6_block,omitempty"`
 }
 
 // ProxySettings are runtime-editable settings for the public proxy gateway.

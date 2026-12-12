@@ -116,6 +116,25 @@ func gatewayDNSConfig(port int) map[string]any {
 	}
 }
 
+// snifferConfig recovers the destination domain from TLS/HTTP/QUIC so domain
+// rules and the forwarding log still work when a client bypasses ClashRev DNS
+// (DoH/DoT, a hardcoded IP, or a downstream router answering from its own
+// cache). override-destination stays false: the sniffed host only feeds rule
+// matching and logs, it never rewrites where the connection actually goes.
+func snifferConfig() map[string]any {
+	return map[string]any{
+		"enable":               true,
+		"force-dns-mapping":    true,
+		"parse-pure-ip":        true,
+		"override-destination": false,
+		"sniff": map[string]any{
+			"HTTP": map[string]any{"ports": []int{80, 8080, 8880, 2052, 2082, 2086, 2095}},
+			"TLS":  map[string]any{"ports": []int{443, 8443}},
+			"QUIC": map[string]any{"ports": []int{443, 8443}},
+		},
+	}
+}
+
 // Connection is one live mihomo connection. The fields mirror the controller's
 // /connections payload; only the subset used by the traffic monitor is kept.
 type Connection struct {

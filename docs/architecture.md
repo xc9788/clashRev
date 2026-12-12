@@ -165,6 +165,7 @@ mihomo 侧在网关模式下改为：`allow-lan=true`、`bind-address=0.0.0.0`�
 
 - `mode=tproxy`：设置 `tproxy-port=18785`，由 nftables TPROXY + `fwmark`/`table 100` 接管 TCP/UDP；
 - `mode=tun`：设置 `tun.enable=true`、`stack`、`device`、`auto-route`、`auto-detect-interface`，`tproxy-port=0`，由 mihomo TUN 接管 TCP/UDP/QUIC；nftables 只保留 DNS 重定向与主机自身出站的源地址伪装（`oifname != <tun>`），转发进 TUN 的客户端流量不做 NAT，mihomo 因此能拿到真实源 IP；不再安装 TPROXY 和策略路由。
+- 只接管 IPv4。入口网卡检测到全局/ULA IPv6 时，`netgate.Status.IPv6` 会返回这些地址并由报告提示绕过风险；开启 `IPv6Block` 后追加 `table ip6 clashrev`，在 `forward` 链丢弃入口网卡转发的 IPv6（`fe80::/10`、`ff00::/8` 放行），让客户端回落到 IPv4。
 
 网关关闭时保持原来的 `mixed-port=18786` + 回环绑定。
 
@@ -224,7 +225,7 @@ YAML (unicode emoji restored)
 
 `🏠 本地网络` 组只包含 `DIRECT`，内置的 `DOMAIN-SUFFIX,local/lan/home.arpa/internal/localdomain`、私有 IPv4 CIDR、IPv6 ULA/link-local 规则都指向它，确保本地流量不会因为主选择组切换而误走代理。主选择组 `🚀 节点选择` 的默认项是 `🏠 本地网络`，因此新导入的配置默认直连，避免在用户未确认时静默代理全部流量。
 
-`DST-PORT,22` 默认也指向 `🏠 本地网络`。很多机场节点阻断出站 TCP 22，SSH 走代理会直接连接失败；需要 SSH over proxy 的用户可以用自定义规则覆盖。内置规则还保留 `GEOIP,CN,DIRECT`，中国目标不经过机场节点。
+`DST-PORT,22` 默认也指向 `🏠 本地网络`。很多机场节点阻断出站 TCP 22，SSH 走代理会直接连接失败；需要 SSH over proxy 的用户可以用自定义规则覆盖。内置规则先匹配 `GEOSITE,cn,DIRECT`，再保留 `GEOIP,CN,DIRECT`：域名可判定的国内站点不会因为 GeoIP 把国内 CDN/anycast 地址判成海外而被绕去代理，只有纯 IP 流量才落到 GeoIP。
 
 地区组节点按延迟升序排列；Clash 的 `select` 组默认选第一项，因此默认节点是该地区延迟最低的节点。
 

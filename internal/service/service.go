@@ -193,6 +193,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 			DNSPort:    s.cfg.GatewayDNSPort,
 			Firewall:   s.cfg.GatewayFirewall,
 			TUNDevice:  s.cfg.GatewayTUNDevice,
+			IPv6Block:  s.cfg.GatewayIPv6Block,
 		}, logger)
 		s.gwAuth = &gatewayAuth{svc: s, kick: make(chan struct{}, 1)}
 		s.gateway = gateway.New(gateway.Options{

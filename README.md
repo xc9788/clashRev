@@ -304,6 +304,7 @@ CLASHREV_GATEWAY_TUN_STACK=mixed
 - 主机通过 DHCP 获取地址也可以，程序会读取网卡上的实际 IPv4；但建议在主路由做 **DHCP 静态保留**，否则租约变化后网关地址会漂移。也可以用 `CLASHREV_GATEWAY_IP` 指定固定地址。多网卡/VPN/TUN 环境程序会优先物理私网地址并避开 docker/veth/tun/tailscale 等虚拟网卡；仍建议用 `CLASHREV_GATEWAY_INTERFACE` 明确指定入口网卡。
 - 下游路由器的 WAN/默认网关指向该 IP，DNS 也指向它；下游 LAN 客户端保持 DHCP 自动获取。程序按入口网卡透明接管，不按源网段过滤；下游路由器对客户端做 NAT 时不同网段也可用。若下游路由器不做 NAT 且 LAN 与主机不同网段，需要额外添加回程路由（程序不自动添加）。
 - 默认只操作专用的 `inet clashrev` 表：`prerouting` 做 TPROXY、`dns_redirect` 把 53 重定向到 mihomo DNS、`postrouting` 只对公网目标做源地址伪装（TUN 模式下跳过 TUN 设备，不伪装下游客户端）；所有链 `policy accept`，不会阻断局域网或管理流量。设置 `CLASHREV_GATEWAY_FIREWALL=off` 可完全不改防火墙（包括不写 `ip_forward`），由外部系统自行配置 TPROXY 与转发。
+- **IPv6 与透明网关**：ClashRev 只接管 IPv4。入口网卡存在全局/ULA IPv6 时，控制台和体检报告会提示“IPv6 会绕过网关”；勾选「阻断局域网 IPv6」（或设置 `CLASHREV_GATEWAY_IPV6_BLOCK=true`）会额外安装 `table ip6 clashrev`，丢弃该网卡转发的 IPv6（链路本地/组播放行），让支持 AAAA 的国内站点回落到 IPv4 经网关转发。该开关默认关闭，只影响经本机转发的流量，不影响本机自身 IPv6。
 - 网关模式启用且未显式设置 `CLASHREV_ADDR` 时，控制台默认监听 `0.0.0.0:8787`，因此 `http://<网关IP>:8787` 和本机 `http://127.0.0.1:8787` 都可访问；非回环监听仍强制要求 `CLASHREV_ADMIN_TOKEN`。如果 `.env` 里显式写了 `CLASHREV_ADDR=127.0.0.1:8787`，需要改成 `0.0.0.0:8787` 或具体网关 IP，否则只能本机访问。
 - 控制台“本地代理 → 透明网关”会显示解析到的 IP、网卡/网段、TPROXY/DNS 端口、防火墙状态和错误；“转发日志”中来源为“网关”的记录就是透明流量，连接关闭后落一条明细；“流量记录”会按站点/客户端累计。实时曲线按秒更新，进行中的连接不会提前写入明细。
 
@@ -346,7 +347,7 @@ TUN 模式不依赖 TPROXY 的策略路由，适合飞牛/群晖等 Docker macvl
 
 限制与注意事项：
 
-- 当前只处理 IPv4；IPv6 流量不会被透明接管，建议在网关/下游路由器关闭 IPv6 或单独配置。
+- 当前只处理 IPv4；IPv6 流量不会被透明接管。可在控制台开启「阻断局域网 IPv6」（`CLASHREV_GATEWAY_IPV6_BLOCK=true`）把转发的 IPv6 丢弃，让客户端回落到 IPv4，或在下游路由器关闭 IPv6。
 - 依赖 mihomo 的 TPROXY 与 fake-ip DNS。客户端使用 DoH/DoT 绕过 53 端口时，域名规则可能退化为 IP 规则。
 - UDP/QUIC 是否可用取决于订阅节点是否支持 UDP；不支持 UDP 的节点会表现为连接失败或回落。
 - 下游路由器如果再 NAT 一层，会形成双 NAT；主机游戏/端口映射可能需要 DMZ 或改为旁路由网关模式。
@@ -461,6 +462,7 @@ socks5h://user:password@127.0.0.1:1080
 | `CLASHREV_GATEWAY_MODE` | `tproxy` | `tproxy` 用 nftables TPROXY（TCP+UDP）；`tun` 用 mihomo TUN（TCP/UDP/QUIC，推荐 Docker/macvlan） |
 | `CLASHREV_GATEWAY_TUN_DEVICE` | `clashrev0` | TUN 模式创建的接口名 |
 | `CLASHREV_GATEWAY_TUN_STACK` | `mixed` | TUN 栈：`mixed` / `gvisor` / `system` |
+| `CLASHREV_GATEWAY_IPV6_BLOCK` | `false` | 丢弃入口网卡转发的 IPv6，迫使 AAAA 站点回落 IPv4 经透明网关；仅首次默认值，控制台可改 |
 | `CLASHREV_CORE_ALLOW_LAN` | `true` | 是否允许局域网访问代理网关 |
 | `CLASHREV_CORE_AUTH` | 空 | 可选的静态认证 `user:pass`，逗号分隔多个；托管账号优先 |
 | `CLASHREV_CORE_PROFILE` | 空 | 固定使用的输出配置 ID 或名称；空为第一个启用配置 |

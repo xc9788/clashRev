@@ -1,6 +1,7 @@
 package netgate
 
 import (
+	"net"
 	"strings"
 	"testing"
 )
@@ -115,5 +116,51 @@ func TestRenderTUNNFTDefaultsDeviceName(t *testing.T) {
 	script := RenderNFT(RuleConfig{Mode: "tun", Interface: "eth0", DNSPort: 1053})
 	if !strings.Contains(script, `oifname != "clashrev0"`) {
 		t.Fatalf("empty TUN device should default to clashrev0:\n%s", script)
+	}
+}
+
+func TestRenderNFTAddsIPv6GuardWhenRequested(t *testing.T) {
+	script := RenderNFT(RuleConfig{Interface: "eth0", IP: "172.16.8.240", BlockIPv6: true})
+	for _, want := range []string{
+		"table ip6 clashrev",
+		`iifname "eth0" ip6 daddr { fe80::/10, ff00::/8 } return`,
+		`iifname "eth0" drop`,
+		"table ip clashrev",
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("script missing %q:\n%s", want, script)
+		}
+	}
+}
+
+func TestRenderNFTSkipsIPv6GuardByDefault(t *testing.T) {
+	script := RenderNFT(RuleConfig{Interface: "eth0", IP: "172.16.8.240"})
+	if strings.Contains(script, "table ip6") {
+		t.Fatalf("IPv6 guard must be opt-in:\n%s", script)
+	}
+}
+
+func TestRenderTUNNFTAddsIPv6Guard(t *testing.T) {
+	script := RenderNFT(RuleConfig{Mode: "tun", Interface: "eth0", BlockIPv6: true})
+	if !strings.Contains(script, "table ip6 clashrev") {
+		t.Fatalf("TUN mode should also emit the IPv6 guard:\n%s", script)
+	}
+}
+
+func TestInterfaceIPv6SkipsLoopbackAndMissingNIC(t *testing.T) {
+	if got := interfaceIPv6("definitely-not-a-real-nic"); len(got) != 0 {
+		t.Fatalf("missing NIC must return no addresses: %v", got)
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagLoopback == 0 {
+			continue
+		}
+		if got := interfaceIPv6(iface.Name); len(got) != 0 {
+			t.Fatalf("loopback %s must be skipped: %v", iface.Name, got)
+		}
 	}
 }

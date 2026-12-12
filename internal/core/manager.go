@@ -84,6 +84,13 @@ type Manager struct {
 	modeMu    sync.RWMutex
 	logs      logBuffer
 
+	// appliedSig fingerprints the rendered config that the running process
+	// actually loaded, and appliedGatewaySig fingerprints the gateway settings
+	// baked into it. They let Apply reuse the running process (skip or hot
+	// reload) instead of restarting mihomo on every subscription refresh.
+	appliedSig        string
+	appliedGatewaySig string
+
 	gatewayMu         sync.RWMutex
 	gatewayEnabled    bool
 	gatewayMode       string
@@ -220,10 +227,13 @@ func (m *Manager) Apply(ctx context.Context, raw []byte, profile model.Profile, 
 			return err
 		}
 	}
-	if err := m.writeConfig(raw); err != nil {
+	rendered, err := m.writeConfig(raw)
+	if err != nil {
 		m.setError(err)
 		return err
 	}
+	configSig := configSignature(rendered)
+	gatewaySig := m.gatewaySignature()
 	m.mu.Lock()
 	m.lastRaw = append([]byte(nil), raw...)
 	m.lastName = profile
@@ -233,9 +243,33 @@ func (m *Manager) Apply(ctx context.Context, raw []byte, profile model.Profile, 
 	m.mu.Unlock()
 
 	if m.isRunning() {
+		switch applyAction(configSig, gatewaySig, m.appliedSig, m.appliedGatewaySig) {
+		case applyActionSkip:
+			// The rendered config is byte-for-byte identical (for example a
+			// health check or a manual "rebuild" that changed nothing). Keep the
+			// existing process and every live connection.
+			m.setRunning(profile)
+			return nil
+		case applyActionReload:
+			// Proxies and rules changed but the gateway listeners did not, so a
+			// controller reload swaps them without tearing down listeners. This
+			// avoids dropping every transparent connection on the 30 minute
+			// subscription refresh.
+			selectors := m.selectorSnapshot(ctx)
+			if err := m.reloadConfig(ctx); err == nil {
+				m.restoreSelectors(ctx, selectors)
+				m.appliedSig = configSig
+				m.appliedGatewaySig = gatewaySig
+				m.setRunning(profile)
+				m.log.Info("内核配置已热重载", "profile", profile.Name)
+				return nil
+			} else {
+				m.log.Warn("内核热重载失败，回退为重启进程", "error", err)
+			}
+		}
 		// A process restart is deterministic and keeps the public gateway
-		// listener bound. Controller reloads can block while mihomo re-parses
-		// large provider configs, so use them only as an explicit upgrade path.
+		// listener bound. It is required when the gateway listeners (TUN/DNS)
+		// changed, because mihomo cannot rebind those safely in place.
 		if err := m.stopLocked(); err != nil {
 			m.log.Warn("停止旧 mihomo 进程失败", "error", err)
 		}
@@ -244,6 +278,8 @@ func (m *Manager) Apply(ctx context.Context, raw []byte, profile model.Profile, 
 		m.setError(err)
 		return err
 	}
+	m.appliedSig = configSig
+	m.appliedGatewaySig = gatewaySig
 	m.setRunning(profile)
 	return nil
 }
@@ -272,13 +308,13 @@ func (m *Manager) Close() {
 	_ = m.stopLocked()
 }
 
-func (m *Manager) writeConfig(raw []byte) error {
+func (m *Manager) writeConfig(raw []byte) ([]byte, error) {
 	var cfg map[string]any
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
-		return fmt.Errorf("解析生成配置失败: %w", err)
+		return nil, fmt.Errorf("解析生成配置失败: %w", err)
 	}
 	if cfg == nil {
-		return errors.New("生成配置为空")
+		return nil, errors.New("生成配置为空")
 	}
 	cfg["port"] = 0
 	cfg["socks-port"] = 0
@@ -344,19 +380,23 @@ func (m *Manager) writeConfig(raw []byte) error {
 		"mmdb":    m.opts.GeoMMDBURL,
 		"asn":     m.opts.GeoASNURL,
 	}
-	cfg["sniffer"] = map[string]any{"enable": false}
+	cfg["sniffer"] = snifferConfig()
 	// Selector choices are written to mihomo's cache.db and restored on the
-	// next start. ClashRev stops and restarts the kernel on every rebuild
-	// (subscription refresh, gateway change, upgrade, GEO update), and without
-	// this option each restart would silently reset the main selector back to
-	// the first member (🏠 本地网络), discarding the user's choice.
+	// next start. A subscription refresh usually hot reloads the config instead
+	// of restarting the process, but gateway changes, upgrades and GEO updates
+	// still restart it, and without this option each restart would silently
+	// reset the main selector back to the first member (🏠 本地网络),
+	// discarding the user's choice.
 	cfg["profile"] = map[string]any{"store-selected": true, "store-fake-ip": false}
 	delete(cfg, "authentication")
 	rendered, err := yaml.Marshal(cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return writeFileAtomic(m.configPath, rendered, 0o600)
+	if err := writeFileAtomic(m.configPath, rendered, 0o600); err != nil {
+		return nil, err
+	}
+	return rendered, nil
 }
 
 func (m *Manager) startLocked(ctx context.Context) error {

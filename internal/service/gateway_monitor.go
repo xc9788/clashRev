@@ -433,6 +433,7 @@ func (s *Service) ApplyGateway(ctx context.Context) error {
 		DNSPort:    settings.DNSPort,
 		Firewall:   settings.Firewall,
 		TUNDevice:  settings.TUNDevice,
+		IPv6Block:  settings.IPv6Block,
 	})
 }
 

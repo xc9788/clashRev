@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,23 +41,31 @@ type Options struct {
 	DNSPort    int
 	Firewall   string
 	TUNDevice  string
-	Logger     *slog.Logger
+	// IPv6Block drops forwarded IPv6 so clients fall back to the IPv4
+	// transparent proxy instead of bypassing it with AAAA-capable sites.
+	IPv6Block bool
+	Logger    *slog.Logger
 }
 
 // Status is the gateway state exposed to the control panel.
 type Status struct {
-	Enabled    bool      `json:"enabled"`
-	Running    bool      `json:"running"`
-	Mode       string    `json:"mode,omitempty"`
-	IP         string    `json:"ip,omitempty"`
-	Interface  string    `json:"interface,omitempty"`
-	CIDR       string    `json:"cidr,omitempty"`
-	TProxyPort int       `json:"tproxy_port,omitempty"`
-	DNSPort    int       `json:"dns_port,omitempty"`
-	Firewall   string    `json:"firewall,omitempty"`
-	TUNDevice  string    `json:"tun_device,omitempty"`
-	Error      string    `json:"error,omitempty"`
-	UpdatedAt  time.Time `json:"updated_at,omitempty"`
+	Enabled    bool   `json:"enabled"`
+	Running    bool   `json:"running"`
+	Mode       string `json:"mode,omitempty"`
+	IP         string `json:"ip,omitempty"`
+	Interface  string `json:"interface,omitempty"`
+	CIDR       string `json:"cidr,omitempty"`
+	TProxyPort int    `json:"tproxy_port,omitempty"`
+	DNSPort    int    `json:"dns_port,omitempty"`
+	Firewall   string `json:"firewall,omitempty"`
+	TUNDevice  string `json:"tun_device,omitempty"`
+	IPv6Block  bool   `json:"ipv6_block,omitempty"`
+	// IPv6 lists the global/ULA addresses found on the entry interface. A
+	// non-empty list means the LAN has IPv6 available and some clients will
+	// bypass the IPv4-only gateway unless IPv6 is blocked there.
+	IPv6      []string  `json:"ipv6,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	UpdatedAt time.Time `json:"updated_at,omitempty"`
 }
 
 // Manager owns the host-side gateway state. It is safe for concurrent use.
@@ -123,6 +132,7 @@ func (m *Manager) Configure(opts Options) {
 	m.status.DNSPort = opts.DNSPort
 	m.status.Firewall = opts.Firewall
 	m.status.TUNDevice = opts.TUNDevice
+	m.status.IPv6Block = opts.IPv6Block
 	m.status.UpdatedAt = time.Now()
 }
 
@@ -149,6 +159,7 @@ func (m *Manager) Update(ctx context.Context, opts Options) error {
 		DNSPort:    opts.DNSPort,
 		Firewall:   opts.Firewall,
 		TUNDevice:  opts.TUNDevice,
+		IPv6Block:  opts.IPv6Block,
 		UpdatedAt:  time.Now(),
 	}
 	m.applied = false
@@ -207,6 +218,7 @@ func (m *Manager) Start(ctx context.Context) error {
 		DNSPort:    m.opts.DNSPort,
 		Firewall:   m.opts.Firewall,
 		TUNDevice:  m.opts.TUNDevice,
+		IPv6Block:  m.opts.IPv6Block,
 		UpdatedAt:  time.Now(),
 	}
 	if err := m.startLocked(ctx); err != nil {
@@ -244,6 +256,7 @@ func (m *Manager) startLocked(ctx context.Context) error {
 	m.status.IP = ip
 	m.status.Interface = iface
 	m.status.CIDR = cidr
+	m.status.IPv6 = interfaceIPv6(iface)
 
 	if m.opts.Firewall == FirewallOff {
 		// The user explicitly asked to manage the firewall themselves. We still
@@ -286,6 +299,7 @@ func (m *Manager) startLocked(ctx context.Context) error {
 		_, _ = run(ctx, ipCmd, "-4", "rule", "del", "pref", "1000")
 		_, _ = run(ctx, ipCmd, "-4", "route", "flush", "table", "100")
 		_, _ = run(ctx, nft, "delete", "table", "ip", "clashrev")
+		_, _ = run(ctx, nft, "delete", "table", "ip6", "clashrev")
 		if m.opts.Firewall != FirewallOff {
 			if _, err := runInput(ctx, nft, RenderNFT(RuleConfig{
 				Mode:       "tun",
@@ -294,6 +308,7 @@ func (m *Manager) startLocked(ctx context.Context) error {
 				TProxyPort: m.opts.TProxyPort,
 				DNSPort:    m.opts.DNSPort,
 				TUNDevice:  m.opts.TUNDevice,
+				BlockIPv6:  m.opts.IPv6Block,
 			}), "-f", "-"); err != nil {
 				m.restoreForwarding()
 				return fmt.Errorf("安装 TUN 模式 nftables 规则失败: %w", err)
@@ -302,14 +317,16 @@ func (m *Manager) startLocked(ctx context.Context) error {
 		return nil
 	}
 
-	// Recreate our own table only. Other firewall tables are never touched.
+	// Recreate our own tables only. Other firewall tables are never touched.
 	_, _ = run(ctx, nft, "delete", "table", "ip", "clashrev")
+	_, _ = run(ctx, nft, "delete", "table", "ip6", "clashrev")
 	if _, err := runInput(ctx, nft, RenderNFT(RuleConfig{
 		Interface:  iface,
 		IP:         ip,
 		CIDR:       cidr,
 		TProxyPort: m.opts.TProxyPort,
 		DNSPort:    m.opts.DNSPort,
+		BlockIPv6:  m.opts.IPv6Block,
 	}), "-f", "-"); err != nil {
 		m.restoreForwarding()
 		return fmt.Errorf("安装 nftables 规则失败: %w", err)
@@ -341,6 +358,7 @@ func (m *Manager) stopLocked() {
 	} else {
 		if nftErr == nil {
 			_, _ = run(ctx, nft, "delete", "table", "ip", "clashrev")
+			_, _ = run(ctx, nft, "delete", "table", "ip6", "clashrev")
 		}
 		if ipErr == nil {
 			_, _ = run(ctx, ipCmd, "-4", "rule", "del", "pref", "1000")
@@ -356,6 +374,7 @@ func (m *Manager) stopLocked() {
 
 func (m *Manager) cleanupLocked(ctx context.Context, nft, ipCmd string) {
 	_, _ = run(ctx, nft, "delete", "table", "ip", "clashrev")
+	_, _ = run(ctx, nft, "delete", "table", "ip6", "clashrev")
 	_, _ = run(ctx, ipCmd, "-4", "rule", "del", "pref", "1000")
 	_, _ = run(ctx, ipCmd, "-4", "route", "flush", "table", "100")
 	m.restoreForwarding()
@@ -625,4 +644,32 @@ func runInput(ctx context.Context, name, input string, args ...string) (string, 
 		return text, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, text)
 	}
 	return text, nil
+}
+
+// interfaceIPv6 returns the global/ULA IPv6 addresses assigned to the entry
+// interface. Link-local addresses are ignored because every Linux NIC has one
+// and they do not mean the LAN can reach the IPv6 internet.
+func interfaceIPv6(name string) []string {
+	iface, err := net.InterfaceByName(name)
+	if err != nil {
+		return nil
+	}
+	addrs, err := iface.Addrs()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, addr := range addrs {
+		ipNet, ok := addr.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip := ipNet.IP
+		if ip.To4() != nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() {
+			continue
+		}
+		out = append(out, ip.String())
+	}
+	sort.Strings(out)
+	return out
 }

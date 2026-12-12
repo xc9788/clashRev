@@ -1194,6 +1194,11 @@ func defaultRuleBase() []string {
 		// default so a proxy selection in the main group does not break shells;
 		// users who need SSH over a proxy can override this with custom rules.
 		"DST-PORT,22," + groupLocalNetwork,
+		// Domain-based domestic matching runs before the IP database: GeoIP
+		// regularly classifies Chinese CDN / anycast addresses as overseas
+		// (for example NetActuate or Akamai edges used by domestic apps), and
+		// proxying those through a nearby region is both slow and unnecessary.
+		"GEOSITE,cn,DIRECT",
 		"GEOIP,CN,DIRECT",
 	}
 }

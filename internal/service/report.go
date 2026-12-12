@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"clashrev/internal/builder"
@@ -164,6 +165,11 @@ func (s *Service) Report() Report {
 	report.Grade = gradeFor(report.Score)
 	report.Cemetery = buildCemetery(state.NodeHistory, now)
 	report.Warnings = reportWarnings(sources, bootstrap.Profiles, report.Overview, now)
+	if gw := s.GatewayStatus(); gw.Enabled && len(gw.IPv6) > 0 && !gw.IPv6Block {
+		report.Warnings = append(report.Warnings, fmt.Sprintf(
+			"透明网关只接管 IPv4，但入口网卡 %s 上检测到 IPv6（%s）。下游设备访问支持 IPv6 的国内站点（B 站/淘宝/抖音等）会绕过网关直连，建议开启「阻断局域网 IPv6」或关闭下游路由器的 IPv6。",
+			gw.Interface, strings.Join(gw.IPv6, "、")))
+	}
 	return report
 }
 
