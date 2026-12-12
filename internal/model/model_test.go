@@ -96,11 +96,11 @@ func TestNodeRecordAliveDays(t *testing.T) {
 }
 
 func TestGatewaySettingsBlockQUICDefault(t *testing.T) {
-	// States persisted before the option existed carry nil: the safe default is
-	// to reject QUIC so browsers fall back to TCP.
+	// States persisted before the option existed carry nil: QUIC stays enabled
+	// because the builder compensates through UDP-capable nodes instead.
 	var legacy GatewaySettings
-	if !legacy.BlockQUICEnabled() {
-		t.Fatal("legacy state must default to blocking QUIC")
+	if legacy.BlockQUICEnabled() {
+		t.Fatal("legacy state must keep QUIC enabled")
 	}
 	disabled := false
 	if (GatewaySettings{BlockQUIC: &disabled}).BlockQUICEnabled() {

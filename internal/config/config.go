@@ -129,12 +129,11 @@ func Load() (Config, error) {
 		GatewayTUNDevice:  env("CLASHREV_GATEWAY_TUN_DEVICE", "clashrev0"),
 		GatewayTUNStack:   env("CLASHREV_GATEWAY_TUN_STACK", "mixed"),
 		GatewayIPv6Block:  loader.boolean("CLASHREV_GATEWAY_IPV6_BLOCK", false),
-		// QUIC is rejected for forwarded clients by default: relaying HTTP/3
-		// through arbitrary nodes black-holes when the node lacks UDP or the
-		// upstream filters QUIC, and browsers do not reliably retry captcha /
-		// CDN subresources over TCP. Set false when every node is known to
-		// carry UDP/QUIC well.
-		GatewayBlockQUIC: loader.boolean("CLASHREV_GATEWAY_BLOCK_QUIC", true),
+		// QUIC stays enabled by default: generated rules send HTTP/3 through the
+		// UDP-capable group, and only reject it when no node supports UDP. This
+		// gateway-level switch is a manual last resort that forces every
+		// forwarded UDP/443 to TCP.
+		GatewayBlockQUIC: loader.boolean("CLASHREV_GATEWAY_BLOCK_QUIC", false),
 	}
 	if loader.err != nil {
 		return Config{}, loader.err

@@ -78,6 +78,7 @@
     protocol: "节点协议",
     custom: "自定义",
     manual: "手动分组",
+    udp: "UDP",
   };
   const GROUP_TYPE_LABELS = {
     select: "手动选择",
@@ -1010,7 +1011,7 @@
     const tunDevice = settings.tun_device || "clashrev0";
     const tunStack = settings.tun_stack || "mixed";
     const ipv6Block = Boolean(settings.ipv6_block ?? status.ipv6_block);
-    const quicBlock = Boolean(settings.quic_block ?? status.quic_block ?? true);
+    const quicBlock = Boolean(settings.quic_block ?? status.quic_block ?? false);
     const ipv6 = Array.isArray(status.ipv6) ? status.ipv6 : [];
     const summary = enabled ? `
       <div class="gateway-summary">
@@ -1084,7 +1085,7 @@
             </label>
             <label class="gateway-toggle-row">
               <input type="checkbox" data-gateway-quic-block ${quicBlock ? "checked" : ""}>
-              <span><b>拒绝 QUIC（HTTP/3）</b><small>默认勾选：丢弃入口网卡转发的 UDP/443 并回 ICMP，让浏览器立即改用 TCP。经代理节点的 QUIC 在节点不支持 UDP 或上游封锁时会黑洞，人机验证（Cloudflare Turnstile 等）和部分 CDN 资源会一直加载不出来；全部节点都支持 UDP/QUIC 时可取消勾选恢复 HTTP/3。</small></span>
+              <span><b>强制拒绝 QUIC（HTTP/3）</b><small>默认关闭。QUIC 默认会自动走「📡 UDP 节点」组补偿，只有该组为空时才拒绝并让浏览器回落 TCP。仅当所有节点都声明支持 UDP 但实际仍不可用（节点虚标 UDP）时，才建议勾选此项把所有转发的 UDP/443 强制改成 TCP。</small></span>
             </label>
             <div class="panel-actions">
               <button class="btn btn-small btn-primary" data-action="save-gateway" type="button">${ICONS.check} 保存并应用</button>

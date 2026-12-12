@@ -155,7 +155,7 @@ candidate{ fingerprint, proxy map }
 
 - 解析网关 IPv4：优先 `CLASHREV_GATEWAY_IP`，否则按 `CLASHREV_GATEWAY_INTERFACE`/默认路由网卡选择私有地址；DHCP 地址可用，但建议静态保留。
 - 开启 `net.ipv4.ip_forward`（停止时恢复），安装独立的 `inet clashrev` nftables 表：
-  - `prerouting`（mangle）：跳过本机地址、53 端口和私网目标；默认先 `reject` 入口网卡转发的 UDP/443（QUIC），其余 TCP/UDP `tproxy to :18785` 并打 mark；
+  - `prerouting`（mangle）：跳过本机地址、53 端口和私网目标，其余 TCP/UDP `tproxy to :18785` 并打 mark；只有显式开启「强制拒绝 QUIC」时才在 TPROXY 之前 `reject` 入口网卡转发的 UDP/443；
   - `dns_redirect`（dstnat）：把入口网卡的 53 端口重定向到 mihomo DNS `:1053`；
   - `postrouting`（srcnat）：只对公网目标做 masquerade；所有链 `policy accept`。
 - 添加 `fwmark 0x1 -> table 100` 的 `ip rule` 和 `local 0.0.0.0/0 dev lo table 100`，让 TPROXY 包落到本机。
@@ -164,7 +164,7 @@ candidate{ fingerprint, proxy map }
 mihomo 侧在网关模式下改为：`allow-lan=true`、`bind-address=0.0.0.0`，并用 `listeners` 把内部 mixed 端口固定到 `127.0.0.1:18786`；`dns` 监听 `0.0.0.0:1053`，使用 fake-ip。
 
 - `mode=tproxy`：设置 `tproxy-port=18785`，由 nftables TPROXY + `fwmark`/`table 100` 接管 TCP/UDP；
-- `mode=tun`：设置 `tun.enable=true`、`stack`、`device`、`auto-route`、`auto-detect-interface`，`tproxy-port=0`，由 mihomo TUN 接管 TCP/UDP；默认额外安装 `forward` 链拒绝入口网卡转发的 UDP/443（QUIC），让浏览器回落 TCP（见 `BlockQUIC`）；nftables 只保留 DNS 重定向与主机自身出站的源地址伪装（`oifname != <tun>`），转发进 TUN 的客户端流量不做 NAT，mihomo 因此能拿到真实源 IP；不再安装 TPROXY 和策略路由。
+- `mode=tun`：设置 `tun.enable=true`、`stack`、`device`、`auto-route`、`auto-detect-interface`，`tproxy-port=0`，由 mihomo TUN 接管 TCP/UDP；只有显式开启 `BlockQUIC` 时才额外安装 `forward` 链拒绝入口网卡转发的 UDP/443；nftables 只保留 DNS 重定向与主机自身出站的源地址伪装（`oifname != <tun>`），转发进 TUN 的客户端流量不做 NAT，mihomo 因此能拿到真实源 IP；不再安装 TPROXY 和策略路由。
 - 只接管 IPv4。入口网卡检测到全局/ULA IPv6 时，`netgate.Status.IPv6` 会返回这些地址并由报告提示绕过风险；开启 `IPv6Block` 后追加 `table ip6 clashrev`，在 `forward` 链丢弃入口网卡转发的 IPv6（`fe80::/10`、`ff00::/8` 放行），让客户端回落到 IPv4。
 
 网关关闭时保持原来的 `mixed-port=18786` + 回环绑定。

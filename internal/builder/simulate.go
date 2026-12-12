@@ -39,7 +39,7 @@ func Simulate(profile model.Profile, nodes []model.Node, query model.RuleQuery) 
 		nodeMap[node.Name] = node
 	}
 
-	rules := buildRules(profile, len(nodes) > 0)
+	rules := buildRules(profile, len(nodes) > 0, groupsSet.udpGroup)
 	simulation := &model.RuleSimulation{
 		Query:       normalized,
 		InputKind:   inputKind,

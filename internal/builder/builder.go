@@ -26,7 +26,11 @@ const (
 	groupLocalNetwork = "🏠 本地网络"
 	groupAuto         = "♻️ 自动选择"
 	groupFallback     = "🔯 故障转移"
-	testURL           = "http://www.gstatic.com/generate_204"
+	// groupUDP collects nodes that declare UDP support. QUIC/HTTP3 is relayed
+	// through this group so a non-UDP node selected for TCP cannot black-hole
+	// captcha widgets and other HTTP/3 resources.
+	groupUDP = "📡 UDP 节点"
+	testURL  = "http://www.gstatic.com/generate_204"
 
 	maxGroupNameRunes = 48
 	maxCustomGroups   = 20
@@ -38,6 +42,7 @@ var reservedGroupNames = map[string]struct{}{
 	groupLocalNetwork: {},
 	groupAuto:         {},
 	groupFallback:     {},
+	groupUDP:          {},
 	"DIRECT":          {},
 	"REJECT":          {},
 	"REJECT-DROP":     {},
@@ -214,6 +219,9 @@ func Build(profile model.Profile, nodes []model.Node) (*model.BuildResult, error
 	}
 	result.Groups = groups.summaries
 	result.Warnings = append(result.Warnings, groups.warnings...)
+	if len(selected) > 0 && groups.udpGroup == "" {
+		result.Warnings = append(result.Warnings, "没有节点声明支持 UDP（udp: true），QUIC/HTTP3 将被拒绝并让浏览器回落 TCP；如需 HTTP/3，请在订阅中启用节点 UDP 或改用 Hysteria2/TUIC/WireGuard 节点")
+	}
 	if len(groups.output) > 40 {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("已生成 %d 个策略组，客户端菜单可能较长，可减少分组维度或合并小地区", len(groups.output)))
 	}
@@ -225,7 +233,7 @@ func Build(profile model.Profile, nodes []model.Node) (*model.BuildResult, error
 		IPv6:        false,
 		Proxies:     proxyMaps(selected),
 		ProxyGroups: groups.output,
-		Rules:       buildRules(profile, len(selected) > 0),
+		Rules:       buildRules(profile, len(selected) > 0, groups.udpGroup),
 	}
 	raw, err := marshalConfig(config)
 	if err != nil {
@@ -263,6 +271,9 @@ type groupSet struct {
 	output    []outputGroup
 	summaries []model.GroupSummary
 	warnings  []string
+	// udpGroup is the name of the generated UDP-capable group, empty when no
+	// node declares UDP support. buildRules uses it to compensate QUIC/HTTP3.
+	udpGroup string
 }
 
 func buildGroups(profile model.Profile, nodes []model.Node) (groupSet, error) {
@@ -296,6 +307,30 @@ func buildGroups(profile model.Profile, nodes []model.Node) (groupSet, error) {
 	usedNames := make(map[string]struct{}, len(nodes))
 	for _, node := range nodes {
 		usedNames[node.Name] = struct{}{}
+	}
+
+	// QUIC/HTTP3 only works when the selected outbound actually carries UDP.
+	// Build a dedicated group with the nodes that declare UDP support so the
+	// transport rule can compensate instead of failing on a TCP-only node.
+	udpNodes := make([]model.Node, 0, len(nodes))
+	for _, node := range nodes {
+		if nodeSupportsUDP(node) {
+			udpNodes = append(udpNodes, node)
+		}
+	}
+	var udpOutput outputGroup
+	var udpSummary model.GroupSummary
+	if len(udpNodes) > 0 {
+		udpNames := nodeNames(orderGroupNodes(udpNodes, groupType))
+		udpName := uniqueGroupName(groupUDP, usedNames)
+		udpOutput = applyGroupType(outputGroup{Name: udpName, Proxies: udpNames}, groupType)
+		udpSummary = model.GroupSummary{
+			Name:      udpName,
+			Type:      udpOutput.Type,
+			Dimension: model.GroupByUDP,
+			Nodes:     udpNames,
+		}
+		set.udpGroup = udpName
 	}
 
 	var generated []outputGroup
@@ -504,6 +539,10 @@ func buildGroups(profile model.Profile, nodes []model.Node) (groupSet, error) {
 		model.GroupSummary{Name: auto.Name, Type: auto.Type, Nodes: auto.Proxies},
 		model.GroupSummary{Name: fallback.Name, Type: fallback.Type, Nodes: fallback.Proxies},
 	)
+	if set.udpGroup != "" {
+		set.output = append(set.output, udpOutput)
+		set.summaries = append(set.summaries, udpSummary)
+	}
 	set.output = append(set.output, generated...)
 	set.summaries = append(set.summaries, summaries...)
 	return set, nil
@@ -807,7 +846,7 @@ func sanitizeGroupName(name string) string {
 	return name
 }
 
-func buildRules(profile model.Profile, hasNodes bool) []string {
+func buildRules(profile model.Profile, hasNodes bool, udpGroup string) []string {
 	target := groupMain
 	if !hasNodes {
 		target = "DIRECT"
@@ -832,6 +871,21 @@ func buildRules(profile model.Profile, hasNodes bool) []string {
 	}
 	if len(custom) == 0 {
 		custom = defaultRuleBase()
+	}
+	// QUIC/HTTP3 runs on UDP and therefore cannot use a node that only carries
+	// TCP. Send it to the UDP-capable group so the browser keeps HTTP/3 when
+	// possible; when no node declares UDP support, reject it so the browser
+	// falls back to TCP instead of waiting on a black-holed QUIC handshake.
+	// A profile without any proxy node keeps QUIC on DIRECT.
+	quicTarget := "REJECT"
+	switch {
+	case !hasNodes:
+		quicTarget = "DIRECT"
+	case udpGroup != "":
+		quicTarget = udpGroup
+	}
+	for _, port := range []string{"443", "8443"} {
+		custom = append(custom, fmt.Sprintf("AND,((NETWORK,udp),(DST-PORT,%s)),%s", port, quicTarget))
 	}
 	custom = append(custom, "MATCH,"+matchTarget)
 	return custom
@@ -947,6 +1001,26 @@ func proxyMaps(nodes []model.Node) []map[string]any {
 		out = append(out, node.Proxy)
 	}
 	return out
+}
+
+// udpOnlyProtocols cannot fall back to TCP: their carrier is UDP itself.
+var udpOnlyProtocols = map[string]struct{}{
+	"hysteria":  {},
+	"hysteria2": {},
+	"tuic":      {},
+	"wireguard": {},
+}
+
+// nodeSupportsUDP reports whether the outbound can carry UDP. Subscriptions
+// declare it with `udp: true`; UDP-only protocols are always capable even when
+// the flag is omitted.
+func nodeSupportsUDP(node model.Node) bool {
+	protocol, _ := node.Proxy["type"].(string)
+	if _, ok := udpOnlyProtocols[strings.ToLower(strings.TrimSpace(protocol))]; ok {
+		return true
+	}
+	udp, ok := node.Proxy["udp"].(bool)
+	return ok && udp
 }
 
 func nodeNames(nodes []model.Node) []string {

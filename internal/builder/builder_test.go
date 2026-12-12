@@ -179,11 +179,16 @@ func TestBuildAllowUnverifiedAndGlobal(t *testing.T) {
 	if len(result.Nodes) != 1 {
 		t.Fatalf("selected=%d", len(result.Nodes))
 	}
-	if len(result.Groups) != 4 {
-		t.Fatalf("global groups=%d, want 4", len(result.Groups))
+	// main + local network + auto + fallback + UDP compensation group (the
+	// hysteria2 node is UDP-only and therefore UDP capable).
+	if len(result.Groups) != 5 {
+		t.Fatalf("global groups=%d, want 5", len(result.Groups))
 	}
 	if result.Groups[1].Name != groupLocalNetwork {
 		t.Fatalf("second group should be local network: %#v", result.Groups)
+	}
+	if result.Groups[4].Name != groupUDP || len(result.Groups[4].Nodes) != 1 {
+		t.Fatalf("UDP compensation group missing: %#v", result.Groups)
 	}
 }
 
@@ -228,8 +233,144 @@ func TestBuildCustomRules(t *testing.T) {
 	if err := yaml.Unmarshal(result.YAML, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if len(doc.Rules) != 3 || doc.Rules[0] != "DOMAIN-SUFFIX,example.com,DIRECT" || doc.Rules[2] != "MATCH,DIRECT" {
+	// Custom rules are preserved, then the generated QUIC transport rules and
+	// finally the custom MATCH target. The ss node does not declare UDP, so
+	// QUIC falls back to REJECT.
+	if len(doc.Rules) != 5 {
 		t.Fatalf("rules=%v", doc.Rules)
+	}
+	if doc.Rules[0] != "DOMAIN-SUFFIX,example.com,DIRECT" || doc.Rules[1] != "GEOIP,CN,DIRECT" {
+		t.Fatalf("custom rules reordered: %v", doc.Rules)
+	}
+	for _, want := range []string{
+		"AND,((NETWORK,udp),(DST-PORT,443)),REJECT",
+		"AND,((NETWORK,udp),(DST-PORT,8443)),REJECT",
+	} {
+		if doc.Rules[2] != want && doc.Rules[3] != want {
+			t.Fatalf("missing %q: %v", want, doc.Rules)
+		}
+	}
+	if doc.Rules[4] != "MATCH,DIRECT" {
+		t.Fatalf("MATCH must stay last: %v", doc.Rules)
+	}
+}
+
+func TestNodeSupportsUDP(t *testing.T) {
+	cases := []struct {
+		name string
+		typ  string
+		udp  any
+		want bool
+	}{
+		{"udp true", "ss", true, true},
+		{"udp false", "ss", false, false},
+		{"udp absent", "ss", nil, false},
+		{"hysteria2", "hysteria2", nil, true},
+		{"tuic", "tuic", nil, true},
+		{"wireguard", "wireguard", nil, true},
+		{"hysteria", "hysteria", nil, true},
+		{"vmess udp false", "vmess", false, false},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			p := proxy("n", test.typ, "example.com", 443)
+			if test.udp != nil {
+				p["udp"] = test.udp
+			}
+			node := model.Node{Name: "n", Proxy: p}
+			if got := nodeSupportsUDP(node); got != test.want {
+				t.Fatalf("nodeSupportsUDP(%s udp=%v) = %v, want %v", test.typ, test.udp, got, test.want)
+			}
+		})
+	}
+}
+
+func TestBuildQUICCompensationGroupAndRules(t *testing.T) {
+	tcpOnly := node("🇭🇰 香港 01", "ss", "hk1.example.com", 443, true, 30, "HK")
+	udpNode := node("🇯🇵 日本 01", "ss", "jp.example.com", 443, true, 80, "JP")
+	udpNode.Proxy["udp"] = true
+	hysteria := node("🇸🇬 新加坡 01", "hysteria2", "sg.example.com", 443, true, 120, "SG")
+	profile := model.Profile{OnlyAlive: true, GroupBy: []string{model.GroupByRegion}, GroupType: model.GroupTypeSelect}
+	result, err := Build(profile, []model.Node{tcpOnly, udpNode, hysteria})
+	if err != nil {
+		t.Fatal(err)
+	}
+	udpGroup := findGroup(t, result, groupUDP)
+	if udpGroup.Type != model.GroupTypeSelect {
+		t.Fatalf("UDP group type = %q", udpGroup.Type)
+	}
+	// Only the two UDP-capable nodes join the compensation group.
+	want := []string{"🇯🇵 日本 01", "🇸🇬 新加坡 01"}
+	if strings.Join(udpGroup.Nodes, ",") != strings.Join(want, ",") {
+		t.Fatalf("UDP group nodes = %v, want %v", udpGroup.Nodes, want)
+	}
+	var doc outputConfig
+	if err := yaml.Unmarshal(result.YAML, &doc); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(doc.Rules, "\n")
+	for _, rule := range []string{
+		"AND,((NETWORK,udp),(DST-PORT,443))," + groupUDP,
+		"AND,((NETWORK,udp),(DST-PORT,8443))," + groupUDP,
+	} {
+		if !strings.Contains(joined, rule) {
+			t.Fatalf("missing %q:\n%s", rule, joined)
+		}
+	}
+	// The domestic-direct rules must stay ahead so CN QUIC keeps going DIRECT.
+	geosite := strings.Index(joined, "GEOSITE,cn,DIRECT")
+	geoip := strings.Index(joined, "GEOIP,CN,DIRECT")
+	compensation := strings.Index(joined, "AND,((NETWORK,udp),(DST-PORT,443))")
+	if geosite < 0 || geoip < 0 || compensation < 0 || compensation < geoip {
+		t.Fatalf("QUIC compensation must run after domestic direct rules:\n%s", joined)
+	}
+	if !strings.HasPrefix(doc.Rules[len(doc.Rules)-1], "MATCH,") {
+		t.Fatalf("MATCH must stay last: %v", doc.Rules)
+	}
+}
+
+func TestBuildRejectsQUICWithoutUDPNodes(t *testing.T) {
+	profile := model.Profile{OnlyAlive: true, GroupBy: []string{model.GroupByRegion}}
+	result, err := Build(profile, []model.Node{node("🇭🇰 香港 01", "ss", "hk.example.com", 443, true, 20, "HK")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range result.Groups {
+		if group.Name == groupUDP {
+			t.Fatalf("UDP group must not exist without UDP nodes: %#v", result.Groups)
+		}
+	}
+	var doc outputConfig
+	if err := yaml.Unmarshal(result.YAML, &doc); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(doc.Rules, "\n")
+	if !strings.Contains(joined, "AND,((NETWORK,udp),(DST-PORT,443)),REJECT") {
+		t.Fatalf("QUIC must fall back to REJECT when no node supports UDP:\n%s", joined)
+	}
+	found := false
+	for _, warning := range result.Warnings {
+		if strings.Contains(warning, "没有节点声明支持 UDP") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected a UDP support warning: %v", result.Warnings)
+	}
+}
+
+func TestBuildNoNodesKeepsQUICDirect(t *testing.T) {
+	result, err := Build(model.Profile{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc outputConfig
+	if err := yaml.Unmarshal(result.YAML, &doc); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(doc.Rules, "\n")
+	if !strings.Contains(joined, "AND,((NETWORK,udp),(DST-PORT,443)),DIRECT") {
+		t.Fatalf("node-less profile should keep QUIC on DIRECT:\n%s", joined)
 	}
 }
 
