@@ -22,9 +22,11 @@ func TestObserveTransparentRecordsClosedConnection(t *testing.T) {
 		Start:    start,
 		Metadata: core.ConnectionMetadata{
 			SourceIP:        "192.168.2.23",
+			Network:         "tcp",
 			Host:            "example.com",
 			DestinationPort: "443",
 		},
+		Chains: []string{"G", "n1"},
 	}}
 	s.observeTransparent(conns, "192.168.1.10", time.Now())
 	if got := len(s.transparent.logsCopy()); got != 0 {
@@ -40,6 +42,9 @@ func TestObserveTransparentRecordsClosedConnection(t *testing.T) {
 	}
 	if logs[0].Up != 100 || logs[0].Down != 200 {
 		t.Fatalf("unexpected bytes: %+v", logs[0])
+	}
+	if logs[0].Protocol != "HTTPS" || logs[0].Node != "n1" || logs[0].Chain != "G → n1" {
+		t.Fatalf("unexpected protocol/chain: %+v", logs[0])
 	}
 	if snapshot := s.transparent.snapshot(); snapshot.Up != 100 || snapshot.Down != 200 || snapshot.Total != 1 {
 		t.Fatalf("unexpected snapshot: %+v", snapshot)
@@ -74,9 +79,62 @@ func TestFilterProxyLogsBySourceAndQuery(t *testing.T) {
 		{ID: 1, At: time.Now(), Source: "代理", User: "alice", Target: "a.example:443", Status: "ok"},
 		{ID: 2, At: time.Now().Add(time.Second), Source: "网关", User: "网关", Target: "b.example:443", Status: "ok"},
 	}
-	got := filterProxyLogs(logs, gateway.LogFilter{Limit: 10, Query: "b.example"})
-	if len(got) != 1 || got[0].Source != "网关" {
-		t.Fatalf("unexpected filtered logs: %+v", got)
+	got, total := filterProxyLogs(logs, gateway.LogFilter{Limit: 10, Query: "b.example"})
+	if len(got) != 1 || got[0].Source != "网关" || total != 1 {
+		t.Fatalf("unexpected filtered logs: %+v total=%d", got, total)
+	}
+}
+
+func TestObserveRoutesIndexesLoopbackChains(t *testing.T) {
+	s := &Service{transparent: newTransparentMonitor()}
+	now := time.Now()
+	s.transparent.observeRoutes([]core.Connection{{
+		ID: "loop",
+		Metadata: core.ConnectionMetadata{
+			SourceIP:        "127.0.0.1",
+			Network:         "tcp",
+			Host:            "example.com",
+			DestinationPort: "443",
+		},
+		Chains: []string{"Proxy", "🇯🇵 日本 01"},
+	}}, now)
+
+	entry := gateway.LogEntry{Target: "example.com:443"}
+	s.enrichLogRoute(&entry)
+	if entry.Node != "🇯🇵 日本 01" || entry.Chain != "Proxy → 🇯🇵 日本 01" || entry.Protocol != "HTTPS" {
+		t.Fatalf("enriched route = %+v", entry)
+	}
+	if _, ok := s.transparent.lookupRoute("other.example:443"); ok {
+		t.Fatal("unexpected route for unknown host")
+	}
+}
+
+func TestChainSummaryTrimsEmptyHops(t *testing.T) {
+	node, chain := chainSummary([]string{"", "G", " n1 "})
+	if node != "n1" || chain != "G → n1" {
+		t.Fatalf("chain summary = %q / %q", node, chain)
+	}
+	if node, chain := chainSummary(nil); node != "" || chain != "" {
+		t.Fatalf("empty chain summary = %q / %q", node, chain)
+	}
+}
+
+func TestFilterProxyLogsPaginates(t *testing.T) {
+	logs := []gateway.LogEntry{
+		{ID: 1, At: time.Now().Add(-3 * time.Second), User: "alice", Status: "ok"},
+		{ID: 2, At: time.Now().Add(-2 * time.Second), User: "alice", Status: "ok"},
+		{ID: 3, At: time.Now().Add(-time.Second), User: "alice", Status: "ok"},
+	}
+	first, total := filterProxyLogs(logs, gateway.LogFilter{Offset: 0, Limit: 2})
+	if total != 3 || len(first) != 2 || first[0].ID != 3 || first[1].ID != 2 {
+		t.Fatalf("first page = %+v total=%d", first, total)
+	}
+	second, total := filterProxyLogs(logs, gateway.LogFilter{Offset: 2, Limit: 2})
+	if total != 3 || len(second) != 1 || second[0].ID != 1 {
+		t.Fatalf("second page = %+v total=%d", second, total)
+	}
+	if _, total := filterProxyLogs(logs, gateway.LogFilter{Offset: 9, Limit: 2}); total != 3 {
+		t.Fatalf("offset past end total=%d", total)
 	}
 }
 

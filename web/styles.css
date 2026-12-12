@@ -1388,6 +1388,8 @@ details.advanced[open] summary { margin-bottom: 12px; }
 .proxy-chart-empty { padding: 40px 12px; text-align: center; color: var(--muted-2); font-size: 11px; }
 .proxy-log-filters { display: grid; grid-template-columns: minmax(150px, .8fr) minmax(130px, .6fr) minmax(200px, 1.4fr) auto; gap: 8px; align-items: center; margin-bottom: 10px; }
 .proxy-log-filters input, .proxy-log-filters select { width: 100%; }
+.proxy-log-table { min-width: 1040px; }
+.proxy-log-table.traffic-detail-table { min-width: 960px; }
 .proxy-log-table td { white-space: nowrap; }
 .proxy-log-table td:nth-child(5) { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 .client-device { display: flex; flex-direction: column; gap: 1px; line-height: 1.35; }
@@ -1471,3 +1473,12 @@ details.advanced[open] summary { margin-bottom: 12px; }
 @media (max-width: 760px) {
   .gateway-grid { grid-template-columns: 1fr; }
 }
+
+/* Pagination for the forwarding-log and traffic-detail tables */
+.node-table-wrap:has(+ .pager) { border-radius: var(--radius) var(--radius) 0 0; }
+.pager { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-top: -1px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); background: #0b1219; }
+.pager .form-note { padding: 0; border: 0; background: none; }
+.pager-actions { display: flex; gap: 8px; align-items: center; }
+.pager-actions select { width: auto; min-width: 108px; }
+.pager-actions button[disabled] { opacity: .4; cursor: not-allowed; }
+.proxy-log-table .proxy-node-cell { max-width: 190px; overflow: hidden; text-overflow: ellipsis; }

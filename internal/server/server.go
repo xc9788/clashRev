@@ -308,13 +308,23 @@ func (s *Server) handleProxyStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleProxyLogs(w http.ResponseWriter, r *http.Request) {
+	page, pageSize := pageParams(r, 50, 200)
+	offset := (page - 1) * pageSize
 	filter := gateway.LogFilter{
-		Limit:  queryInt(r, "limit", 200),
+		Offset: offset,
+		Limit:  pageSize,
 		User:   strings.TrimSpace(r.URL.Query().Get("user")),
 		Status: strings.TrimSpace(r.URL.Query().Get("status")),
 		Query:  strings.TrimSpace(r.URL.Query().Get("q")),
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"logs": s.svc.ProxyLogs(filter)})
+	logs, total := s.svc.ProxyLogs(filter)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"logs":      logs,
+		"total":     total,
+		"page":      page,
+		"page_size": pageSize,
+		"count":     len(logs),
+	})
 }
 
 func (s *Server) handleClearProxyLogs(w http.ResponseWriter, r *http.Request) {
@@ -1004,6 +1014,24 @@ func queryInt(r *http.Request, key string, fallback int) int {
 		return fallback
 	}
 	return value
+}
+
+// pageParams resolves the shared ?page / ?page_size pagination parameters.
+// Invalid values fall back to the first page / default size; page_size is
+// capped so a client cannot request the whole retention window at once.
+func pageParams(r *http.Request, defaultSize, maxSize int) (page, size int) {
+	page = queryInt(r, "page", 1)
+	if page < 1 {
+		page = 1
+	}
+	size = queryInt(r, "page_size", defaultSize)
+	if size <= 0 {
+		size = defaultSize
+	}
+	if size > maxSize {
+		size = maxSize
+	}
+	return page, size
 }
 
 func safeFilename(name string) string {

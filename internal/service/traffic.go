@@ -25,6 +25,15 @@ func (s *Service) recordTraffic(entry gateway.LogEntry) {
 	if entry.ClientScope == "" {
 		entry.ClientScope = deviceScope(ident)
 	}
+	if entry.Node == "" {
+		if route, ok := s.transparent.lookupRoute(entry.Target); ok {
+			entry.Node = route.node
+			entry.Chain = route.chain
+			if entry.Protocol == "" {
+				entry.Protocol = route.protocol
+			}
+		}
+	}
 	s.traffic.Record(traffic.Entry{
 		TS:          entry.At,
 		User:        entry.User,
@@ -33,6 +42,9 @@ func (s *Service) recordTraffic(entry gateway.LogEntry) {
 		ClientName:  entry.ClientName,
 		ClientScope: entry.ClientScope,
 		Host:        entry.Target,
+		Protocol:    entry.Protocol,
+		Node:        entry.Node,
+		Chain:       entry.Chain,
 		Status:      entry.Status,
 		Up:          entry.Up,
 		Down:        entry.Down,
@@ -44,12 +56,13 @@ func (s *Service) recordTraffic(entry gateway.LogEntry) {
 // database could not be opened; callers should check.
 func (s *Service) Traffic() *traffic.Store { return s.traffic }
 
-// TrafficLogs returns recent per-connection rows (24 hour retention).
-func (s *Service) TrafficLogs(filter traffic.Filter) ([]traffic.Entry, error) {
+// TrafficLogs returns one page of recent per-connection rows (24 hour
+// retention) plus the total number of matching rows.
+func (s *Service) TrafficLogs(filter traffic.Filter) ([]traffic.Entry, int, error) {
 	if s.traffic == nil {
-		return nil, invalid("流量记录未启用")
+		return nil, 0, invalid("流量记录未启用")
 	}
-	return s.traffic.Logs(filter)
+	return s.traffic.LogsPage(filter)
 }
 
 // TrafficSummary returns the seven-day hourly aggregate report.

@@ -81,15 +81,28 @@ type LogEntry struct {
 	// empty when the identity has not been resolved yet.
 	ClientScope string `json:"client_scope,omitempty"`
 	Target      string `json:"target"`
-	Status      string `json:"status"`
-	DurationMS  int64  `json:"duration_ms"`
-	Up          int64  `json:"up"`
-	Down        int64  `json:"down"`
-	Error       string `json:"error,omitempty"`
+	// Protocol is the target's application protocol (HTTPS/HTTP/QUIC/DNS/TCP…)
+	// inferred from the destination port and transport. It is best-effort: an
+	// unrecognised port falls back to the transport name.
+	Protocol string `json:"protocol,omitempty"`
+	// Node is the outbound proxy node that actually carried this connection
+	// (the last element of the kernel chain), and Chain is the full chain.
+	// Both are filled when the kernel exposed the connection; they stay empty
+	// for very short explicit-proxy connections the monitor never observed.
+	Node       string `json:"node,omitempty"`
+	Chain      string `json:"chain,omitempty"`
+	Status     string `json:"status"`
+	DurationMS int64  `json:"duration_ms"`
+	Up         int64  `json:"up"`
+	Down       int64  `json:"down"`
+	Error      string `json:"error,omitempty"`
 }
 
-// LogFilter filters recent gateway logs.
+// LogFilter filters and paginates recent gateway logs. Offset is applied by
+// the merged service view; Server.Logs only honours Limit (its ring is
+// bounded) so the service can collect a full candidate page before slicing.
 type LogFilter struct {
+	Offset int
 	Limit  int
 	User   string
 	Status string
@@ -244,15 +257,16 @@ func (s *Server) authRequired() bool {
 }
 
 type connInfo struct {
-	start  time.Time
-	client string
-	user   string
-	target string
-	up     atomic.Int64
-	down   atomic.Int64
-	mu     sync.Mutex
-	status string
-	err    string
+	start    time.Time
+	client   string
+	user     string
+	target   string
+	protocol string
+	up       atomic.Int64
+	down     atomic.Int64
+	mu       sync.Mutex
+	status   string
+	err      string
 }
 
 func (c *connInfo) set(status, err string) {
@@ -285,6 +299,7 @@ func (s *Server) handle(conn net.Conn) {
 	if !s.authRequired() && !isHTTPMethodStart(first[0]) {
 		info.user = "anonymous"
 		info.target = "raw"
+		info.protocol = "TCP"
 		_ = conn.SetDeadline(time.Time{})
 		s.rawForward(conn, reader, info)
 		return
@@ -343,6 +358,7 @@ func (s *Server) handleHTTP(client net.Conn, reader *bufio.Reader, info *connInf
 		return
 	}
 	info.target = parseHTTPTarget(requestLine)
+	info.protocol = classifyHTTPProtocol(requestLine, info.target)
 	username := "anonymous"
 	if s.authRequired() {
 		username, err = s.authenticateHTTP(headers)
@@ -535,6 +551,7 @@ func (s *Server) handleSOCKS5(client net.Conn, reader *bufio.Reader, info *connI
 		return
 	}
 	info.target = target
+	info.protocol = ProtocolForTarget(target)
 	upstream, err := net.DialTimeout("tcp", s.opts.UpstreamAddr, 5*time.Second)
 	if err != nil {
 		info.set("upstream_error", err.Error())
@@ -663,6 +680,10 @@ func (s *Server) finishConnection(info *connInfo) {
 	if target == "" {
 		target = "—"
 	}
+	protocol := info.protocol
+	if protocol == "" && target != "—" && target != "raw" {
+		protocol = ProtocolForTarget(target)
+	}
 	duration := time.Since(info.start).Milliseconds()
 	s.logMu.Lock()
 	s.nextLogID++
@@ -673,6 +694,7 @@ func (s *Server) finishConnection(info *connInfo) {
 		User:       user,
 		Client:     info.client,
 		Target:     target,
+		Protocol:   protocol,
 		Status:     status,
 		DurationMS: duration,
 		Up:         info.up.Load(),

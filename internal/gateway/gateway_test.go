@@ -67,6 +67,9 @@ func TestHTTPProxyAuthAndHotReload(t *testing.T) {
 	if len(logs) == 0 || logs[0].Target != "example.test" || logs[0].Up <= 0 || logs[0].Down <= 0 {
 		t.Fatalf("unexpected logs: %+v", logs)
 	}
+	if logs[0].Protocol != ProtocolHTTP {
+		t.Fatalf("protocol = %q, want HTTP", logs[0].Protocol)
+	}
 	if filtered := server.Logs(LogFilter{Limit: 10, Status: "auth_failed"}); len(filtered) == 0 {
 		t.Fatal("expected an auth failure log")
 	}

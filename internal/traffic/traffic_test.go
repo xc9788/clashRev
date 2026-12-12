@@ -48,8 +48,8 @@ func TestStoreRecordsSitesAndSummary(t *testing.T) {
 	store := newTestStore(t, nil)
 	now := time.Now().UTC().Add(-time.Hour)
 	entries := []Entry{
-		{TS: now, User: "alice", ClientIP: "192.168.1.10", ClientMAC: "aa:bb:cc:dd:ee:01", ClientName: "phone", ClientScope: "lan", Host: "www.douyin.com:443", Status: "ok", Up: 100, Down: 1000, DurationMS: 20},
-		{TS: now.Add(time.Minute), User: "alice", ClientIP: "192.168.1.10", ClientMAC: "aa:bb:cc:dd:ee:01", ClientName: "phone", ClientScope: "lan", Host: "api.bilibili.com:443", Status: "ok", Up: 200, Down: 2000, DurationMS: 30},
+		{TS: now, User: "alice", ClientIP: "192.168.1.10", ClientMAC: "aa:bb:cc:dd:ee:01", ClientName: "phone", ClientScope: "lan", Host: "www.douyin.com:443", Protocol: "HTTPS", Node: "🇯🇵 日本 01", Chain: "Proxy → 🇯🇵 日本 01", Status: "ok", Up: 100, Down: 1000, DurationMS: 20},
+		{TS: now.Add(time.Minute), User: "alice", ClientIP: "192.168.1.10", ClientMAC: "aa:bb:cc:dd:ee:01", ClientName: "phone", ClientScope: "lan", Host: "api.bilibili.com:443", Protocol: "HTTPS", Node: "DIRECT", Status: "ok", Up: 200, Down: 2000, DurationMS: 30},
 		{TS: now.Add(2 * time.Minute), User: "bob", ClientIP: "192.168.1.11", ClientScope: "wan", Host: "example.com:443", Status: "error", Up: 300, Down: 3000, DurationMS: 40},
 	}
 	for _, entry := range entries {
@@ -120,6 +120,27 @@ func TestStoreRecordsSitesAndSummary(t *testing.T) {
 	}
 	if byMAC[0].ClientScope != "lan" {
 		t.Fatalf("client scope = %q, want lan", byMAC[0].ClientScope)
+	}
+	if byMAC[0].Protocol != "HTTPS" || byMAC[0].Node != "DIRECT" {
+		t.Fatalf("protocol/node = %q / %q", byMAC[0].Protocol, byMAC[0].Node)
+	}
+
+	page, total, err := store.LogsPage(Filter{Limit: 2, Offset: 0})
+	if err != nil {
+		t.Fatalf("LogsPage: %v", err)
+	}
+	if total != 3 || len(page) != 2 {
+		t.Fatalf("first page rows=%d total=%d", len(page), total)
+	}
+	next, total, err := store.LogsPage(Filter{Limit: 2, Offset: 2})
+	if err != nil {
+		t.Fatalf("LogsPage offset: %v", err)
+	}
+	if total != 3 || len(next) != 1 {
+		t.Fatalf("second page rows=%d total=%d", len(next), total)
+	}
+	if page[1].Host == next[0].Host {
+		t.Fatalf("pages overlap: %+v / %+v", page, next)
 	}
 
 	if err := store.Clear(); err != nil {
@@ -267,13 +288,118 @@ func TestMigrationAddsDeviceColumns(t *testing.T) {
 	}
 	defer store.Close()
 	logs := waitLogs(t, store, 1)
-	if logs[0].ClientMAC != "" || logs[0].ClientScope != "" {
-		t.Fatalf("legacy row should have empty device fields: %+v", logs[0])
+	if logs[0].ClientMAC != "" || logs[0].ClientScope != "" || logs[0].Protocol != "" || logs[0].Node != "" || logs[0].Chain != "" {
+		t.Fatalf("legacy row should have empty new fields: %+v", logs[0])
 	}
 
-	store.Record(Entry{TS: time.Now(), User: "bob", ClientIP: "192.168.1.20", ClientMAC: "aa:bb:cc:dd:ee:02", ClientName: "tv", ClientScope: "lan", Host: "example.org", Status: "ok"})
+	store.Record(Entry{TS: time.Now(), User: "bob", ClientIP: "192.168.1.20", ClientMAC: "aa:bb:cc:dd:ee:02", ClientName: "tv", ClientScope: "lan", Host: "example.org", Protocol: "HTTPS", Node: "🇯🇵 日本 01", Chain: "Proxy → 🇯🇵 日本 01", Status: "ok"})
 	logs = waitLogs(t, store, 2)
 	if logs[0].ClientMAC != "aa:bb:cc:dd:ee:02" || logs[0].ClientName != "tv" || logs[0].ClientScope != "lan" {
 		t.Fatalf("new row device fields = %+v", logs[0])
+	}
+	if logs[0].Protocol != "HTTPS" || logs[0].Node != "🇯🇵 日本 01" || logs[0].Chain != "Proxy → 🇯🇵 日本 01" {
+		t.Fatalf("new row protocol/chain = %+v", logs[0])
+	}
+}
+
+func TestMigrationAddsProtocolColumnsFromV2(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, databaseName)
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	legacy := []string{
+		`CREATE TABLE traffic_conn (
+			id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, client_ip BLOB NOT NULL,
+			client_mac TEXT NOT NULL DEFAULT '', client_name TEXT NOT NULL DEFAULT '',
+			client_scope TEXT NOT NULL DEFAULT '', user TEXT NOT NULL, host TEXT NOT NULL,
+			site TEXT NOT NULL, status TEXT NOT NULL, up INTEGER NOT NULL,
+			down INTEGER NOT NULL, ms INTEGER NOT NULL
+		)`,
+		`CREATE TABLE traffic_hour (
+			hour INTEGER NOT NULL, client_ip BLOB NOT NULL, site TEXT NOT NULL,
+			up INTEGER NOT NULL, down INTEGER NOT NULL, conns INTEGER NOT NULL, errors INTEGER NOT NULL,
+			PRIMARY KEY (hour, client_ip, site)
+		) WITHOUT ROWID`,
+		`PRAGMA user_version = 2`,
+	}
+	for _, stmt := range legacy {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("create legacy schema: %v", err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO traffic_conn(ts, client_ip, user, host, site, status, up, down, ms)
+		VALUES(?, ?, 'alice', 'old.example.com', 'other', 'ok', 1, 2, 3)`, time.Now().Unix(), []byte{192, 168, 1, 10}); err != nil {
+		t.Fatalf("insert legacy row: %v", err)
+	}
+	_ = db.Close()
+
+	store, err := Open(Options{Dir: dir, Location: time.UTC})
+	if err != nil {
+		t.Fatalf("Open after migration: %v", err)
+	}
+	defer store.Close()
+	logs := waitLogs(t, store, 1)
+	if logs[0].Host != "old.example.com" || logs[0].Protocol != "" || logs[0].Node != "" {
+		t.Fatalf("legacy v2 row = %+v", logs[0])
+	}
+
+	store.Record(Entry{TS: time.Now(), User: "bob", ClientIP: "192.168.1.20", Host: "new.example.com", Protocol: "QUIC", Node: "DIRECT", Status: "ok"})
+	logs = waitLogs(t, store, 2)
+	if logs[0].Protocol != "QUIC" || logs[0].Node != "DIRECT" {
+		t.Fatalf("new v2 migration row = %+v", logs[0])
+	}
+}
+
+func TestMigrationHealsPartialSchema(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, databaseName)
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	legacy := []string{
+		// A start was interrupted after adding `protocol`: the version stamp
+		// still says 2 and `node` / `chain` are missing.
+		`CREATE TABLE traffic_conn (
+			id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, client_ip BLOB NOT NULL,
+			client_mac TEXT NOT NULL DEFAULT '', client_name TEXT NOT NULL DEFAULT '',
+			client_scope TEXT NOT NULL DEFAULT '', user TEXT NOT NULL, host TEXT NOT NULL,
+			protocol TEXT NOT NULL DEFAULT '',
+			site TEXT NOT NULL, status TEXT NOT NULL, up INTEGER NOT NULL,
+			down INTEGER NOT NULL, ms INTEGER NOT NULL
+		)`,
+		`CREATE TABLE traffic_hour (
+			hour INTEGER NOT NULL, client_ip BLOB NOT NULL, site TEXT NOT NULL,
+			up INTEGER NOT NULL, down INTEGER NOT NULL, conns INTEGER NOT NULL, errors INTEGER NOT NULL,
+			PRIMARY KEY (hour, client_ip, site)
+		) WITHOUT ROWID`,
+		`PRAGMA user_version = 2`,
+	}
+	for _, stmt := range legacy {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("create legacy schema: %v", err)
+		}
+	}
+	_ = db.Close()
+
+	store, err := Open(Options{Dir: dir, Location: time.UTC})
+	if err != nil {
+		t.Fatalf("Open after partial migration: %v", err)
+	}
+	defer store.Close()
+
+	var version int
+	if err := store.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		t.Fatalf("read user_version: %v", err)
+	}
+	if version != schemaVersion {
+		t.Fatalf("user_version = %d, want %d", version, schemaVersion)
+	}
+	store.Record(Entry{TS: time.Now(), User: "alice", ClientIP: "192.168.1.10", Host: "example.com:443", Protocol: "HTTPS", Node: "DIRECT", Chain: "DIRECT", Status: "ok"})
+	logs := waitLogs(t, store, 1)
+	if logs[0].Protocol != "HTTPS" || logs[0].Node != "DIRECT" || logs[0].Chain != "DIRECT" {
+		t.Fatalf("healed row = %+v", logs[0])
 	}
 }
