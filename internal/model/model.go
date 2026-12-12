@@ -482,11 +482,14 @@ type State struct {
 // from CLASHREV_GATEWAY_* defaults on first load.
 type GatewaySettings struct {
 	Enabled    bool   `json:"enabled"`
+	Mode       string `json:"mode,omitempty"` // tproxy | tun
 	IP         string `json:"ip,omitempty"`
 	Interface  string `json:"interface,omitempty"`
 	TProxyPort int    `json:"tproxy_port,omitempty"`
 	DNSPort    int    `json:"dns_port,omitempty"`
 	Firewall   string `json:"firewall,omitempty"`
+	TUNDevice  string `json:"tun_device,omitempty"`
+	TUNStack   string `json:"tun_stack,omitempty"`
 }
 
 // ProxySettings are runtime-editable settings for the public proxy gateway.

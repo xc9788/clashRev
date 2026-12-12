@@ -161,7 +161,12 @@ candidate{ fingerprint, proxy map }
 - 添加 `fwmark 0x1 -> table 100` 的 `ip rule` 和 `local 0.0.0.0/0 dev lo table 100`，让 TPROXY 包落到本机。
 - 需要 root 或 `CAP_NET_ADMIN`；失败只影响网关状态，不影响显式代理。
 
-mihomo 侧在网关模式下改为：`tproxy-port=18785`、`allow-lan=true`、`bind-address=0.0.0.0`，并用 `listeners` 把内部 mixed 端口固定到 `127.0.0.1:18786`；`dns` 监听 `0.0.0.0:1053`，使用 fake-ip。网关关闭时保持原来的 `mixed-port=18786` + 回环绑定。
+mihomo 侧在网关模式下改为：`allow-lan=true`、`bind-address=0.0.0.0`，并用 `listeners` 把内部 mixed 端口固定到 `127.0.0.1:18786`；`dns` 监听 `0.0.0.0:1053`，使用 fake-ip。
+
+- `mode=tproxy`：设置 `tproxy-port=18785`，由 nftables TPROXY + `fwmark`/`table 100` 接管 TCP/UDP；
+- `mode=tun`：设置 `tun.enable=true`、`stack`、`device`、`auto-route`、`auto-detect-interface`，`tproxy-port=0`，由 mihomo TUN 接管 TCP/UDP/QUIC；nftables 只保留 DNS 重定向与源地址伪装，不再安装 TPROXY 和策略路由。
+
+网关关闭时保持原来的 `mixed-port=18786` + 回环绑定。
 
 透明流量不经过 18787 网关，因此 `internal/service/gateway_monitor.go` 轮询 mihomo `/connections`：
 

@@ -8,6 +8,7 @@ import (
 // RuleConfig is the pure input for RenderNFT. Keeping rendering free of
 // side effects lets the rule set be unit tested without root or nftables.
 type RuleConfig struct {
+	Mode       string
 	Interface  string
 	IP         string
 	CIDR       string
@@ -38,6 +39,9 @@ func RenderNFT(cfg RuleConfig) string {
 	if cfg.DNSPort <= 0 {
 		cfg.DNSPort = 1053
 	}
+	if strings.EqualFold(strings.TrimSpace(cfg.Mode), "tun") {
+		return renderTUNNFT(cfg)
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "table ip clashrev {\n")
 	fmt.Fprintf(&b, "  chain prerouting {\n")
@@ -65,6 +69,32 @@ func RenderNFT(cfg RuleConfig) string {
 		// mihomo's own outbound sockets are locally generated and therefore do
 		// not match iifname. Masquerade them too when the host is the only
 		// router between the LAN and the internet.
+		fmt.Fprintf(&b, "    ip saddr %s ip daddr != { %s } masquerade\n", ip, privateDestinations)
+	}
+	fmt.Fprintf(&b, "  }\n")
+	fmt.Fprintf(&b, "}\n")
+	return b.String()
+}
+
+// renderTUNNFT keeps only DNS redirection and source NAT. TCP/UDP/QUIC is
+// handled by mihomo's TUN interface, so no TPROXY rule or policy route is
+// installed.
+func renderTUNNFT(cfg RuleConfig) string {
+	iface := strings.TrimSpace(cfg.Interface)
+	if iface == "" {
+		iface = "lo"
+	}
+	ip := strings.TrimSpace(cfg.IP)
+	var b strings.Builder
+	fmt.Fprintf(&b, "table ip clashrev {\n")
+	fmt.Fprintf(&b, "  chain dns_redirect {\n")
+	fmt.Fprintf(&b, "    type nat hook prerouting priority dstnat; policy accept;\n")
+	fmt.Fprintf(&b, "    iifname %q meta l4proto { tcp, udp } th dport 53 redirect to :%d\n", iface, cfg.DNSPort)
+	fmt.Fprintf(&b, "  }\n")
+	fmt.Fprintf(&b, "  chain postrouting {\n")
+	fmt.Fprintf(&b, "    type nat hook postrouting priority srcnat; policy accept;\n")
+	fmt.Fprintf(&b, "    iifname %q ip daddr != { %s } masquerade\n", iface, privateDestinations)
+	if ip != "" {
 		fmt.Fprintf(&b, "    ip saddr %s ip daddr != { %s } masquerade\n", ip, privateDestinations)
 	}
 	fmt.Fprintf(&b, "  }\n")

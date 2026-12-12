@@ -163,3 +163,56 @@ func TestConnectionsParsesController(t *testing.T) {
 		t.Fatalf("unexpected traffic: %+v", conns[0])
 	}
 }
+
+func TestGatewayConfigEnablesTUN(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	m, err := New(Options{
+		Enabled:           true,
+		DataDir:           t.TempDir(),
+		InternalPort:      18786,
+		GatewayEnabled:    true,
+		GatewayMode:       "tun",
+		GatewayTProxyPort: 18785,
+		GatewayDNSPort:    1053,
+		GatewayTUNDevice:  "clashrev0",
+		GatewayTUNStack:   "mixed",
+	}, logger)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := m.writeConfig([]byte(gatewaySampleConfig)); err != nil {
+		t.Fatalf("writeConfig: %v", err)
+	}
+	raw, err := os.ReadFile(m.configPath)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	var cfg map[string]any
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	tun, _ := cfg["tun"].(map[string]any)
+	if tun["enable"] != true {
+		t.Fatalf("tun.enable = %v, want true", tun["enable"])
+	}
+	if tun["device"] != "clashrev0" || tun["stack"] != "mixed" {
+		t.Fatalf("unexpected tun config: %v", tun)
+	}
+	if tun["auto-route"] != true {
+		t.Fatalf("tun.auto-route = %v, want true", tun["auto-route"])
+	}
+	if cfg["tproxy-port"] != 0 {
+		t.Fatalf("tproxy-port = %v, want 0 in TUN mode", cfg["tproxy-port"])
+	}
+	if cfg["allow-lan"] != true || cfg["bind-address"] != "0.0.0.0" {
+		t.Fatalf("unexpected lan config: %v", cfg)
+	}
+	if cfg["dns"] == nil {
+		t.Fatal("dns config missing in TUN mode")
+	}
+	if out := os.Getenv("CLASHREV_TEST_TUN_CONFIG_OUT"); out != "" {
+		if err := os.WriteFile(out, raw, 0o600); err != nil {
+			t.Fatalf("write TUN config snapshot: %v", err)
+		}
+	}
+}

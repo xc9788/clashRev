@@ -33,11 +33,13 @@ const (
 // Options configures the gateway.
 type Options struct {
 	Enabled    bool
+	Mode       string
 	IP         string
 	Interface  string
 	TProxyPort int
 	DNSPort    int
 	Firewall   string
+	TUNDevice  string
 	Logger     *slog.Logger
 }
 
@@ -45,12 +47,14 @@ type Options struct {
 type Status struct {
 	Enabled    bool      `json:"enabled"`
 	Running    bool      `json:"running"`
+	Mode       string    `json:"mode,omitempty"`
 	IP         string    `json:"ip,omitempty"`
 	Interface  string    `json:"interface,omitempty"`
 	CIDR       string    `json:"cidr,omitempty"`
 	TProxyPort int       `json:"tproxy_port,omitempty"`
 	DNSPort    int       `json:"dns_port,omitempty"`
 	Firewall   string    `json:"firewall,omitempty"`
+	TUNDevice  string    `json:"tun_device,omitempty"`
 	Error      string    `json:"error,omitempty"`
 	UpdatedAt  time.Time `json:"updated_at,omitempty"`
 }
@@ -77,9 +81,11 @@ func New(opts Options, logger *slog.Logger) *Manager {
 		log:  logger,
 		status: Status{
 			Enabled:    opts.Enabled,
+			Mode:       opts.Mode,
 			TProxyPort: opts.TProxyPort,
 			DNSPort:    opts.DNSPort,
 			Firewall:   opts.Firewall,
+			TUNDevice:  opts.TUNDevice,
 			UpdatedAt:  time.Now(),
 		},
 	}
@@ -88,6 +94,11 @@ func New(opts Options, logger *slog.Logger) *Manager {
 func normalizeOptions(opts Options) Options {
 	opts.IP = strings.TrimSpace(opts.IP)
 	opts.Interface = strings.TrimSpace(opts.Interface)
+	opts.Mode = normalizeMode(opts.Mode)
+	opts.TUNDevice = strings.TrimSpace(opts.TUNDevice)
+	if opts.TUNDevice == "" {
+		opts.TUNDevice = "clashrev0"
+	}
 	opts.Firewall = normalizeFirewall(opts.Firewall)
 	if opts.TProxyPort < 1 || opts.TProxyPort > 65535 {
 		opts.TProxyPort = 18785
@@ -107,9 +118,11 @@ func (m *Manager) Configure(opts Options) {
 	defer m.mu.Unlock()
 	m.opts = opts
 	m.status.Enabled = opts.Enabled
+	m.status.Mode = opts.Mode
 	m.status.TProxyPort = opts.TProxyPort
 	m.status.DNSPort = opts.DNSPort
 	m.status.Firewall = opts.Firewall
+	m.status.TUNDevice = opts.TUNDevice
 	m.status.UpdatedAt = time.Now()
 }
 
@@ -131,9 +144,11 @@ func (m *Manager) Update(ctx context.Context, opts Options) error {
 	m.opts = opts
 	m.status = Status{
 		Enabled:    opts.Enabled,
+		Mode:       opts.Mode,
 		TProxyPort: opts.TProxyPort,
 		DNSPort:    opts.DNSPort,
 		Firewall:   opts.Firewall,
+		TUNDevice:  opts.TUNDevice,
 		UpdatedAt:  time.Now(),
 	}
 	m.applied = false
@@ -143,6 +158,13 @@ func (m *Manager) Update(ctx context.Context, opts Options) error {
 		return nil
 	}
 	return m.Start(ctx)
+}
+
+func normalizeMode(value string) string {
+	if strings.EqualFold(strings.TrimSpace(value), "tun") {
+		return "tun"
+	}
+	return "tproxy"
 }
 
 func normalizeFirewall(value string) string {
@@ -180,9 +202,11 @@ func (m *Manager) Start(ctx context.Context) error {
 	}
 	m.status = Status{
 		Enabled:    true,
+		Mode:       m.opts.Mode,
 		TProxyPort: m.opts.TProxyPort,
 		DNSPort:    m.opts.DNSPort,
 		Firewall:   m.opts.Firewall,
+		TUNDevice:  m.opts.TUNDevice,
 		UpdatedAt:  time.Now(),
 	}
 	if err := m.startLocked(ctx); err != nil {
@@ -195,7 +219,7 @@ func (m *Manager) Start(ctx context.Context) error {
 	m.status.Running = m.opts.Firewall != FirewallOff
 	m.status.Error = ""
 	if m.opts.Firewall == FirewallOff {
-		m.status.Error = "防火墙规则未启用（CLASHREV_GATEWAY_FIREWALL=off），请自行配置 TPROXY"
+		m.status.Error = "防火墙规则未启用（CLASHREV_GATEWAY_FIREWALL=off），请自行配置 DNS/转发"
 	}
 	m.status.UpdatedAt = time.Now()
 	if m.status.Running {
@@ -231,6 +255,11 @@ func (m *Manager) startLocked(ctx context.Context) error {
 	if runtime.GOOS != "linux" {
 		return errors.New("透明网关模式仅支持 Linux")
 	}
+	if m.opts.Mode == "tun" {
+		if _, err := os.Stat("/dev/net/tun"); err != nil {
+			return fmt.Errorf("TUN 模式需要 /dev/net/tun（Docker 请加 devices: /dev/net/tun）：%w", err)
+		}
+	}
 	if err := ensureNetAdmin(); err != nil {
 		return err
 	}
@@ -248,6 +277,27 @@ func (m *Manager) startLocked(ctx context.Context) error {
 		return err
 	}
 	m.prevForward = forward
+
+	if m.opts.Mode == "tun" {
+		// TUN handles TCP/UDP/QUIC itself via auto-route. We only keep DNS
+		// redirection and masquerading; no TPROXY mark/policy route is needed.
+		_, _ = run(ctx, ipCmd, "-4", "rule", "del", "pref", "1000")
+		_, _ = run(ctx, ipCmd, "-4", "route", "flush", "table", "100")
+		_, _ = run(ctx, nft, "delete", "table", "ip", "clashrev")
+		if m.opts.Firewall != FirewallOff {
+			if _, err := runInput(ctx, nft, RenderNFT(RuleConfig{
+				Mode:       "tun",
+				Interface:  iface,
+				IP:         ip,
+				TProxyPort: m.opts.TProxyPort,
+				DNSPort:    m.opts.DNSPort,
+			}), "-f", "-"); err != nil {
+				m.restoreForwarding()
+				return fmt.Errorf("安装 TUN 模式 nftables 规则失败: %w", err)
+			}
+		}
+		return nil
+	}
 
 	// Recreate our own table only. Other firewall tables are never touched.
 	_, _ = run(ctx, nft, "delete", "table", "ip", "clashrev")

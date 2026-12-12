@@ -10,7 +10,7 @@ import (
 
 func TestValidateGatewaySettings(t *testing.T) {
 	s := &Service{cfg: config.Config{CoreInternalPort: 18786, CoreMixedPort: 18787}}
-	base := model.GatewaySettings{Enabled: true, TProxyPort: 18785, DNSPort: 1053, Firewall: netgate.FirewallNFTables}
+	base := model.GatewaySettings{Enabled: true, Mode: "tproxy", TProxyPort: 18785, DNSPort: 1053, Firewall: netgate.FirewallNFTables, TUNDevice: "clashrev0", TUNStack: "mixed"}
 	if err := s.validateGatewaySettings(base); err != nil {
 		t.Fatalf("base settings rejected: %v", err)
 	}
@@ -25,6 +25,14 @@ func TestValidateGatewaySettings(t *testing.T) {
 		{"dns conflict", func(g *model.GatewaySettings) { g.DNSPort = 18786 }},
 		{"bad firewall", func(g *model.GatewaySettings) { g.Firewall = "iptables" }},
 		{"missing interface", func(g *model.GatewaySettings) { g.Interface = "definitely-not-a-real-nic" }},
+		{"bad mode", func(g *model.GatewaySettings) { g.Mode = "redirect" }},
+		{"bad tun stack", func(g *model.GatewaySettings) { g.Mode = "tun"; g.TUNStack = "bad" }},
+		{"missing tun device", func(g *model.GatewaySettings) { g.Mode = "tun"; g.TUNDevice = "" }},
+	}
+	tun := base
+	tun.Mode = "tun"
+	if err := s.validateGatewaySettings(tun); err != nil {
+		t.Fatalf("valid TUN settings rejected: %v", err)
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -51,5 +59,20 @@ func TestNormalizeGatewayFirewall(t *testing.T) {
 		if got := normalizeGatewayFirewall(input); got != want {
 			t.Fatalf("normalizeGatewayFirewall(%q) = %q, want %q", input, got, want)
 		}
+	}
+}
+
+func TestNormalizeGatewayModeAndStack(t *testing.T) {
+	if got := normalizeGatewayMode("TUN"); got != "tun" {
+		t.Fatalf("normalizeGatewayMode(TUN) = %q", got)
+	}
+	if got := normalizeGatewayMode(""); got != "tproxy" {
+		t.Fatalf("normalizeGatewayMode(empty) = %q", got)
+	}
+	if got := normalizeGatewayTUNStack("system"); got != "system" {
+		t.Fatalf("normalizeGatewayTUNStack(system) = %q", got)
+	}
+	if got := normalizeGatewayTUNStack("bad"); got != "mixed" {
+		t.Fatalf("normalizeGatewayTUNStack(bad) = %q", got)
 	}
 }

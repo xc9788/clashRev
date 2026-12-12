@@ -294,11 +294,13 @@ func (s *Service) ApplyGateway(ctx context.Context) error {
 	settings := s.GatewaySettings().GatewaySettings
 	return s.netgate.Update(ctx, netgate.Options{
 		Enabled:    settings.Enabled,
+		Mode:       settings.Mode,
 		IP:         settings.IP,
 		Interface:  settings.Interface,
 		TProxyPort: settings.TProxyPort,
 		DNSPort:    settings.DNSPort,
 		Firewall:   settings.Firewall,
+		TUNDevice:  settings.TUNDevice,
 	})
 }
 

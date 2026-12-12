@@ -169,9 +169,12 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 			GeoASNURL:         cfg.GeoASNURL,
 			VersionCheck:      cfg.MihomoVersionCheck,
 			GatewayEnabled:    s.cfg.GatewayEnabled,
+			GatewayMode:       s.cfg.GatewayMode,
 			GatewayIP:         s.cfg.GatewayIP,
 			GatewayTProxyPort: s.cfg.GatewayTProxyPort,
 			GatewayDNSPort:    s.cfg.GatewayDNSPort,
+			GatewayTUNDevice:  s.cfg.GatewayTUNDevice,
+			GatewayTUNStack:   s.cfg.GatewayTUNStack,
 		}, logger)
 		if err != nil {
 			return nil, err
@@ -179,11 +182,13 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 		s.core = manager
 		s.netgate = netgate.New(netgate.Options{
 			Enabled:    s.cfg.GatewayEnabled,
+			Mode:       s.cfg.GatewayMode,
 			IP:         s.cfg.GatewayIP,
 			Interface:  s.cfg.GatewayInterface,
 			TProxyPort: s.cfg.GatewayTProxyPort,
 			DNSPort:    s.cfg.GatewayDNSPort,
 			Firewall:   s.cfg.GatewayFirewall,
+			TUNDevice:  s.cfg.GatewayTUNDevice,
 		}, logger)
 		s.gwAuth = &gatewayAuth{svc: s}
 		s.gateway = gateway.New(gateway.Options{

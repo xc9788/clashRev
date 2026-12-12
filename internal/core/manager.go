@@ -50,9 +50,12 @@ type Options struct {
 	// Optional transparent gateway. The mihomo tproxy listener and DNS server
 	// are enabled only when GatewayEnabled is true.
 	GatewayEnabled    bool
+	GatewayMode       string
 	GatewayIP         string
 	GatewayTProxyPort int
 	GatewayDNSPort    int
+	GatewayTUNDevice  string
+	GatewayTUNStack   string
 }
 
 // Manager owns one external mihomo process and its controller API.
@@ -83,9 +86,12 @@ type Manager struct {
 
 	gatewayMu         sync.RWMutex
 	gatewayEnabled    bool
+	gatewayMode       string
 	gatewayIP         string
 	gatewayTProxyPort int
 	gatewayDNSPort    int
+	gatewayTUNDevice  string
+	gatewayTUNStack   string
 
 	geoMu    sync.Mutex
 	geoRunMu sync.Mutex
@@ -143,9 +149,12 @@ func New(opts Options, logger *slog.Logger) (*Manager, error) {
 		mode:       mode,
 
 		gatewayEnabled:    opts.GatewayEnabled,
+		gatewayMode:       normalizeGatewayMode(opts.GatewayMode),
 		gatewayIP:         strings.TrimSpace(opts.GatewayIP),
 		gatewayTProxyPort: opts.GatewayTProxyPort,
 		gatewayDNSPort:    opts.GatewayDNSPort,
+		gatewayTUNDevice:  strings.TrimSpace(opts.GatewayTUNDevice),
+		gatewayTUNStack:   normalizeTUNStack(opts.GatewayTUNStack),
 		status: model.CoreStatus{
 			Enabled:       opts.Enabled,
 			State:         "disabled",
@@ -276,13 +285,12 @@ func (m *Manager) writeConfig(raw []byte) error {
 	cfg["redir-port"] = 0
 	cfg["external-controller"] = m.controller
 	cfg["secret"] = m.secret
-	gatewayEnabled, tproxyPort, dnsPort := m.gatewaySettings()
+	gatewayEnabled, gatewayMode, tproxyPort, dnsPort, tunDevice, tunStack := m.gatewaySettings()
 	if gatewayEnabled {
-		// TPROXY needs a non-loopback bind address. Keep the explicit proxy
-		// listener on loopback via a dedicated listener so port 18786 is never
-		// exposed to the LAN.
+		// Both TPROXY and TUN need a non-loopback bind address. Keep the
+		// explicit proxy listener on loopback via a dedicated listener so port
+		// 18786 is never exposed to the LAN.
 		cfg["mixed-port"] = 0
-		cfg["tproxy-port"] = tproxyPort
 		cfg["allow-lan"] = true
 		cfg["bind-address"] = "0.0.0.0"
 		cfg["listeners"] = []map[string]any{{
@@ -292,11 +300,27 @@ func (m *Manager) writeConfig(raw []byte) error {
 			"listen": "127.0.0.1",
 		}}
 		cfg["dns"] = gatewayDNSConfig(dnsPort)
+		if gatewayMode == "tun" {
+			cfg["tproxy-port"] = 0
+			cfg["redir-port"] = 0
+			cfg["tun"] = map[string]any{
+				"enable":                true,
+				"stack":                 tunStack,
+				"device":                tunDevice,
+				"auto-route":            true,
+				"auto-detect-interface": true,
+			}
+		} else {
+			cfg["tproxy-port"] = tproxyPort
+			cfg["tun"] = map[string]any{"enable": false}
+		}
 	} else {
 		cfg["mixed-port"] = m.opts.InternalPort
 		cfg["tproxy-port"] = 0
+		cfg["redir-port"] = 0
 		cfg["allow-lan"] = false
 		cfg["bind-address"] = "127.0.0.1"
+		cfg["tun"] = map[string]any{"enable": false}
 		delete(cfg, "listeners")
 		delete(cfg, "dns")
 	}
@@ -320,7 +344,6 @@ func (m *Manager) writeConfig(raw []byte) error {
 		"mmdb":    m.opts.GeoMMDBURL,
 		"asn":     m.opts.GeoASNURL,
 	}
-	cfg["tun"] = map[string]any{"enable": false}
 	cfg["sniffer"] = map[string]any{"enable": false}
 	cfg["profile"] = map[string]any{"store-selected": false, "store-fake-ip": false}
 	delete(cfg, "authentication")

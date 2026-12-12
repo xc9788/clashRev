@@ -136,11 +136,13 @@ func (s *Service) rebuildCore(ctx context.Context) {
 		if applied && settings.Enabled {
 			opts := netgate.Options{
 				Enabled:    true,
+				Mode:       settings.Mode,
 				IP:         settings.IP,
 				Interface:  settings.Interface,
 				TProxyPort: settings.TProxyPort,
 				DNSPort:    settings.DNSPort,
 				Firewall:   settings.Firewall,
+				TUNDevice:  settings.TUNDevice,
 			}
 			var err error
 			if !s.netgate.Status().Enabled {

@@ -75,3 +75,17 @@ func TestFirewallOffDoesNotRequirePrivileges(t *testing.T) {
 	}
 	m.Stop()
 }
+
+func TestRenderTUNNFTSkipsTPROXY(t *testing.T) {
+	script := RenderNFT(RuleConfig{
+		Mode: "tun", Interface: "eth0", IP: "172.16.8.240", DNSPort: 1053,
+	})
+	if strings.Contains(script, "tproxy") {
+		t.Fatalf("TUN mode must not install tproxy rules:\n%s", script)
+	}
+	for _, want := range []string{"dns_redirect", "redirect to :1053", "masquerade", "table ip clashrev"} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("TUN script missing %q:\n%s", want, script)
+		}
+	}
+}

@@ -29,7 +29,7 @@ ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换�
 - **真实协议检测**：节点默认交给外部 mihomo 的 outbound 实现，通过真实代理请求测试 URL，验证握手、认证和出口链路，而不只是 TCP 端口可达；不支持的协议自动回退 TCP 并在结果中标注。
 - **UDP 协议可验证**：Hysteria / Hysteria2 / TUIC / WireGuard 等 TCP 探测无法判断的节点，现在可以通过内核控制器真实测速；仅 mihomo 也不支持的协议才标记为“未验证”。
 - **本地/局域网混合代理**：公开端口 `18787` 由 ClashRev 网关持有，转发到仅监听回环的 mihomo `18786`；浏览器、终端或局域网设备可把 HTTP/SOCKS5 代理指向它。
-- **透明网关模式（实验性）**：在 Linux 主机上自动或固定局域网 IP，用 nftables TPROXY + mihomo DNS 接管下游路由器转发的流量；客户端零配置，透明连接会进入转发日志和流量记录。默认只做 TPROXY / DNS 重定向和必要的源地址伪装，所有 nftables 链策略为 accept，不安装限制性防火墙。
+- **透明网关模式**：在 Linux 主机上自动或固定局域网 IP，支持 **TPROXY**（nftables，TCP+UDP）和 **TUN**（mihomo，TCP/UDP/QUIC）两种模式；客户端零配置，透明连接会进入转发日志和流量记录。默认只做重定向 / DNS / 必要的源地址伪装，nftables 链策略为 accept，不安装限制性防火墙。
 - **代理用户与配额**：支持后台添加/停用账号、设置流量配额和到期时间；认证、配额、账号变更立即生效，无需重启代理。密码只保存加盐哈希。
 - **内核热版本升级**：界面检测到新版本后可下载对应平台二进制、校验 SHA256、原子替换并重启内核；公开代理端口保持监听，升级失败自动回滚旧二进制。
 - **GEO 数据管理**：GeoIP / GeoSite / ASN 文件支持状态查看、远程大小比对和在线更新，镜像地址可替换；更新后内核热重启加载新数据。
@@ -121,7 +121,7 @@ docker compose pull && docker compose up -d
 
 Compose 部署时配置由 `environment:` 注入；镜像内没有 `.env`，所以自动加载 `.env` 不会影响容器。宿主机 `.env` 只用于 Compose 变量插值，并且已被 `.dockerignore` 排除，不会进入 Docker 构建上下文。
 
-默认镜像以 UID `10001` 运行，适合显式代理；启用透明网关时需要 `network_mode: host`、`cap_add: [NET_ADMIN, NET_RAW]`、`user: "0:0"`（或等价的 capability 配置），并允许容器写 `/proc/sys/net/ipv4/ip_forward`。默认 compose 不启用网关模式。
+默认镜像以 UID `10001` 运行，适合显式代理；启用透明网关时需要 `network_mode: host` 或 macvlan、`cap_add: [NET_ADMIN, NET_RAW]`、`user: "0:0"`（或等价的 capability 配置），并允许容器写 `/proc/sys/net/ipv4/ip_forward`。使用 TUN 模式时还必须映射 `/dev/net/tun`。默认 compose 不启用网关模式。
 
 Compose 默认使用名为 `clashrev-data` 的数据卷，把面板端口发布到宿主机 `8787`，并发布完整的 `18787-18797` 代理端口段。`8787` 是控制台，`18787-18797` 是可在控制台连续切换的代理；mihomo 的内部混合端口 `18786` 只监听容器回环，不对外发布。官方镜像已内置 mihomo，首次启动会把只读种子复制到数据卷，因此无外网也能启动；后续在控制台升级内核时才需要外网，离线升级可挂载新二进制并设置 `CLASHREV_MIHOMO_BIN`。构建镜像时可用 `--build-arg MIHOMO_VERSION=v1.19.34` 固定内置版本。
 
@@ -282,6 +282,8 @@ ClashRev 不再在进程内解析节点，而是把节点写入外部 mihomo 配
 
 ```bash
 CLASHREV_GATEWAY_ENABLED=true
+# tproxy（TCP+UDP，nftables）或 tun（TCP/UDP/QUIC，mihomo TUN）
+CLASHREV_GATEWAY_MODE=tproxy
 # 可选；留空时自动选择默认路由网卡上的私有 IPv4
 CLASHREV_GATEWAY_IP=192.168.1.10
 # 可选；多网卡时明确指定入口网卡
@@ -291,6 +293,9 @@ CLASHREV_GATEWAY_TPROXY_PORT=18785
 CLASHREV_GATEWAY_DNS_PORT=1053
 # nftables（默认）或 off（完全交给外部防火墙）
 CLASHREV_GATEWAY_FIREWALL=nftables
+# 仅 tun 模式使用
+CLASHREV_GATEWAY_TUN_DEVICE=clashrev0
+CLASHREV_GATEWAY_TUN_STACK=mixed
 ```
 
 要求：
@@ -301,6 +306,42 @@ CLASHREV_GATEWAY_FIREWALL=nftables
 - 默认只操作专用的 `inet clashrev` 表：`prerouting` 做 TPROXY、`dns_redirect` 把 53 重定向到 mihomo DNS、`postrouting` 只对公网目标做源地址伪装；所有链 `policy accept`，不会阻断局域网或管理流量。设置 `CLASHREV_GATEWAY_FIREWALL=off` 可完全不改防火墙（包括不写 `ip_forward`），由外部系统自行配置 TPROXY 与转发。
 - 网关模式启用且未显式设置 `CLASHREV_ADDR` 时，控制台默认监听 `0.0.0.0:8787`，因此 `http://<网关IP>:8787` 和本机 `http://127.0.0.1:8787` 都可访问；非回环监听仍强制要求 `CLASHREV_ADMIN_TOKEN`。如果 `.env` 里显式写了 `CLASHREV_ADDR=127.0.0.1:8787`，需要改成 `0.0.0.0:8787` 或具体网关 IP，否则只能本机访问。
 - 控制台“本地代理 → 透明网关”会显示解析到的 IP、网卡/网段、TPROXY/DNS 端口、防火墙状态和错误；“转发日志”中来源为“网关”的记录就是透明流量，连接关闭后落一条明细；“流量记录”会按站点/客户端累计。实时曲线按秒更新，进行中的连接不会提前写入明细。
+
+### TUN 模式（推荐 Docker / macvlan）
+
+如果 TPROXY 在容器或 macvlan 环境下 assign 失败，可以在控制台把“网关模式”切到 **TUN**，或设置：
+
+```bash
+CLASHREV_GATEWAY_MODE=tun
+CLASHREV_GATEWAY_TUN_DEVICE=clashrev0
+CLASHREV_GATEWAY_TUN_STACK=mixed
+```
+
+TUN 模式的特点：
+
+- mihomo 自己创建 TUN 接口，原 TCP/UDP/QUIC 全部进入内核；
+- 不再使用 `tproxy-port`、`mark`、`ip rule`、`table 100`，绕开 TPROXY assign；
+- 仍保留 DNS 重定向到 mihomo `1053` 和必要的源地址伪装；
+- 支持 TCP、UDP、QUIC；
+- 需要 `/dev/net/tun`、root 或 `CAP_NET_ADMIN`。
+
+Docker 必须加：
+
+```yaml
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+```
+
+宿主机没有 `/dev/net/tun` 时先加载模块：
+
+```bash
+sudo modprobe tun
+```
+
+TUN 模式不依赖 TPROXY 的策略路由，适合飞牛/群晖等 Docker macvlan 场景；但如果容器内 TUN 仍无法创建，问题通常在 Docker 权限或 `/dev/net/tun` 未映射。
 
 限制与注意事项：
 
@@ -415,7 +456,10 @@ socks5h://user:password@127.0.0.1:1080
 | `CLASHREV_GATEWAY_INTERFACE` | 空 | 入口网卡名；多网卡时建议显式指定 |
 | `CLASHREV_GATEWAY_TPROXY_PORT` | `18785` | mihomo TPROXY 监听端口，不能与内部/公开端口冲突 |
 | `CLASHREV_GATEWAY_DNS_PORT` | `1053` | mihomo DNS 监听端口，nftables 会把 53 重定向到这里 |
-| `CLASHREV_GATEWAY_FIREWALL` | `nftables` | `nftables` 安装 TPROXY/NAT 规则；`off` 完全交给外部防火墙 |
+| `CLASHREV_GATEWAY_FIREWALL` | `nftables` | `nftables` 安装重定向/NAT 规则；`off` 完全交给外部防火墙 |
+| `CLASHREV_GATEWAY_MODE` | `tproxy` | `tproxy` 用 nftables TPROXY（TCP+UDP）；`tun` 用 mihomo TUN（TCP/UDP/QUIC，推荐 Docker/macvlan） |
+| `CLASHREV_GATEWAY_TUN_DEVICE` | `clashrev0` | TUN 模式创建的接口名 |
+| `CLASHREV_GATEWAY_TUN_STACK` | `mixed` | TUN 栈：`mixed` / `gvisor` / `system` |
 | `CLASHREV_CORE_ALLOW_LAN` | `true` | 是否允许局域网访问代理网关 |
 | `CLASHREV_CORE_AUTH` | 空 | 可选的静态认证 `user:pass`，逗号分隔多个；托管账号优先 |
 | `CLASHREV_CORE_PROFILE` | 空 | 固定使用的输出配置 ID 或名称；空为第一个启用配置 |

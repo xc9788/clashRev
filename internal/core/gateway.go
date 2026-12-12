@@ -11,7 +11,7 @@ import (
 
 // SetGateway switches transparent gateway mode and reapplies the current
 // profile. It is safe to call when no profile has been applied yet.
-func (m *Manager) SetGateway(ctx context.Context, enabled bool, ip string, tproxyPort, dnsPort int) error {
+func (m *Manager) SetGateway(ctx context.Context, enabled bool, mode, ip string, tproxyPort, dnsPort int, tunDevice, tunStack string) error {
 	if tproxyPort < 1 || tproxyPort > 65535 {
 		tproxyPort = 18785
 	}
@@ -20,9 +20,12 @@ func (m *Manager) SetGateway(ctx context.Context, enabled bool, ip string, tprox
 	}
 	m.gatewayMu.Lock()
 	m.gatewayEnabled = enabled
+	m.gatewayMode = normalizeGatewayMode(mode)
 	m.gatewayIP = strings.TrimSpace(ip)
 	m.gatewayTProxyPort = tproxyPort
 	m.gatewayDNSPort = dnsPort
+	m.gatewayTUNDevice = strings.TrimSpace(tunDevice)
+	m.gatewayTUNStack = normalizeTUNStack(tunStack)
 	m.gatewayMu.Unlock()
 	return m.Reapply(ctx)
 }
@@ -44,7 +47,7 @@ func (m *Manager) Reapply(ctx context.Context) error {
 	return m.Apply(ctx, raw, profile, names)
 }
 
-func (m *Manager) gatewaySettings() (bool, int, int) {
+func (m *Manager) gatewaySettings() (bool, string, int, int, string, string) {
 	m.gatewayMu.RLock()
 	defer m.gatewayMu.RUnlock()
 	tproxyPort := m.gatewayTProxyPort
@@ -55,7 +58,30 @@ func (m *Manager) gatewaySettings() (bool, int, int) {
 	if dnsPort < 1 || dnsPort > 65535 {
 		dnsPort = 1053
 	}
-	return m.gatewayEnabled, tproxyPort, dnsPort
+	mode := normalizeGatewayMode(m.gatewayMode)
+	tunDevice := strings.TrimSpace(m.gatewayTUNDevice)
+	if tunDevice == "" {
+		tunDevice = "clashrev0"
+	}
+	return m.gatewayEnabled, mode, tproxyPort, dnsPort, tunDevice, normalizeTUNStack(m.gatewayTUNStack)
+}
+
+func normalizeGatewayMode(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "tun":
+		return "tun"
+	default:
+		return "tproxy"
+	}
+}
+
+func normalizeTUNStack(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "gvisor", "system":
+		return strings.ToLower(strings.TrimSpace(value))
+	default:
+		return "mixed"
+	}
 }
 
 // GatewayIP returns the configured LAN address (empty means auto-detect).

@@ -475,11 +475,14 @@ GET /api/gateway
   },
   "settings": {
     "enabled": true,
+    "mode": "tproxy",
     "ip": "",
     "interface": "",
     "tproxy_port": 18785,
     "dns_port": 1053,
     "firewall": "nftables",
+    "tun_device": "clashrev0",
+    "tun_stack": "mixed",
     "status": { "enabled": true, "running": true }
   }
 }
@@ -493,15 +496,18 @@ Content-Type: application/json
 
 {
   "enabled": true,
+  "mode": "tun",
   "ip": "",
   "interface": "",
   "tproxy_port": 18785,
   "dns_port": 1053,
-  "firewall": "nftables"
+  "firewall": "nftables",
+  "tun_device": "clashrev0",
+  "tun_stack": "mixed"
 }
 ```
 
-所有字段可选；`ip` 必须是 IPv4 或空字符串，`interface` 必须是本机存在的网卡名，`firewall` 为 `nftables` 或 `off`。保存后写入 `state.json`，并立即重载 mihomo 配置与主机转发规则；如果规则安装失败，设置仍会保留，响应中的 `gateway.error` 会给出原因，可修复权限后调用 apply 重试。`CLASHREV_GATEWAY_*` 只作为首次默认值。
+所有字段可选；`mode` 为 `tproxy` 或 `tun`；`ip` 必须是 IPv4 或空字符串，`interface` 必须是本机存在的网卡名，`firewall` 为 `nftables` 或 `off`；TUN 模式还接受 `tun_device` 和 `tun_stack`（`mixed` / `gvisor` / `system`）。保存后写入 `state.json`，并立即重载 mihomo 配置与主机转发规则；如果规则安装失败，设置仍会保留，响应中的 `gateway.error` 会给出原因，可修复权限后调用 apply 重试。`CLASHREV_GATEWAY_*` 只作为首次默认值。
 
 ```http
 POST /api/gateway/apply

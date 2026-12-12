@@ -62,11 +62,14 @@ type Config struct {
 	// Optional transparent gateway. When enabled, the host forwards LAN
 	// traffic to mihomo's TPROXY listener and offers its own IP as a gateway.
 	GatewayEnabled    bool
+	GatewayMode       string
 	GatewayIP         string
 	GatewayInterface  string
 	GatewayTProxyPort int
 	GatewayDNSPort    int
 	GatewayFirewall   string
+	GatewayTUNDevice  string
+	GatewayTUNStack   string
 }
 
 // Load reads CLASHREV_* variables and validates them.
@@ -115,11 +118,14 @@ func Load() (Config, error) {
 		MihomoVersionCheck: loader.boolean("CLASHREV_MIHOMO_UPDATE_CHECK", true),
 
 		GatewayEnabled:    loader.boolean("CLASHREV_GATEWAY_ENABLED", false),
+		GatewayMode:       env("CLASHREV_GATEWAY_MODE", "tproxy"),
 		GatewayIP:         strings.TrimSpace(os.Getenv("CLASHREV_GATEWAY_IP")),
 		GatewayInterface:  strings.TrimSpace(os.Getenv("CLASHREV_GATEWAY_INTERFACE")),
 		GatewayTProxyPort: loader.integer("CLASHREV_GATEWAY_TPROXY_PORT", 18785),
 		GatewayDNSPort:    loader.integer("CLASHREV_GATEWAY_DNS_PORT", 1053),
 		GatewayFirewall:   env("CLASHREV_GATEWAY_FIREWALL", "nftables"),
+		GatewayTUNDevice:  env("CLASHREV_GATEWAY_TUN_DEVICE", "clashrev0"),
+		GatewayTUNStack:   env("CLASHREV_GATEWAY_TUN_STACK", "mixed"),
 	}
 	if loader.err != nil {
 		return Config{}, loader.err
@@ -239,6 +245,19 @@ func (c Config) Validate() error {
 		case "", "auto", "nftables", "off", "none", "disabled":
 		default:
 			return errors.New("CLASHREV_GATEWAY_FIREWALL must be nftables or off")
+		}
+		switch strings.ToLower(strings.TrimSpace(c.GatewayMode)) {
+		case "", "tproxy", "tun":
+		default:
+			return errors.New("CLASHREV_GATEWAY_MODE must be tproxy or tun")
+		}
+		switch strings.ToLower(strings.TrimSpace(c.GatewayTUNStack)) {
+		case "", "mixed", "gvisor", "system":
+		default:
+			return errors.New("CLASHREV_GATEWAY_TUN_STACK must be mixed, gvisor or system")
+		}
+		if strings.TrimSpace(c.GatewayTUNDevice) == "" {
+			return errors.New("CLASHREV_GATEWAY_TUN_DEVICE must not be empty")
 		}
 	}
 	return nil

@@ -19,11 +19,14 @@ type GatewaySettingsView struct {
 // GatewaySettingsInput is the partial update payload used by the console.
 type GatewaySettingsInput struct {
 	Enabled    *bool   `json:"enabled"`
+	Mode       *string `json:"mode"`
 	IP         *string `json:"ip"`
 	Interface  *string `json:"interface"`
 	TProxyPort *int    `json:"tproxy_port"`
 	DNSPort    *int    `json:"dns_port"`
 	Firewall   *string `json:"firewall"`
+	TUNDevice  *string `json:"tun_device"`
+	TUNStack   *string `json:"tun_stack"`
 }
 
 // ensureGatewaySettings initializes the persisted gateway settings from
@@ -36,11 +39,14 @@ func (s *Service) ensureGatewaySettings() {
 	if s.state.Gateway == nil {
 		s.state.Gateway = &model.GatewaySettings{
 			Enabled:    s.cfg.GatewayEnabled,
+			Mode:       s.cfg.GatewayMode,
 			IP:         s.cfg.GatewayIP,
 			Interface:  s.cfg.GatewayInterface,
 			TProxyPort: s.cfg.GatewayTProxyPort,
 			DNSPort:    s.cfg.GatewayDNSPort,
 			Firewall:   s.cfg.GatewayFirewall,
+			TUNDevice:  s.cfg.GatewayTUNDevice,
+			TUNStack:   s.cfg.GatewayTUNStack,
 		}
 		changed = true
 	}
@@ -55,16 +61,30 @@ func (s *Service) ensureGatewaySettings() {
 		gw.Firewall = s.cfg.GatewayFirewall
 	}
 	gw.Firewall = normalizeGatewayFirewall(gw.Firewall)
+	if strings.TrimSpace(gw.Mode) == "" {
+		gw.Mode = s.cfg.GatewayMode
+	}
+	gw.Mode = normalizeGatewayMode(gw.Mode)
+	if strings.TrimSpace(gw.TUNDevice) == "" {
+		gw.TUNDevice = s.cfg.GatewayTUNDevice
+	}
+	if strings.TrimSpace(gw.TUNStack) == "" {
+		gw.TUNStack = s.cfg.GatewayTUNStack
+	}
+	gw.TUNStack = normalizeGatewayTUNStack(gw.TUNStack)
 	if gw != *s.state.Gateway {
 		s.state.Gateway = &gw
 		changed = true
 	}
 	s.cfg.GatewayEnabled = gw.Enabled
+	s.cfg.GatewayMode = gw.Mode
 	s.cfg.GatewayIP = gw.IP
 	s.cfg.GatewayInterface = gw.Interface
 	s.cfg.GatewayTProxyPort = gw.TProxyPort
 	s.cfg.GatewayDNSPort = gw.DNSPort
 	s.cfg.GatewayFirewall = gw.Firewall
+	s.cfg.GatewayTUNDevice = gw.TUNDevice
+	s.cfg.GatewayTUNStack = gw.TUNStack
 	if changed {
 		s.persistLocked()
 	}
@@ -76,11 +96,14 @@ func (s *Service) GatewaySettings() GatewaySettingsView {
 	s.mu.RLock()
 	gw := model.GatewaySettings{
 		Enabled:    s.cfg.GatewayEnabled,
+		Mode:       s.cfg.GatewayMode,
 		IP:         s.cfg.GatewayIP,
 		Interface:  s.cfg.GatewayInterface,
 		TProxyPort: s.cfg.GatewayTProxyPort,
 		DNSPort:    s.cfg.GatewayDNSPort,
 		Firewall:   s.cfg.GatewayFirewall,
+		TUNDevice:  s.cfg.GatewayTUNDevice,
+		TUNStack:   s.cfg.GatewayTUNStack,
 	}
 	if s.state.Gateway != nil {
 		gw = *s.state.Gateway
@@ -97,6 +120,9 @@ func (s *Service) UpdateGatewaySettings(ctx context.Context, input GatewaySettin
 	if input.Enabled != nil {
 		next.Enabled = *input.Enabled
 	}
+	if input.Mode != nil {
+		next.Mode = strings.TrimSpace(*input.Mode)
+	}
 	if input.IP != nil {
 		next.IP = strings.TrimSpace(*input.IP)
 	}
@@ -112,7 +138,15 @@ func (s *Service) UpdateGatewaySettings(ctx context.Context, input GatewaySettin
 	if input.Firewall != nil {
 		next.Firewall = strings.TrimSpace(*input.Firewall)
 	}
+	if input.TUNDevice != nil {
+		next.TUNDevice = strings.TrimSpace(*input.TUNDevice)
+	}
+	if input.TUNStack != nil {
+		next.TUNStack = strings.TrimSpace(*input.TUNStack)
+	}
+	next.Mode = normalizeGatewayMode(next.Mode)
 	next.Firewall = normalizeGatewayFirewall(next.Firewall)
+	next.TUNStack = normalizeGatewayTUNStack(next.TUNStack)
 	if err := s.validateGatewaySettings(next); err != nil {
 		return s.GatewaySettings(), err
 	}
@@ -130,36 +164,42 @@ func (s *Service) UpdateGatewaySettings(ctx context.Context, input GatewaySettin
 	}
 	s.state.Gateway = &next
 	s.cfg.GatewayEnabled = next.Enabled
+	s.cfg.GatewayMode = next.Mode
 	s.cfg.GatewayIP = next.IP
 	s.cfg.GatewayInterface = next.Interface
 	s.cfg.GatewayTProxyPort = next.TProxyPort
 	s.cfg.GatewayDNSPort = next.DNSPort
 	s.cfg.GatewayFirewall = next.Firewall
+	s.cfg.GatewayTUNDevice = next.TUNDevice
+	s.cfg.GatewayTUNStack = next.TUNStack
 	s.persistLocked()
 	s.mu.Unlock()
 
-	coreChanged := old.Enabled != next.Enabled || old.TProxyPort != next.TProxyPort || old.DNSPort != next.DNSPort
+	coreChanged := old.Enabled != next.Enabled || old.Mode != next.Mode || old.TProxyPort != next.TProxyPort || old.DNSPort != next.DNSPort || old.TUNDevice != next.TUNDevice || old.TUNStack != next.TUNStack
 	if s.core != nil && coreChanged {
-		if err := s.core.SetGateway(ctx, next.Enabled, next.IP, next.TProxyPort, next.DNSPort); err != nil {
+		if err := s.core.SetGateway(ctx, next.Enabled, next.Mode, next.IP, next.TProxyPort, next.DNSPort, next.TUNDevice, next.TUNStack); err != nil {
 			// Roll the persisted values back so a failed kernel reload does not
 			// leave the console claiming a configuration that never applied.
 			s.mu.Lock()
 			s.state.Gateway = &old
 			s.cfg.GatewayEnabled = old.Enabled
+			s.cfg.GatewayMode = old.Mode
 			s.cfg.GatewayIP = old.IP
 			s.cfg.GatewayInterface = old.Interface
 			s.cfg.GatewayTProxyPort = old.TProxyPort
 			s.cfg.GatewayDNSPort = old.DNSPort
 			s.cfg.GatewayFirewall = old.Firewall
+			s.cfg.GatewayTUNDevice = old.TUNDevice
+			s.cfg.GatewayTUNStack = old.TUNStack
 			s.persistLocked()
 			s.mu.Unlock()
-			_ = s.core.SetGateway(ctx, old.Enabled, old.IP, old.TProxyPort, old.DNSPort)
+			_ = s.core.SetGateway(ctx, old.Enabled, old.Mode, old.IP, old.TProxyPort, old.DNSPort, old.TUNDevice, old.TUNStack)
 			return s.GatewaySettings(), err
 		}
 	}
 	if next.Enabled && (s.core == nil || !s.core.Status().Running) {
 		if s.netgate != nil {
-			s.netgate.Configure(netgate.Options{Enabled: true, IP: next.IP, Interface: next.Interface, TProxyPort: next.TProxyPort, DNSPort: next.DNSPort, Firewall: next.Firewall})
+			s.netgate.Configure(netgate.Options{Enabled: true, Mode: next.Mode, IP: next.IP, Interface: next.Interface, TProxyPort: next.TProxyPort, DNSPort: next.DNSPort, Firewall: next.Firewall, TUNDevice: next.TUNDevice})
 			s.netgate.Stop()
 			s.netgate.SetError("本地代理内核未运行，请先创建并启用输出订阅")
 		}
@@ -168,11 +208,13 @@ func (s *Service) UpdateGatewaySettings(ctx context.Context, input GatewaySettin
 	if s.netgate != nil {
 		opts := netgate.Options{
 			Enabled:    next.Enabled,
+			Mode:       next.Mode,
 			IP:         next.IP,
 			Interface:  next.Interface,
 			TProxyPort: next.TProxyPort,
 			DNSPort:    next.DNSPort,
 			Firewall:   next.Firewall,
+			TUNDevice:  next.TUNDevice,
 		}
 		if err := s.netgate.Update(ctx, opts); err != nil {
 			// Keep the saved settings: the operator can fix privileges and press
@@ -215,7 +257,40 @@ func (s *Service) validateGatewaySettings(gw model.GatewaySettings) error {
 	default:
 		return fmt.Errorf("防火墙模式必须是 nftables 或 off")
 	}
+	switch gw.Mode {
+	case "tproxy", "tun":
+	default:
+		return fmt.Errorf("网关模式必须是 tproxy 或 tun")
+	}
+	if gw.Mode == "tun" {
+		if strings.TrimSpace(gw.TUNDevice) == "" {
+			return fmt.Errorf("TUN 模式必须填写 TUN 设备名")
+		}
+		switch gw.TUNStack {
+		case "mixed", "gvisor", "system":
+		default:
+			return fmt.Errorf("TUN 栈必须是 mixed、gvisor 或 system")
+		}
+	}
 	return nil
+}
+
+func normalizeGatewayMode(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "tun":
+		return "tun"
+	default:
+		return "tproxy"
+	}
+}
+
+func normalizeGatewayTUNStack(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "gvisor", "system":
+		return strings.ToLower(strings.TrimSpace(value))
+	default:
+		return "mixed"
+	}
 }
 
 func normalizeGatewayFirewall(value string) string {

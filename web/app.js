@@ -963,12 +963,15 @@
     const tproxyPort = settings.tproxy_port || status.tproxy_port || 18785;
     const dnsPort = settings.dns_port || status.dns_port || 1053;
     const firewall = settings.firewall || status.firewall || "nftables";
+    const mode = settings.mode || status.mode || "tproxy";
+    const tunDevice = settings.tun_device || "clashrev0";
+    const tunStack = settings.tun_stack || "mixed";
     const summary = enabled ? `
       <div class="gateway-summary">
         <div><small>网关地址</small><b class="mono">${esc(address)}</b></div>
         <div><small>网卡 / 网段</small><b class="mono">${esc(status.interface || settings.interface || "自动")} · ${esc(status.cidr || "—")}</b></div>
-        <div><small>TPROXY / DNS</small><b class="mono">${esc(String(tproxyPort))} / ${esc(String(dnsPort))}</b></div>
-        <div><small>防火墙</small><b>${firewall === "off" ? "关闭（自行管理）" : "nftables · 默认放行"}</b></div>
+        <div><small>模式 / DNS</small><b>${mode === "tun" ? "TUN" : "TPROXY"} · ${esc(String(dnsPort))}</b></div>
+        <div><small>TPROXY / 防火墙</small><b class="mono">${esc(String(tproxyPort))} · ${firewall === "off" ? "关闭" : "nftables 放行"}</b></div>
       </div>` : `<div class="table-empty">透明网关当前未启用。打开下面的开关并保存后，程序会立即解析本机 IP、重载 mihomo 并安装转发规则。</div>`;
     return `
       <section class="panel proxy-gateway-panel">
@@ -986,6 +989,23 @@
               <span><b>启用透明网关</b><small>保存后热生效；关闭会移除 TPROXY/策略路由并恢复 ip_forward。</small></span>
             </label>
             <div class="proxy-settings-grid gateway-grid">
+              <label class="field"><span>网关模式</span>
+                <select data-gateway-mode>
+                  <option value="tproxy" ${mode !== "tun" ? "selected" : ""}>TPROXY（TCP+UDP，需策略路由）</option>
+                  <option value="tun" ${mode === "tun" ? "selected" : ""}>TUN（TCP/UDP/QUIC，推荐 Docker/macvlan）</option>
+                </select>
+                <small>TUN 需要 /dev/net/tun 与 NET_ADMIN，绕开 TPROXY assign。</small>
+              </label>
+              <label class="field"><span>TUN 设备</span>
+                <input data-gateway-tun-device type="text" placeholder="clashrev0" value="${escAttr(tunDevice)}">
+                <small>仅 TUN 模式生效；不要与现有网卡重名。</small>
+              </label>
+              <label class="field"><span>TUN 栈</span>
+                <select data-gateway-tun-stack>
+                  ${[["mixed", "Mixed（推荐）"], ["gvisor", "gVisor"], ["system", "System"]].map(([value, label]) => `<option value="${value}" ${tunStack === value ? "selected" : ""}>${label}</option>`).join("")}
+                </select>
+                <small>兼容性优先 mixed，性能优先 system。</small>
+              </label>
               <label class="field"><span>网关 IP</span>
                 <input data-gateway-ip type="text" inputmode="decimal" placeholder="留空自动检测" value="${escAttr(settings.ip || "")}">
                 <small>留空自动选择；建议在主路由做 DHCP 静态保留。</small>
@@ -996,7 +1016,7 @@
               </label>
               <label class="field"><span>TPROXY 端口</span>
                 <input data-gateway-tproxy type="number" min="1" max="65535" inputmode="numeric" value="${escAttr(String(tproxyPort))}">
-                <small>mihomo 透明代理监听端口。</small>
+                <small>仅 TPROXY 模式生效；TUN 模式不使用该端口。</small>
               </label>
               <label class="field"><span>DNS 端口</span>
                 <input data-gateway-dns type="number" min="1" max="65535" inputmode="numeric" value="${escAttr(String(dnsPort))}">
@@ -1350,11 +1370,14 @@
   async function saveGateway() {
     const payload = {
       enabled: Boolean($("[data-gateway-enabled]")?.checked),
+      mode: $("[data-gateway-mode]")?.value || "tproxy",
       ip: ($("[data-gateway-ip]")?.value || "").trim(),
       interface: ($("[data-gateway-interface]")?.value || "").trim(),
       tproxy_port: Number($("[data-gateway-tproxy]")?.value || 0),
       dns_port: Number($("[data-gateway-dns]")?.value || 0),
       firewall: $("[data-gateway-firewall]")?.value || "nftables",
+      tun_device: ($("[data-gateway-tun-device]")?.value || "").trim(),
+      tun_stack: $("[data-gateway-tun-stack]")?.value || "mixed",
     };
     try {
       const result = await api("/api/gateway", { method: "PUT", body: payload });
