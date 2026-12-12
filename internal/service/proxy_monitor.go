@@ -40,6 +40,9 @@ func (s *Service) ProxyLogs(filter gateway.LogFilter) []gateway.LogEntry {
 		logs = append(logs, server.Logs(gateway.LogFilter{Limit: 1000})...)
 	}
 	logs = append(logs, s.transparent.logsCopy()...)
+	for i := range logs {
+		s.enrichLogIdentity(&logs[i])
+	}
 	return filterProxyLogs(logs, filter)
 }
 
@@ -69,7 +72,7 @@ func filterProxyLogs(logs []gateway.LogEntry, filter gateway.LogFilter) []gatewa
 			continue
 		}
 		if query != "" {
-			haystack := strings.ToLower(entry.Source + " " + entry.User + " " + entry.Client + " " + entry.Target + " " + entry.Status + " " + entry.Error)
+			haystack := strings.ToLower(entry.Source + " " + entry.User + " " + entry.Client + " " + entry.ClientMAC + " " + entry.ClientName + " " + entry.Target + " " + entry.Status + " " + entry.Error)
 			if !strings.Contains(haystack, query) {
 				continue
 			}

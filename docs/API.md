@@ -517,7 +517,7 @@ POST /api/gateway/apply
 
 ### 持久化流量记录
 
-内存日志只保留最近 1000 条；持久化记录由 SQLite（`data/traffic.db`）提供，逐条明细保留 **24 小时**，按小时聚合保留 **7 天**。记录只保存客户端 IP、目标 host、站点分类、状态和上下行字节，不保存 URL 路径、查询串或密码。
+内存日志只保留最近 1000 条；持久化记录由 SQLite（`data/traffic.db`）提供，逐条明细保留 **24 小时**，按小时聚合保留 **7 天**。记录只保存客户端 IP / MAC / 主机名、目标 host、站点分类、状态和上下行字节，不保存 URL 路径、查询串或密码。
 
 ```http
 GET /api/proxy/traffic?days=1&ip=192.168.1.23&site=douyin&limit=200
@@ -531,7 +531,7 @@ GET /api/proxy/traffic?days=1&ip=192.168.1.23&site=douyin&limit=200
 | `site` | 站点 id，例如 `douyin`、`bilibili`、`other` |
 | `user` | 精确匹配代理用户名 |
 | `status` | `ok` / `quota` / `auth_failed` / `upstream_error` / `error` |
-| `q` | 在用户、目标、站点、状态中模糊搜索 |
+| `q` | 在用户、目标、站点、状态、客户端 MAC 与主机名中模糊搜索 |
 | `limit` | 返回条数，默认 200，最大 1000 |
 
 响应：
@@ -545,6 +545,9 @@ GET /api/proxy/traffic?days=1&ip=192.168.1.23&site=douyin&limit=200
       "ts": "2026-01-01T12:00:00Z",
       "user": "alice",
       "client_ip": "192.168.1.23",
+      "client_mac": "aa:bb:cc:dd:ee:ff",
+      "client_name": "iphone",
+      "client_scope": "lan",
       "host": "www.douyin.com",
       "site": "douyin",
       "status": "ok",
@@ -555,6 +558,8 @@ GET /api/proxy/traffic?days=1&ip=192.168.1.23&site=douyin&limit=200
   ]
 }
 ```
+
+`client_scope` 为 `lan`（同网段，MAC 可观测）或 `wan`（经路由器 / NAT 进入），schema 1 的历史行该字段为空。MAC 与主机名仅在主机能观测到时返回。
 
 按站点、客户端或自然日汇总：
 

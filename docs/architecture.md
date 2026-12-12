@@ -164,7 +164,7 @@ candidate{ fingerprint, proxy map }
 mihomo 侧在网关模式下改为：`allow-lan=true`、`bind-address=0.0.0.0`，并用 `listeners` 把内部 mixed 端口固定到 `127.0.0.1:18786`；`dns` 监听 `0.0.0.0:1053`，使用 fake-ip。
 
 - `mode=tproxy`：设置 `tproxy-port=18785`，由 nftables TPROXY + `fwmark`/`table 100` 接管 TCP/UDP；
-- `mode=tun`：设置 `tun.enable=true`、`stack`、`device`、`auto-route`、`auto-detect-interface`，`tproxy-port=0`，由 mihomo TUN 接管 TCP/UDP/QUIC；nftables 只保留 DNS 重定向与源地址伪装，不再安装 TPROXY 和策略路由。
+- `mode=tun`：设置 `tun.enable=true`、`stack`、`device`、`auto-route`、`auto-detect-interface`，`tproxy-port=0`，由 mihomo TUN 接管 TCP/UDP/QUIC；nftables 只保留 DNS 重定向与主机自身出站的源地址伪装（`oifname != <tun>`），转发进 TUN 的客户端流量不做 NAT，mihomo 因此能拿到真实源 IP；不再安装 TPROXY 和策略路由。
 
 网关关闭时保持原来的 `mixed-port=18786` + 回环绑定。
 
@@ -173,6 +173,7 @@ mihomo 侧在网关模式下改为：`allow-lan=true`、`bind-address=0.0.0.0`�
 - 过滤 loopback 和本机网关 IP，避免把 18787 的回环上游连接重复统计；
 - 连接关闭时生成 `gateway.LogEntry`（来源“网关”）写入内存日志，并写入 `traffic.Store`；
 - 每秒按连接字节增量累计上下行和连接数，合并到本地代理页的曲线；
+- 连接关闭时用 `internal/device` 把源地址解析成 MAC / 主机名：邻居表（`/proc/net/arp`）按 IP 反查，缺失时发一个 UDP 包触发内核 ARP；主机名优先取本机 dnsmasq 租约，其次反向 DNS；跨网段客户端只标记 `wan`，不伪造 MAC；
 - 长连接只在关闭时生成明细，实时曲线仍按秒更新。
 
 ## 4.2 外部内核与代理网关

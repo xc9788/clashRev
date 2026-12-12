@@ -915,7 +915,7 @@
             <select data-proxy-log-status aria-label="按状态筛选">
               ${[["", "全部状态"], ["ok", "转发正常"], ["quota", "配额用尽"], ["auth_failed", "认证失败"], ["upstream_error", "上游异常"], ["error", "连接异常"]].map(([value, label]) => `<option value="${value}" ${state.proxyFilters.status === value ? "selected" : ""}>${label}</option>`).join("")}
             </select>
-            <input type="search" data-proxy-log-q placeholder="搜索来源 / 目标 / 客户端 / 错误" value="${escAttr(state.proxyFilters.q)}" autocomplete="off">
+            <input type="search" data-proxy-log-q placeholder="搜索来源 / 目标 / 客户端 / MAC / 错误" value="${escAttr(state.proxyFilters.q)}" autocomplete="off">
             <span class="form-note">自动刷新，保留最近 1000 条</span>
           </div>
           <div id="proxy-log-body">${proxyLogsTemplate()}</div>
@@ -927,7 +927,7 @@
     return `
       <section class="panel proxy-history-panel">
         <div class="panel-head">
-          <div><h3>流量记录</h3><p>按客户端 IP 与站点汇总近 7 天流量；逐条明细保留 24 小时，包含透明网关流量</p></div>
+          <div><h3>流量记录</h3><p>按客户端 IP 与站点汇总近 7 天流量；明细保留 24 小时并附带客户端 MAC / 主机名（同网段可观测）</p></div>
           <div class="panel-actions">
             <button class="btn btn-small btn-ghost" data-action="edit-traffic-sites" type="button">${ICONS.globe} 站点规则</button>
             <button class="btn btn-small btn-ghost" data-action="clear-traffic" type="button">${ICONS.trash} 清空</button>
@@ -1027,7 +1027,7 @@
                   <option value="nftables" ${firewall !== "off" ? "selected" : ""}>nftables（默认放行）</option>
                   <option value="off" ${firewall === "off" ? "selected" : ""}>关闭（自行配置 TPROXY）</option>
                 </select>
-                <small>默认只做重定向和源地址伪装，不安装限制性规则。</small>
+                <small>默认只做重定向和主机自身出站的源地址伪装，不安装限制性规则。</small>
               </label>
             </div>
             <div class="panel-actions">
@@ -1041,7 +1041,7 @@
             <p><b>3.</b> 下游路由器对客户端做 NAT 时不同网段也可用；不做 NAT 且不同网段时，需要主机有回程路由。</p>
             <p><b>4.</b> 在“转发日志”里按来源“网关”筛选查看透明连接；“流量记录”会按站点和客户端汇总。</p>
           </div>
-          <div class="form-note">默认不限制局域网访问：nftables 只做 TPROXY、DNS 重定向和必要的源地址伪装，所有链策略为 accept。环境变量 <code>CLASHREV_GATEWAY_*</code> 只作为首次默认值，控制台保存后以持久化设置为准。</div>
+          <div class="form-note">默认不限制局域网访问：nftables 只做 TPROXY、DNS 重定向和主机自身出站的源地址伪装；TUN 模式不伪装下游客户端，转发日志可看到真实客户端 IP。所有链策略为 accept。环境变量 <code>CLASHREV_GATEWAY_*</code> 只作为首次默认值，控制台保存后以持久化设置为准。</div>
         </div>
       </section>`;
   }
@@ -1128,6 +1128,15 @@
     `;
   }
 
+  function clientDeviceCell(ip, mac, name, scope) {
+    const primary = esc(ip || "—");
+    const parts = [mac, name].filter(Boolean);
+    const remote = scope === "wan" && ip ? `<span class="badge muted device-tag">非本网段</span>` : "";
+    if (!parts.length && !remote) return `<span class="mono">${primary}</span>`;
+    const meta = parts.length ? esc(parts.join(" · ")) : "MAC 不可见";
+    return `<div class="client-device"><span class="mono">${primary}${remote}</span><small class="mono">${meta}</small></div>`;
+  }
+
   function proxyLogsTemplate() {
     const logs = state.proxyLogs || [];
     if (!logs.length) {
@@ -1140,7 +1149,7 @@
         <td class="mono">${esc(fmtDateTime(entry.at))}</td>
         <td><span class="badge ${entry.source === "网关" ? "blue" : "muted"}">${esc(entry.source || "代理")}</span></td>
         <td>${esc(entry.user || "—")}</td>
-        <td class="mono">${esc(entry.client || "—")}</td>
+        <td>${clientDeviceCell(entry.client, entry.client_mac, entry.client_name, entry.client_scope)}</td>
         <td class="mono">${esc(entry.target || "—")}</td>
         <td><span class="badge ${entry.status === "ok" ? "ok" : entry.status === "auth_failed" ? "warn" : "error"}">${esc(statusLabels[entry.status] || entry.status)}</span></td>
         <td>${fmtBytes(entry.up || 0)}</td>
@@ -1196,7 +1205,7 @@
       <tbody>${logs.map((entry) => `<tr>
         <td class="mono">${esc(fmtDateTime(entry.ts))}</td>
         <td>${esc(entry.user || "—")}</td>
-        <td class="mono">${esc(entry.client_ip || "—")}</td>
+        <td>${clientDeviceCell(entry.client_ip, entry.client_mac, entry.client_name, entry.client_scope)}</td>
         <td>${esc(siteNames[entry.site] || (entry.site === "other" ? "其他" : entry.site || "—"))}</td>
         <td class="mono" title="${escAttr(entry.host || "")}">${esc(entry.host || "—")}</td>
         <td>${fmtBytes(entry.up || 0)}</td>

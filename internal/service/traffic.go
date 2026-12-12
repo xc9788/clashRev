@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"net"
 
 	"clashrev/internal/gateway"
 	"clashrev/internal/traffic"
@@ -15,19 +14,29 @@ func (s *Service) recordTraffic(entry gateway.LogEntry) {
 	if s.traffic == nil {
 		return
 	}
-	client := entry.Client
-	if host, _, err := net.SplitHostPort(client); err == nil {
-		client = host
+	client := clientHost(entry.Client)
+	ident := s.clientIdentity(client)
+	if entry.ClientMAC == "" {
+		entry.ClientMAC = ident.MAC
+	}
+	if entry.ClientName == "" {
+		entry.ClientName = ident.Name
+	}
+	if entry.ClientScope == "" {
+		entry.ClientScope = deviceScope(ident)
 	}
 	s.traffic.Record(traffic.Entry{
-		TS:         entry.At,
-		User:       entry.User,
-		ClientIP:   client,
-		Host:       entry.Target,
-		Status:     entry.Status,
-		Up:         entry.Up,
-		Down:       entry.Down,
-		DurationMS: entry.DurationMS,
+		TS:          entry.At,
+		User:        entry.User,
+		ClientIP:    client,
+		ClientMAC:   entry.ClientMAC,
+		ClientName:  entry.ClientName,
+		ClientScope: entry.ClientScope,
+		Host:        entry.Target,
+		Status:      entry.Status,
+		Up:          entry.Up,
+		Down:        entry.Down,
+		DurationMS:  entry.DurationMS,
 	})
 }
 

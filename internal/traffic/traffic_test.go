@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -47,9 +48,9 @@ func TestStoreRecordsSitesAndSummary(t *testing.T) {
 	store := newTestStore(t, nil)
 	now := time.Now().UTC().Add(-time.Hour)
 	entries := []Entry{
-		{TS: now, User: "alice", ClientIP: "192.168.1.10", Host: "www.douyin.com:443", Status: "ok", Up: 100, Down: 1000, DurationMS: 20},
-		{TS: now.Add(time.Minute), User: "alice", ClientIP: "192.168.1.10", Host: "api.bilibili.com:443", Status: "ok", Up: 200, Down: 2000, DurationMS: 30},
-		{TS: now.Add(2 * time.Minute), User: "bob", ClientIP: "192.168.1.11", Host: "example.com:443", Status: "error", Up: 300, Down: 3000, DurationMS: 40},
+		{TS: now, User: "alice", ClientIP: "192.168.1.10", ClientMAC: "aa:bb:cc:dd:ee:01", ClientName: "phone", ClientScope: "lan", Host: "www.douyin.com:443", Status: "ok", Up: 100, Down: 1000, DurationMS: 20},
+		{TS: now.Add(time.Minute), User: "alice", ClientIP: "192.168.1.10", ClientMAC: "aa:bb:cc:dd:ee:01", ClientName: "phone", ClientScope: "lan", Host: "api.bilibili.com:443", Status: "ok", Up: 200, Down: 2000, DurationMS: 30},
+		{TS: now.Add(2 * time.Minute), User: "bob", ClientIP: "192.168.1.11", ClientScope: "wan", Host: "example.com:443", Status: "error", Up: 300, Down: 3000, DurationMS: 40},
 	}
 	for _, entry := range entries {
 		store.Record(entry)
@@ -109,6 +110,16 @@ func TestStoreRecordsSitesAndSummary(t *testing.T) {
 	}
 	if filtered, _ := store.Logs(Filter{IP: "not-an-ip"}); len(filtered) != 0 {
 		t.Fatalf("invalid ip filter returned %d rows", len(filtered))
+	}
+	byMAC, err := store.Logs(Filter{Query: "aa:bb:cc:dd:ee:01", Limit: 10})
+	if err != nil {
+		t.Fatalf("Logs mac query: %v", err)
+	}
+	if len(byMAC) != 2 || byMAC[0].ClientMAC != "aa:bb:cc:dd:ee:01" || byMAC[0].ClientName != "phone" {
+		t.Fatalf("mac query rows = %+v", byMAC)
+	}
+	if byMAC[0].ClientScope != "lan" {
+		t.Fatalf("client scope = %q, want lan", byMAC[0].ClientScope)
 	}
 
 	if err := store.Clear(); err != nil {
@@ -216,5 +227,53 @@ func TestRemoteSiteRules(t *testing.T) {
 	}
 	if got := requestCount.Load(); got != 2 {
 		t.Fatalf("request count = %d, want 2", got)
+	}
+}
+
+func TestMigrationAddsDeviceColumns(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, databaseName)
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	legacy := []string{
+		`CREATE TABLE traffic_conn (
+			id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, client_ip BLOB NOT NULL,
+			user TEXT NOT NULL, host TEXT NOT NULL, site TEXT NOT NULL,
+			status TEXT NOT NULL, up INTEGER NOT NULL, down INTEGER NOT NULL, ms INTEGER NOT NULL
+		)`,
+		`CREATE TABLE traffic_hour (
+			hour INTEGER NOT NULL, client_ip BLOB NOT NULL, site TEXT NOT NULL,
+			up INTEGER NOT NULL, down INTEGER NOT NULL, conns INTEGER NOT NULL, errors INTEGER NOT NULL,
+			PRIMARY KEY (hour, client_ip, site)
+		) WITHOUT ROWID`,
+		`PRAGMA user_version = 1`,
+	}
+	for _, stmt := range legacy {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("create legacy schema: %v", err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO traffic_conn(ts, client_ip, user, host, site, status, up, down, ms)
+		VALUES(?, ?, 'alice', 'example.com', 'other', 'ok', 1, 2, 3)`, time.Now().Unix(), []byte{192, 168, 1, 10}); err != nil {
+		t.Fatalf("insert legacy row: %v", err)
+	}
+	_ = db.Close()
+
+	store, err := Open(Options{Dir: dir, Location: time.UTC})
+	if err != nil {
+		t.Fatalf("Open after migration: %v", err)
+	}
+	defer store.Close()
+	logs := waitLogs(t, store, 1)
+	if logs[0].ClientMAC != "" || logs[0].ClientScope != "" {
+		t.Fatalf("legacy row should have empty device fields: %+v", logs[0])
+	}
+
+	store.Record(Entry{TS: time.Now(), User: "bob", ClientIP: "192.168.1.20", ClientMAC: "aa:bb:cc:dd:ee:02", ClientName: "tv", ClientScope: "lan", Host: "example.org", Status: "ok"})
+	logs = waitLogs(t, store, 2)
+	if logs[0].ClientMAC != "aa:bb:cc:dd:ee:02" || logs[0].ClientName != "tv" || logs[0].ClientScope != "lan" {
+		t.Fatalf("new row device fields = %+v", logs[0])
 	}
 }

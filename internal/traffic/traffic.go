@@ -32,7 +32,7 @@ const (
 	flushInterval  = 500 * time.Millisecond
 	queueSize      = 4096
 	cleanupPeriod  = time.Hour
-	schemaVersion  = 1
+	schemaVersion  = 2
 	databaseName   = "traffic.db"
 	siteConfigName = "traffic-sites.json"
 )
@@ -43,12 +43,17 @@ type Entry struct {
 	TS         time.Time `json:"ts"`
 	User       string    `json:"user"`
 	ClientIP   string    `json:"client_ip"`
-	Host       string    `json:"host"`
-	Site       string    `json:"site"`
-	Status     string    `json:"status"`
-	Up         int64     `json:"up"`
-	Down       int64     `json:"down"`
-	DurationMS int64     `json:"duration_ms"`
+	ClientMAC  string    `json:"client_mac,omitempty"`
+	ClientName string    `json:"client_name,omitempty"`
+	// ClientScope is "lan" for a directly attached client (MAC observable)
+	// and "wan" for one that only reaches the proxy through a router.
+	ClientScope string `json:"client_scope,omitempty"`
+	Host        string `json:"host"`
+	Site        string `json:"site"`
+	Status      string `json:"status"`
+	Up          int64  `json:"up"`
+	Down        int64  `json:"down"`
+	DurationMS  int64  `json:"duration_ms"`
 }
 
 // Filter selects recent detail rows.
@@ -212,6 +217,9 @@ func migrate(db *sql.DB) error {
 			id INTEGER PRIMARY KEY,
 			ts INTEGER NOT NULL,
 			client_ip BLOB NOT NULL,
+			client_mac TEXT NOT NULL DEFAULT '',
+			client_name TEXT NOT NULL DEFAULT '',
+			client_scope TEXT NOT NULL DEFAULT '',
 			user TEXT NOT NULL,
 			host TEXT NOT NULL,
 			site TEXT NOT NULL,
@@ -238,6 +246,19 @@ func migrate(db *sql.DB) error {
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {
 			return fmt.Errorf("migrate traffic database: %w", err)
+		}
+	}
+	if version == 1 {
+		// Schema 1 stored only the client address; add the device columns in
+		// place so the 24h detail window survives the upgrade.
+		for _, stmt := range []string{
+			`ALTER TABLE traffic_conn ADD COLUMN client_mac TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE traffic_conn ADD COLUMN client_name TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE traffic_conn ADD COLUMN client_scope TEXT NOT NULL DEFAULT ''`,
+		} {
+			if _, err := db.Exec(stmt); err != nil {
+				return fmt.Errorf("migrate traffic database to schema 2: %w", err)
+			}
 		}
 	}
 	if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
@@ -308,8 +329,8 @@ func (s *Store) writeBatch(batch []Entry) error {
 		return err
 	}
 	defer tx.Rollback()
-	connStmt, err := tx.Prepare(`INSERT INTO traffic_conn(ts, client_ip, user, host, site, status, up, down, ms)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	connStmt, err := tx.Prepare(`INSERT INTO traffic_conn(ts, client_ip, client_mac, client_name, client_scope, user, host, site, status, up, down, ms)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -347,7 +368,7 @@ func (s *Store) writeBatch(batch []Entry) error {
 		}
 		unix := ts.Unix()
 		hour := unix / 3600
-		if _, err := connStmt.Exec(unix, ip, user, host, site, status, entry.Up, entry.Down, entry.DurationMS); err != nil {
+		if _, err := connStmt.Exec(unix, ip, entry.ClientMAC, entry.ClientName, entry.ClientScope, user, host, site, status, entry.Up, entry.Down, entry.DurationMS); err != nil {
 			return err
 		}
 		if _, err := hourStmt.Exec(hour, ip, site, entry.Up, entry.Down, errors); err != nil {
@@ -436,8 +457,8 @@ func (s *Store) Logs(filter Filter) ([]Entry, error) {
 		args = append(args, status)
 	}
 	if query := strings.ToLower(strings.TrimSpace(filter.Query)); query != "" {
-		where = append(where, `(instr(lower(user), ?) > 0 OR instr(lower(host), ?) > 0 OR instr(lower(site), ?) > 0 OR instr(lower(status), ?) > 0)`)
-		args = append(args, query, query, query, query)
+		where = append(where, `(instr(lower(user), ?) > 0 OR instr(lower(host), ?) > 0 OR instr(lower(site), ?) > 0 OR instr(lower(status), ?) > 0 OR instr(lower(client_mac), ?) > 0 OR instr(lower(client_name), ?) > 0)`)
+		args = append(args, query, query, query, query, query, query)
 	}
 	from, to := filter.From, filter.To
 	if from.IsZero() {
@@ -449,7 +470,7 @@ func (s *Store) Logs(filter Filter) ([]Entry, error) {
 	where = append(where, "ts >= ?", "ts <= ?")
 	args = append(args, from.Unix(), to.Unix())
 	args = append(args, limit)
-	sqlText := `SELECT ts, client_ip, user, host, site, status, up, down, ms FROM traffic_conn WHERE ` +
+	sqlText := `SELECT ts, client_ip, client_mac, client_name, client_scope, user, host, site, status, up, down, ms FROM traffic_conn WHERE ` +
 		strings.Join(where, " AND ") + ` ORDER BY ts DESC, id DESC LIMIT ?`
 	rows, err := s.db.Query(sqlText, args...)
 	if err != nil {
@@ -464,7 +485,7 @@ func (s *Store) Logs(filter Filter) ([]Entry, error) {
 			entry Entry
 			durMS int64
 		)
-		if err := rows.Scan(&ts, &ip, &entry.User, &entry.Host, &entry.Site, &entry.Status, &entry.Up, &entry.Down, &durMS); err != nil {
+		if err := rows.Scan(&ts, &ip, &entry.ClientMAC, &entry.ClientName, &entry.ClientScope, &entry.User, &entry.Host, &entry.Site, &entry.Status, &entry.Up, &entry.Down, &durMS); err != nil {
 			return nil, err
 		}
 		entry.TS = time.Unix(ts, 0).In(s.loc)

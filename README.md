@@ -29,7 +29,7 @@ ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换�
 - **真实协议检测**：节点默认交给外部 mihomo 的 outbound 实现，通过真实代理请求测试 URL，验证握手、认证和出口链路，而不只是 TCP 端口可达；不支持的协议自动回退 TCP 并在结果中标注。
 - **UDP 协议可验证**：Hysteria / Hysteria2 / TUIC / WireGuard 等 TCP 探测无法判断的节点，现在可以通过内核控制器真实测速；仅 mihomo 也不支持的协议才标记为“未验证”。
 - **本地/局域网混合代理**：公开端口 `18787` 由 ClashRev 网关持有，转发到仅监听回环的 mihomo `18786`；浏览器、终端或局域网设备可把 HTTP/SOCKS5 代理指向它。
-- **透明网关模式**：在 Linux 主机上自动或固定局域网 IP，支持 **TPROXY**（nftables，TCP+UDP）和 **TUN**（mihomo，TCP/UDP/QUIC）两种模式；客户端零配置，透明连接会进入转发日志和流量记录。默认只做重定向 / DNS / 必要的源地址伪装，nftables 链策略为 accept，不安装限制性防火墙。
+- **透明网关模式**：在 Linux 主机上自动或固定局域网 IP，支持 **TPROXY**（nftables，TCP+UDP）和 **TUN**（mihomo，TCP/UDP/QUIC）两种模式；客户端零配置，透明连接会进入转发日志和流量记录。默认只做重定向 / DNS / 主机自身出站的源地址伪装，转发进 TUN 的客户端流量保留真实源 IP，nftables 链策略为 accept，不安装限制性防火墙。
 - **代理用户与配额**：支持后台添加/停用账号、设置流量配额和到期时间；认证、配额、账号变更立即生效，无需重启代理。密码只保存加盐哈希。
 - **内核热版本升级**：界面检测到新版本后可下载对应平台二进制、校验 SHA256、原子替换并重启内核；公开代理端口保持监听，升级失败自动回滚旧二进制。
 - **GEO 数据管理**：GeoIP / GeoSite / ASN 文件支持状态查看、远程大小比对和在线更新，镜像地址可替换；更新后内核热重启加载新数据。
@@ -254,7 +254,7 @@ ClashRev 不再在进程内解析节点，而是把节点写入外部 mihomo 配
 - **出口订阅与模式**：可在“本地代理”页选择任一启用的输出订阅作为出口，并切换 `规则 / 全局 / 直连` 三种模式；
 - **认证与配额**：在“本地代理”页添加账号，设置 `quota_gb` 和到期时间；账号变更、停用、配额降低会立即断开现有连接；
 - **节点选择与测速**：规则模式下提供类似 Clash 客户端的策略组/节点选择器；`Selector` 组未手动选择时使用组内第一项，手动选择会写入 mihomo 缓存并在内核重启后恢复；支持整组节点并发测速；`URLTest`/`Fallback`/`LoadBalance` 由内核自动选择；
-- **流量监控与转发日志**：实时显示上下行速率、累计流量、连接数曲线，并按用户/状态/关键字筛选每条转发连接的目标、流量、耗时与错误；
+- **流量监控与转发日志**：实时显示上下行速率、累计流量、连接数曲线，并按用户/状态/关键字筛选每条转发连接的目标、流量、耗时与错误；同网段客户端会补充 MAC 与主机名，跨路由 / NAT 的设备标注“非本网段”且不伪造 MAC；
 - **流量记录（持久化）**：逐条连接的明细保存 24 小时，按小时聚合的站点流量保存 7 天；可按客户端 IP、站点（抖音、B 站、腾讯、Google 等）筛选，站点规则内置并支持本地 JSON 与远端拉取，分类时自动合并 `data/mihomo/GeoSite.dat` 中同名分类；
 - 没有托管账号且未设置 `CLASHREV_CORE_AUTH` 时，代理不要求认证；
 - 如果只想本机使用，设置 `CLASHREV_CORE_ALLOW_LAN=false`、`CLASHREV_CORE_BIND_ADDRESS=127.0.0.1`；
@@ -303,7 +303,7 @@ CLASHREV_GATEWAY_TUN_STACK=mixed
 - Linux 主机；需要 root 或 `CAP_NET_ADMIN`，以及 `nft`、`ip` 命令；程序会写入 `net.ipv4.ip_forward=1`，停止时恢复原值。
 - 主机通过 DHCP 获取地址也可以，程序会读取网卡上的实际 IPv4；但建议在主路由做 **DHCP 静态保留**，否则租约变化后网关地址会漂移。也可以用 `CLASHREV_GATEWAY_IP` 指定固定地址。多网卡/VPN/TUN 环境程序会优先物理私网地址并避开 docker/veth/tun/tailscale 等虚拟网卡；仍建议用 `CLASHREV_GATEWAY_INTERFACE` 明确指定入口网卡。
 - 下游路由器的 WAN/默认网关指向该 IP，DNS 也指向它；下游 LAN 客户端保持 DHCP 自动获取。程序按入口网卡透明接管，不按源网段过滤；下游路由器对客户端做 NAT 时不同网段也可用。若下游路由器不做 NAT 且 LAN 与主机不同网段，需要额外添加回程路由（程序不自动添加）。
-- 默认只操作专用的 `inet clashrev` 表：`prerouting` 做 TPROXY、`dns_redirect` 把 53 重定向到 mihomo DNS、`postrouting` 只对公网目标做源地址伪装；所有链 `policy accept`，不会阻断局域网或管理流量。设置 `CLASHREV_GATEWAY_FIREWALL=off` 可完全不改防火墙（包括不写 `ip_forward`），由外部系统自行配置 TPROXY 与转发。
+- 默认只操作专用的 `inet clashrev` 表：`prerouting` 做 TPROXY、`dns_redirect` 把 53 重定向到 mihomo DNS、`postrouting` 只对公网目标做源地址伪装（TUN 模式下跳过 TUN 设备，不伪装下游客户端）；所有链 `policy accept`，不会阻断局域网或管理流量。设置 `CLASHREV_GATEWAY_FIREWALL=off` 可完全不改防火墙（包括不写 `ip_forward`），由外部系统自行配置 TPROXY 与转发。
 - 网关模式启用且未显式设置 `CLASHREV_ADDR` 时，控制台默认监听 `0.0.0.0:8787`，因此 `http://<网关IP>:8787` 和本机 `http://127.0.0.1:8787` 都可访问；非回环监听仍强制要求 `CLASHREV_ADMIN_TOKEN`。如果 `.env` 里显式写了 `CLASHREV_ADDR=127.0.0.1:8787`，需要改成 `0.0.0.0:8787` 或具体网关 IP，否则只能本机访问。
 - 控制台“本地代理 → 透明网关”会显示解析到的 IP、网卡/网段、TPROXY/DNS 端口、防火墙状态和错误；“转发日志”中来源为“网关”的记录就是透明流量，连接关闭后落一条明细；“流量记录”会按站点/客户端累计。实时曲线按秒更新，进行中的连接不会提前写入明细。
 
@@ -321,8 +321,9 @@ TUN 模式的特点：
 
 - mihomo 自己创建 TUN 接口，原 TCP/UDP/QUIC 全部进入内核；
 - 不再使用 `tproxy-port`、`mark`、`ip rule`、`table 100`，绕开 TPROXY assign；
-- 仍保留 DNS 重定向到 mihomo `1053` 和必要的源地址伪装；
+- 仍保留 DNS 重定向到 mihomo `1053`；源地址伪装只作用于主机自身出站流量，转发进 TUN 的客户端流量保留原始源地址，因此转发日志和流量记录能看到真实客户端 IP；
 - 支持 TCP、UDP、QUIC；
+- 转发日志会把同网段客户端解析为 IP + MAC + 主机名（MAC 来自本机邻居表，主机名来自本机 dnsmasq 租约或反向 DNS）；经下游路由器 NAT 的设备只能看到路由器地址，MAC 不可见；
 - 需要 `/dev/net/tun`、root 或 `CAP_NET_ADMIN`。
 
 Docker 必须加：

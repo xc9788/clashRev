@@ -1390,6 +1390,9 @@ details.advanced[open] summary { margin-bottom: 12px; }
 .proxy-log-filters input, .proxy-log-filters select { width: 100%; }
 .proxy-log-table td { white-space: nowrap; }
 .proxy-log-table td:nth-child(5) { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.client-device { display: flex; flex-direction: column; gap: 1px; line-height: 1.35; }
+.client-device small { max-width: 210px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 10px; }
+.device-tag { margin-left: 6px; padding: 1px 5px; font-size: 9px; }
 .proxy-history-panel { margin-top: 14px; }
 .panel-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .traffic-filters { grid-template-columns: minmax(220px, 1.3fr) minmax(140px, .7fr) minmax(130px, .5fr) auto; }

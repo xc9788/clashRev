@@ -17,6 +17,7 @@ import (
 	"clashrev/internal/builder"
 	"clashrev/internal/config"
 	"clashrev/internal/core"
+	"clashrev/internal/device"
 	"clashrev/internal/fetch"
 	"clashrev/internal/gateway"
 	"clashrev/internal/health"
@@ -72,6 +73,7 @@ type Service struct {
 	gwAuth       *gatewayAuth
 	traffic      *traffic.Store
 	netgate      *netgate.Manager
+	devices      *device.Resolver
 	transparent  transparentMonitor
 	coreKick     chan struct{}
 	gatewayMu    sync.RWMutex
@@ -110,7 +112,12 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 		healthLock:  make(chan struct{}, 1),
 		healthKick:  make(chan struct{}, 1),
 		transparent: newTransparentMonitor(),
-		now:         time.Now,
+		devices: device.New(device.Options{
+			Logger:     logger,
+			Probe:      device.ProbeUDP,
+			LookupAddr: device.ReverseLookup,
+		}),
+		now: time.Now,
 	}
 	if err := s.load(); err != nil {
 		return nil, err

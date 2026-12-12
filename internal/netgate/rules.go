@@ -14,6 +14,10 @@ type RuleConfig struct {
 	CIDR       string
 	TProxyPort int
 	DNSPort    int
+	// TUNDevice is the mihomo TUN interface name. Traffic routed into it must
+	// keep its original source address so the forwarding log and the traffic
+	// store can attribute connections to the real downstream client.
+	TUNDevice string
 }
 
 // privateDestinations are never transparently proxied: LAN-to-LAN traffic and
@@ -76,15 +80,24 @@ func RenderNFT(cfg RuleConfig) string {
 	return b.String()
 }
 
-// renderTUNNFT keeps only DNS redirection and source NAT. TCP/UDP/QUIC is
-// handled by mihomo's TUN interface, so no TPROXY rule or policy route is
-// installed.
+// renderTUNNFT keeps only DNS redirection and the source NAT that the host
+// still needs for its own outbound sockets. TCP/UDP/QUIC is handled by
+// mihomo's TUN interface, so no TPROXY rule or policy route is installed.
+//
+// Forwarded client traffic is deliberately NOT masqueraded: mihomo reads the
+// source address straight from the IP header, and masquerading it to the TUN
+// address (198.18.0.1) is what made every forwarding-log entry look like the
+// same client. Only packets that leave through a non-TUN interface (the
+// kernel's own outbound sockets when mihomo dials upstream) are translated.
 func renderTUNNFT(cfg RuleConfig) string {
 	iface := strings.TrimSpace(cfg.Interface)
 	if iface == "" {
 		iface = "lo"
 	}
-	ip := strings.TrimSpace(cfg.IP)
+	tun := strings.TrimSpace(cfg.TUNDevice)
+	if tun == "" {
+		tun = "clashrev0"
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "table ip clashrev {\n")
 	fmt.Fprintf(&b, "  chain dns_redirect {\n")
@@ -93,10 +106,10 @@ func renderTUNNFT(cfg RuleConfig) string {
 	fmt.Fprintf(&b, "  }\n")
 	fmt.Fprintf(&b, "  chain postrouting {\n")
 	fmt.Fprintf(&b, "    type nat hook postrouting priority srcnat; policy accept;\n")
-	fmt.Fprintf(&b, "    iifname %q ip daddr != { %s } masquerade\n", iface, privateDestinations)
-	if ip != "" {
-		fmt.Fprintf(&b, "    ip saddr %s ip daddr != { %s } masquerade\n", ip, privateDestinations)
-	}
+	// Skip the TUN device so downstream clients keep their real source
+	// address; everything else (host dials, forwarded traffic leaving via a
+	// physical NIC) is still translated.
+	fmt.Fprintf(&b, "    oifname != %q ip daddr != { %s } masquerade\n", tun, privateDestinations)
 	fmt.Fprintf(&b, "  }\n")
 	fmt.Fprintf(&b, "}\n")
 	return b.String()

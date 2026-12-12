@@ -74,12 +74,18 @@ type LogEntry struct {
 	Source     string    `json:"source,omitempty"`
 	User       string    `json:"user"`
 	Client     string    `json:"client"`
-	Target     string    `json:"target"`
-	Status     string    `json:"status"`
-	DurationMS int64     `json:"duration_ms"`
-	Up         int64     `json:"up"`
-	Down       int64     `json:"down"`
-	Error      string    `json:"error,omitempty"`
+	ClientMAC  string    `json:"client_mac,omitempty"`
+	ClientName string    `json:"client_name,omitempty"`
+	// ClientScope is "lan" when the client is on a directly attached network
+	// (MAC is observable), "wan" when it only reaches us through a router, and
+	// empty when the identity has not been resolved yet.
+	ClientScope string `json:"client_scope,omitempty"`
+	Target      string `json:"target"`
+	Status      string `json:"status"`
+	DurationMS  int64  `json:"duration_ms"`
+	Up          int64  `json:"up"`
+	Down        int64  `json:"down"`
+	Error       string `json:"error,omitempty"`
 }
 
 // LogFilter filters recent gateway logs.
