@@ -345,7 +345,12 @@ func (m *Manager) writeConfig(raw []byte) error {
 		"asn":     m.opts.GeoASNURL,
 	}
 	cfg["sniffer"] = map[string]any{"enable": false}
-	cfg["profile"] = map[string]any{"store-selected": false, "store-fake-ip": false}
+	// Selector choices are written to mihomo's cache.db and restored on the
+	// next start. ClashRev stops and restarts the kernel on every rebuild
+	// (subscription refresh, gateway change, upgrade, GEO update), and without
+	// this option each restart would silently reset the main selector back to
+	// the first member (🏠 本地网络), discarding the user's choice.
+	cfg["profile"] = map[string]any{"store-selected": true, "store-fake-ip": false}
 	delete(cfg, "authentication")
 	rendered, err := yaml.Marshal(cfg)
 	if err != nil {
