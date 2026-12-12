@@ -21,6 +21,35 @@ import (
 	"time"
 )
 
+// maxGatewayLogs bounds the in-memory forwarding log ring.
+const maxGatewayLogs = 1000
+
+// relayBufSize is the copy buffer used in each direction of a forwarded
+// connection. Buffers and handshake readers are pooled so a busy gateway does
+// not allocate ~96 KiB per connection and then hand it to the GC.
+const relayBufSize = 32 << 10
+
+var (
+	relayBufPool = sync.Pool{New: func() any {
+		buffer := make([]byte, relayBufSize)
+		return &buffer
+	}}
+	readerPool = sync.Pool{New: func() any {
+		return bufio.NewReaderSize(nil, relayBufSize)
+	}}
+)
+
+func acquireRelayBuf() []byte {
+	return *relayBufPool.Get().(*[]byte)
+}
+
+func releaseRelayBuf(buffer []byte) {
+	if cap(buffer) < relayBufSize {
+		return
+	}
+	relayBufPool.Put(&buffer)
+}
+
 // Authenticator is implemented by the service state. Authenticate returns the
 // canonical username used for usage accounting.
 type Authenticator interface {
@@ -132,7 +161,8 @@ type Server struct {
 	lastDown   int64
 
 	logMu     sync.Mutex
-	logs      []LogEntry
+	logs      []LogEntry // ring buffer; logNext is the oldest slot once full
+	logNext   int
 	nextLogID int64
 }
 
@@ -282,7 +312,12 @@ func (s *Server) handle(conn net.Conn) {
 	defer s.finishConnection(info)
 
 	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
-	reader := bufio.NewReaderSize(conn, 32<<10)
+	reader := readerPool.Get().(*bufio.Reader)
+	reader.Reset(conn)
+	defer func() {
+		reader.Reset(nil)
+		readerPool.Put(reader)
+	}()
 	first, err := reader.Peek(1)
 	if err != nil {
 		info.set("error", err.Error())
@@ -319,7 +354,8 @@ func (s *Server) rawForward(client net.Conn, reader *bufio.Reader, info *connInf
 	wg.Add(2)
 	copyDirection := func(dst net.Conn, src io.Reader, upload bool) {
 		defer wg.Done()
-		buf := make([]byte, 32<<10)
+		buf := acquireRelayBuf()
+		defer releaseRelayBuf(buf)
 		for {
 			n, err := src.Read(buf)
 			if n > 0 {
@@ -631,7 +667,8 @@ func (s *Server) relay(client net.Conn, clientReader *bufio.Reader, upstream net
 	done := make(chan struct{}, 2)
 	copyDirection := func(dst net.Conn, src io.Reader, upload bool) {
 		defer func() { done <- result{} }()
-		buf := make([]byte, 32<<10)
+		buf := acquireRelayBuf()
+		defer releaseRelayBuf(buf)
 		for {
 			n, err := src.Read(buf)
 			if n > 0 {
@@ -701,9 +738,11 @@ func (s *Server) finishConnection(info *connInfo) {
 		Down:       info.down.Load(),
 		Error:      errText,
 	}
-	s.logs = append(s.logs, entry)
-	if len(s.logs) > 1000 {
-		s.logs = append([]LogEntry(nil), s.logs[len(s.logs)-1000:]...)
+	if len(s.logs) < maxGatewayLogs {
+		s.logs = append(s.logs, entry)
+	} else {
+		s.logs[s.logNext] = entry
+		s.logNext = (s.logNext + 1) % maxGatewayLogs
 	}
 	s.logMu.Unlock()
 	s.emitLog(entry)
@@ -780,11 +819,19 @@ func (s *Server) Logs(filter LogFilter) []LogEntry {
 	user := strings.TrimSpace(filter.User)
 	status := strings.TrimSpace(filter.Status)
 	s.logMu.Lock()
-	logs := append([]LogEntry(nil), s.logs...)
+	snapshot := append([]LogEntry(nil), s.logs...)
+	next := s.logNext
 	s.logMu.Unlock()
+	full := len(snapshot) == maxGatewayLogs
 	out := make([]LogEntry, 0, limit)
-	for i := len(logs) - 1; i >= 0 && len(out) < limit; i-- {
-		entry := logs[i]
+	for i := 0; i < len(snapshot) && len(out) < limit; i++ {
+		var index int
+		if full {
+			index = (next - 1 - i + maxGatewayLogs) % maxGatewayLogs
+		} else {
+			index = len(snapshot) - 1 - i
+		}
+		entry := snapshot[index]
 		if user != "" && entry.User != user {
 			continue
 		}
@@ -806,6 +853,7 @@ func (s *Server) Logs(filter LogFilter) []LogEntry {
 func (s *Server) ClearLogs() {
 	s.logMu.Lock()
 	s.logs = nil
+	s.logNext = 0
 	s.logMu.Unlock()
 }
 

@@ -81,9 +81,6 @@ type Service struct {
 	proxyMu      sync.Mutex
 	startCtx     context.Context
 
-	usageDirty    bool
-	lastUsageSave time.Time
-
 	sourceLocks sync.Map // source id -> *sync.Mutex
 	refreshSem  chan struct{}
 	healthLock  chan struct{}
@@ -197,7 +194,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 			Firewall:   s.cfg.GatewayFirewall,
 			TUNDevice:  s.cfg.GatewayTUNDevice,
 		}, logger)
-		s.gwAuth = &gatewayAuth{svc: s}
+		s.gwAuth = &gatewayAuth{svc: s, kick: make(chan struct{}, 1)}
 		s.gateway = gateway.New(gateway.Options{
 			ListenAddr:   proxyListenAddr(s.cfg),
 			UpstreamAddr: fmt.Sprintf("127.0.0.1:%d", s.cfg.CoreInternalPort),
@@ -315,6 +312,9 @@ func (s *Service) Start(ctx context.Context) {
 	s.startOnce.Do(func() {
 		go s.schedulerLoop(ctx)
 		go s.healthLoop(ctx)
+		if s.gwAuth != nil {
+			go s.usageLoop(ctx)
+		}
 		s.gatewayMu.Lock()
 		s.startCtx = ctx
 		gatewayServer := s.gateway
@@ -358,11 +358,7 @@ func (s *Service) Close() {
 			s.log.Warn("关闭流量记录失败", "error", err)
 		}
 	}
-	s.mu.Lock()
-	if s.usageDirty {
-		s.persistLocked()
-	}
-	s.mu.Unlock()
+	s.flushUsage(true)
 }
 
 func proxyListenAddr(cfg config.Config) string {
