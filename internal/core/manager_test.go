@@ -91,6 +91,13 @@ rules:
 	if cfg["mode"] != "direct" {
 		t.Fatalf("mode = %v", cfg["mode"])
 	}
+	profile, _ := cfg["profile"].(map[string]any)
+	if profile["store-selected"] != true {
+		t.Fatalf("store-selected = %v, want true so selector choices survive kernel restarts", profile["store-selected"])
+	}
+	if profile["store-fake-ip"] != false {
+		t.Fatalf("store-fake-ip = %v, want false", profile["store-fake-ip"])
+	}
 	if _, exists := cfg["authentication"]; exists {
 		t.Fatal("gateway handles authentication; kernel must not keep static auth")
 	}
