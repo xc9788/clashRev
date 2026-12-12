@@ -119,31 +119,38 @@ func TestRenderTUNNFTDefaultsDeviceName(t *testing.T) {
 	}
 }
 
-func TestRenderNFTAddsIPv6GuardWhenRequested(t *testing.T) {
-	script := RenderNFT(RuleConfig{Interface: "eth0", IP: "172.16.8.240", BlockIPv6: true})
+func TestRenderIPv6Guard(t *testing.T) {
+	script := RenderIPv6Guard(RuleConfig{Interface: "eth0", BlockIPv6: true})
 	for _, want := range []string{
 		"table ip6 clashrev",
 		`iifname "eth0" ip6 daddr { fe80::/10, ff00::/8 } return`,
 		`iifname "eth0" drop`,
-		"table ip clashrev",
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("script missing %q:\n%s", want, script)
 		}
 	}
-}
-
-func TestRenderNFTSkipsIPv6GuardByDefault(t *testing.T) {
-	script := RenderNFT(RuleConfig{Interface: "eth0", IP: "172.16.8.240"})
-	if strings.Contains(script, "table ip6") {
-		t.Fatalf("IPv6 guard must be opt-in:\n%s", script)
+	if strings.Contains(script, "table ip clashrev") {
+		t.Fatalf("IPv6 guard must be a standalone script so it can fail independently:\n%s", script)
 	}
 }
 
-func TestRenderTUNNFTAddsIPv6Guard(t *testing.T) {
-	script := RenderNFT(RuleConfig{Mode: "tun", Interface: "eth0", BlockIPv6: true})
-	if !strings.Contains(script, "table ip6 clashrev") {
-		t.Fatalf("TUN mode should also emit the IPv6 guard:\n%s", script)
+func TestRenderNFTNeverIncludesIPv6Guard(t *testing.T) {
+	// The IPv4 script is installed in its own transaction; folding the ip6 table
+	// into it would let an unsupported ip6 family roll back the whole gateway.
+	for _, cfg := range []RuleConfig{
+		{Interface: "eth0", IP: "172.16.8.240", BlockIPv6: true},
+		{Mode: "tun", Interface: "eth0", BlockIPv6: true},
+	} {
+		if script := RenderNFT(cfg); strings.Contains(script, "table ip6") {
+			t.Fatalf("RenderNFT must not embed the IPv6 guard:\n%s", script)
+		}
+	}
+}
+
+func TestRenderIPv6GuardDisabled(t *testing.T) {
+	if script := RenderIPv6Guard(RuleConfig{Interface: "eth0"}); script != "" {
+		t.Fatalf("IPv6 guard must be opt-in:\n%s", script)
 	}
 }
 

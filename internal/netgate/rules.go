@@ -18,11 +18,9 @@ type RuleConfig struct {
 	// keep its original source address so the forwarding log and the traffic
 	// store can attribute connections to the real downstream client.
 	TUNDevice string
-	// BlockIPv6 drops forwarded IPv6 from the entry interface. ClashRev only
-	// takes over IPv4, so a LAN that still advertises IPv6 would send domestic
-	// AAAA-capable sites (Bilibili, Taobao, Douyin, ...) straight past the
-	// gateway. Dropping IPv6 forwarding forces clients back to IPv4, where the
-	// gateway can see and proxy them.
+	// BlockIPv6 is consumed by RenderIPv6Guard, which the manager installs as a
+	// separate transaction: a kernel/netns without the ip6 family must not roll
+	// back the IPv4 redirect rules that make the gateway work.
 	BlockIPv6 bool
 }
 
@@ -50,7 +48,7 @@ func RenderNFT(cfg RuleConfig) string {
 		cfg.DNSPort = 1053
 	}
 	if strings.EqualFold(strings.TrimSpace(cfg.Mode), "tun") {
-		return renderTUNNFT(cfg) + renderIPv6Guard(cfg)
+		return renderTUNNFT(cfg)
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "table ip clashrev {\n")
@@ -83,7 +81,7 @@ func RenderNFT(cfg RuleConfig) string {
 	}
 	fmt.Fprintf(&b, "  }\n")
 	fmt.Fprintf(&b, "}\n")
-	return b.String() + renderIPv6Guard(cfg)
+	return b.String()
 }
 
 // renderTUNNFT keeps only DNS redirection and the source NAT that the host
@@ -121,11 +119,15 @@ func renderTUNNFT(cfg RuleConfig) string {
 	return b.String()
 }
 
-// renderIPv6Guard drops forwarded IPv6 traffic from the LAN interface when the
+// RenderIPv6Guard drops forwarded IPv6 traffic from the LAN interface when the
 // operator asked ClashRev to force clients onto the IPv4 transparent proxy.
 // Link-local and multicast destinations return early so neighbour discovery and
 // LAN management keep working; only routed (global/ULA) traffic is dropped.
-func renderIPv6Guard(cfg RuleConfig) string {
+//
+// It is a standalone nftables script so the manager can install it in its own
+// transaction and treat an unsupported ip6 family as a warning instead of
+// failing the whole gateway.
+func RenderIPv6Guard(cfg RuleConfig) string {
 	if !cfg.BlockIPv6 {
 		return ""
 	}

@@ -308,11 +308,11 @@ func (m *Manager) startLocked(ctx context.Context) error {
 				TProxyPort: m.opts.TProxyPort,
 				DNSPort:    m.opts.DNSPort,
 				TUNDevice:  m.opts.TUNDevice,
-				BlockIPv6:  m.opts.IPv6Block,
 			}), "-f", "-"); err != nil {
 				m.restoreForwarding()
 				return fmt.Errorf("安装 TUN 模式 nftables 规则失败: %w", err)
 			}
+			m.installIPv6Guard(ctx, nft, iface)
 		}
 		return nil
 	}
@@ -326,17 +326,31 @@ func (m *Manager) startLocked(ctx context.Context) error {
 		CIDR:       cidr,
 		TProxyPort: m.opts.TProxyPort,
 		DNSPort:    m.opts.DNSPort,
-		BlockIPv6:  m.opts.IPv6Block,
 	}), "-f", "-"); err != nil {
 		m.restoreForwarding()
 		return fmt.Errorf("安装 nftables 规则失败: %w", err)
 	}
+	m.installIPv6Guard(ctx, nft, iface)
 	if err := applyPolicyRouting(ctx, ipCmd); err != nil {
 		m.cleanupLocked(context.Background(), nft, ipCmd)
 		return fmt.Errorf("配置策略路由失败: %w", err)
 	}
 	m.log.Debug("网关规则已安装", "nft", nft, "ip", ipCmd)
 	return nil
+}
+
+// installIPv6Guard is best-effort. An unsupported ip6 family must not roll back
+// the IPv4 redirect rules, so a failure downgrades status.IPv6Block to false
+// (the console keeps warning that IPv6 still bypasses the gateway) and is only
+// logged.
+func (m *Manager) installIPv6Guard(ctx context.Context, nft, iface string) {
+	if !m.opts.IPv6Block {
+		return
+	}
+	if _, err := runInput(ctx, nft, RenderIPv6Guard(RuleConfig{Interface: iface, BlockIPv6: true}), "-f", "-"); err != nil {
+		m.status.IPv6Block = false
+		m.log.Warn("IPv6 阻断规则安装失败，已保留 IPv4 转发规则", "interface", iface, "error", err)
+	}
 }
 
 // Stop removes the rules installed by Start and restores ip_forward.
