@@ -164,7 +164,7 @@ candidate{ fingerprint, proxy map }
 mihomo 侧在网关模式下改为：`allow-lan=true`、`bind-address=0.0.0.0`，并用 `listeners` 把内部 mixed 端口固定到 `127.0.0.1:18786`；`dns` 监听 `0.0.0.0:1053`，使用 fake-ip。
 
 - `mode=tproxy`：设置 `tproxy-port=18785`，由 nftables TPROXY + `fwmark`/`table 100` 接管 TCP/UDP；
-- `mode=tun`：设置 `tun.enable=true`、`stack`、`device`、`auto-route`、`auto-detect-interface`，`tproxy-port=0`，由 mihomo TUN 接管 TCP/UDP/QUIC；nftables 只保留 DNS 重定向与源地址伪装，不再安装 TPROXY 和策略路由。
+- `mode=tun`：设置 `tun.enable=true`、`stack`、`device`、`auto-route`、`auto-detect-interface`，`tproxy-port=0`，由 mihomo TUN 接管 TCP/UDP/QUIC；nftables 只保留 DNS 重定向与主机自身出站的源地址伪装（`oifname != <tun>`），转发进 TUN 的客户端流量不做 NAT，mihomo 因此能拿到真实源 IP；不再安装 TPROXY 和策略路由。
 
 网关关闭时保持原来的 `mixed-port=18786` + 回环绑定。
 

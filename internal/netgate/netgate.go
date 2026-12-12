@@ -280,7 +280,9 @@ func (m *Manager) startLocked(ctx context.Context) error {
 
 	if m.opts.Mode == "tun" {
 		// TUN handles TCP/UDP/QUIC itself via auto-route. We only keep DNS
-		// redirection and masquerading; no TPROXY mark/policy route is needed.
+		// redirection and the source NAT for the host's own upstream dials;
+		// forwarded client traffic keeps its real source address. No TPROXY
+		// mark/policy route is needed.
 		_, _ = run(ctx, ipCmd, "-4", "rule", "del", "pref", "1000")
 		_, _ = run(ctx, ipCmd, "-4", "route", "flush", "table", "100")
 		_, _ = run(ctx, nft, "delete", "table", "ip", "clashrev")
@@ -291,6 +293,7 @@ func (m *Manager) startLocked(ctx context.Context) error {
 				IP:         ip,
 				TProxyPort: m.opts.TProxyPort,
 				DNSPort:    m.opts.DNSPort,
+				TUNDevice:  m.opts.TUNDevice,
 			}), "-f", "-"); err != nil {
 				m.restoreForwarding()
 				return fmt.Errorf("安装 TUN 模式 nftables 规则失败: %w", err)

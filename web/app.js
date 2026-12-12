@@ -1027,7 +1027,7 @@
                   <option value="nftables" ${firewall !== "off" ? "selected" : ""}>nftables（默认放行）</option>
                   <option value="off" ${firewall === "off" ? "selected" : ""}>关闭（自行配置 TPROXY）</option>
                 </select>
-                <small>默认只做重定向和源地址伪装，不安装限制性规则。</small>
+                <small>默认只做重定向和主机自身出站的源地址伪装，不安装限制性规则。</small>
               </label>
             </div>
             <div class="panel-actions">
@@ -1041,7 +1041,7 @@
             <p><b>3.</b> 下游路由器对客户端做 NAT 时不同网段也可用；不做 NAT 且不同网段时，需要主机有回程路由。</p>
             <p><b>4.</b> 在“转发日志”里按来源“网关”筛选查看透明连接；“流量记录”会按站点和客户端汇总。</p>
           </div>
-          <div class="form-note">默认不限制局域网访问：nftables 只做 TPROXY、DNS 重定向和必要的源地址伪装，所有链策略为 accept。环境变量 <code>CLASHREV_GATEWAY_*</code> 只作为首次默认值，控制台保存后以持久化设置为准。</div>
+          <div class="form-note">默认不限制局域网访问：nftables 只做 TPROXY、DNS 重定向和主机自身出站的源地址伪装；TUN 模式不伪装下游客户端，转发日志可看到真实客户端 IP。所有链策略为 accept。环境变量 <code>CLASHREV_GATEWAY_*</code> 只作为首次默认值，控制台保存后以持久化设置为准。</div>
         </div>
       </section>`;
   }

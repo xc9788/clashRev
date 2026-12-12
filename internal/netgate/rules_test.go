@@ -79,6 +79,7 @@ func TestFirewallOffDoesNotRequirePrivileges(t *testing.T) {
 func TestRenderTUNNFTSkipsTPROXY(t *testing.T) {
 	script := RenderNFT(RuleConfig{
 		Mode: "tun", Interface: "eth0", IP: "172.16.8.240", DNSPort: 1053,
+		TUNDevice: "clashrev0",
 	})
 	if strings.Contains(script, "tproxy") {
 		t.Fatalf("TUN mode must not install tproxy rules:\n%s", script)
@@ -87,5 +88,32 @@ func TestRenderTUNNFTSkipsTPROXY(t *testing.T) {
 		if !strings.Contains(script, want) {
 			t.Fatalf("TUN script missing %q:\n%s", want, script)
 		}
+	}
+}
+
+// Forwarded client traffic enters the TUN device, so masquerading it would
+// rewrite every source address to the TUN address (198.18.0.1) and make the
+// forwarding log useless. Only non-TUN egress may be translated.
+func TestRenderTUNNFTPreservesClientSource(t *testing.T) {
+	script := RenderNFT(RuleConfig{
+		Mode: "tun", Interface: "eth0", IP: "172.16.8.240", DNSPort: 1053,
+		TUNDevice: "clashrev0",
+	})
+	if !strings.Contains(script, `oifname != "clashrev0" ip daddr != {`) {
+		t.Fatalf("TUN postrouting must skip the TUN device:\n%s", script)
+	}
+	if strings.Contains(script, `iifname "eth0" ip daddr != {`) {
+		t.Fatalf("TUN mode must not masquerade forwarded traffic by ingress interface:\n%s", script)
+	}
+	// The host still needs NAT when it dials upstream itself.
+	if strings.Contains(script, "ip saddr 172.16.8.240") {
+		t.Fatalf("host source rule is covered by the oifname rule and must not be duplicated:\n%s", script)
+	}
+}
+
+func TestRenderTUNNFTDefaultsDeviceName(t *testing.T) {
+	script := RenderNFT(RuleConfig{Mode: "tun", Interface: "eth0", DNSPort: 1053})
+	if !strings.Contains(script, `oifname != "clashrev0"`) {
+		t.Fatalf("empty TUN device should default to clashrev0:\n%s", script)
 	}
 }
