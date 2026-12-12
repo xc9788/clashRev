@@ -2,6 +2,8 @@ package fetch
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -191,5 +193,65 @@ func TestCrossHostRedirectStripsCustomHeaders(t *testing.T) {
 	}
 	if leaked != "|" {
 		t.Fatalf("custom headers leaked across hosts: %q", leaked)
+	}
+}
+
+func TestUpstreamErrorIncludesStatusAndSanitizedBody(t *testing.T) {
+	const token = "supersecret-token-value"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprintf(w, `<html><head><style>body{color:red}</style></head><body>`+
+			`<h1>403 禁止访问</h1><p>抱歉，您的访问被拒绝了。</p>`+
+			`<p>url=%s</p><script>alert(1)</script></body></html>`, "http://"+r.Host+r.URL.RequestURI())
+	}))
+	defer server.Close()
+
+	client := New(3*time.Second, 1<<20, "test")
+	requestURL := server.URL + "/sub?token=" + token
+	_, err := client.Fetch(context.Background(), requestURL, nil, "", "")
+	if err == nil {
+		t.Fatal("expected an upstream error")
+	}
+	var upstream *UpstreamError
+	if !errors.As(err, &upstream) {
+		t.Fatalf("error type = %T, want *UpstreamError", err)
+	}
+	if upstream.Status != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", upstream.Status)
+	}
+	if !strings.Contains(upstream.Body, "禁止访问") || !strings.Contains(upstream.Body, "访问被拒绝") {
+		t.Fatalf("body excerpt missing upstream text: %q", upstream.Body)
+	}
+	if strings.Contains(upstream.Body, "alert(1)") || strings.Contains(upstream.Body, "color:red") {
+		t.Fatalf("script/style not stripped: %q", upstream.Body)
+	}
+	if !strings.Contains(err.Error(), "HTTP 403") {
+		t.Fatalf("error should carry the upstream status: %v", err)
+	}
+	if strings.Contains(err.Error(), token) || strings.Contains(upstream.Body, token) {
+		t.Fatalf("token leaked into upstream error: %v", err)
+	}
+}
+
+func TestUpstreamErrorOmitsBinaryBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte{0x00, 0x01, 0x02, 0xff})
+	}))
+	defer server.Close()
+
+	client := New(3*time.Second, 1<<20, "test")
+	_, err := client.Fetch(context.Background(), server.URL+"/sub", nil, "", "")
+	var upstream *UpstreamError
+	if !errors.As(err, &upstream) {
+		t.Fatalf("error type = %T, want *UpstreamError", err)
+	}
+	if upstream.Status != http.StatusBadGateway || upstream.Body != "" {
+		t.Fatalf("unexpected upstream error: %#v", upstream)
+	}
+	if !strings.Contains(err.Error(), "HTTP 502") {
+		t.Fatalf("error = %v", err)
 	}
 }
