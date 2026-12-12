@@ -22,6 +22,7 @@ import (
 	"unicode"
 
 	"clashrev/internal/config"
+	"clashrev/internal/fetch"
 	"clashrev/internal/gateway"
 	"clashrev/internal/model"
 	"clashrev/internal/service"
@@ -922,6 +923,7 @@ func (r *statusRecorder) Flush() {
 func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (s *Server) writeServiceError(w http.ResponseWriter, err error) {
+	var upstream *fetch.UpstreamError
 	switch {
 	case errors.Is(err, service.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid", err.Error())
@@ -931,6 +933,16 @@ func (s *Server) writeServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		writeError(w, http.StatusGatewayTimeout, "timeout", "操作超时，请稍后重试")
+	case errors.As(err, &upstream):
+		// The provider answered with a non-2xx status: report its status and
+		// sanitized body verbatim instead of a misleading "internal error".
+		s.log.Warn("上游返回错误", "status", upstream.Status, "error", upstream.Error())
+		writeError(w, http.StatusBadGateway, "upstream_error", upstream.Error())
+	case errors.Is(err, service.ErrUpstream):
+		// Transport, timeout or parsing failures caused by the provider. The
+		// service wrapper keeps the original message.
+		s.log.Warn("上游错误", "error", err)
+		writeError(w, http.StatusBadGateway, "upstream_error", err.Error())
 	default:
 		s.log.Error("API 失败", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal", "服务器内部错误")

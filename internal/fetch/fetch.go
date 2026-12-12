@@ -3,16 +3,20 @@
 package fetch
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"clashrev/internal/model"
 )
@@ -28,6 +32,24 @@ type Result struct {
 	UserInfo     *model.SubscriptionUserInfo
 	UpdateHours  int
 	ExpiresAt    *time.Time
+}
+
+// UpstreamError reports a non-2xx response from the subscription provider. It
+// keeps the provider's status code and a bounded, sanitized excerpt of the
+// response body so the console and API can show what the provider actually
+// returned instead of a generic "internal error". Credentials that the
+// provider may have reflected back are redacted before the excerpt is stored.
+type UpstreamError struct {
+	Status      int
+	ContentType string
+	Body        string
+}
+
+func (e *UpstreamError) Error() string {
+	if strings.TrimSpace(e.Body) == "" {
+		return fmt.Sprintf("上游返回 HTTP %d", e.Status)
+	}
+	return fmt.Sprintf("上游返回 HTTP %d：%s", e.Status, e.Body)
 }
 
 // Client is a subscription HTTP client.
@@ -154,12 +176,10 @@ func (c *Client) FetchWithProxy(ctx context.Context, rawURL string, headers map[
 		return result, nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		// Never echo an arbitrary upstream body: some providers reflect the
-		// token-bearing subscription URL in their error pages.
-		if resp.StatusCode == http.StatusForbidden {
-			return nil, errors.New("上游返回 HTTP 403：机场可能按 User-Agent 限制订阅格式，请在“高级 → 自定义请求头”中尝试 mihomo/1.18.0 或 clash-verge/v2.2.3")
-		}
-		return nil, fmt.Errorf("上游返回 HTTP %d", resp.StatusCode)
+		// Surface the provider's status and reason to the caller. The body is
+		// bounded and sanitized first: providers sometimes reflect the
+		// token-bearing request URL in their error page.
+		return nil, newUpstreamError(resp, u)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, c.maxBytes+1))
@@ -261,6 +281,132 @@ func parseUpdateInterval(header http.Header) int {
 func isForbiddenHeader(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
 	case "host", "content-length", "transfer-encoding", "connection", "proxy-connection", "upgrade":
+		return true
+	}
+	return false
+}
+
+const (
+	// upstreamErrorReadLimit bounds how much of an error page is inspected.
+	upstreamErrorReadLimit = 8 << 10
+	// upstreamErrorTextLimit bounds the excerpt kept in UpstreamError.Body.
+	upstreamErrorTextLimit = 400
+)
+
+func newUpstreamError(resp *http.Response, target *url.URL) *UpstreamError {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, upstreamErrorReadLimit))
+	contentType := resp.Header.Get("Content-Type")
+	upstream := &UpstreamError{Status: resp.StatusCode, ContentType: contentType}
+	if !isTextResponse(contentType, raw) {
+		return upstream
+	}
+	text := strings.TrimSpace(string(raw))
+	if strings.Contains(strings.ToLower(contentType), "html") || looksLikeHTMLResponse(raw) {
+		text = htmlToText(text)
+	}
+	text = collapseWhitespace(text)
+	text = redactUpstreamSecrets(text, target)
+	if runes := []rune(text); len(runes) > upstreamErrorTextLimit {
+		text = string(runes[:upstreamErrorTextLimit]) + "…"
+	}
+	upstream.Body = text
+	return upstream
+}
+
+// isTextResponse keeps binary bodies out of user-visible messages. An empty
+// Content-Type is treated as text only when the bytes are valid UTF-8 without
+// NULs, which covers providers that omit the header.
+func isTextResponse(contentType string, raw []byte) bool {
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	if strings.HasPrefix(ct, "text/") ||
+		strings.Contains(ct, "json") ||
+		strings.Contains(ct, "xml") ||
+		strings.Contains(ct, "yaml") ||
+		strings.Contains(ct, "x-www-form-urlencoded") {
+		return true
+	}
+	if ct != "" {
+		return false
+	}
+	return utf8.Valid(raw) && !bytes.ContainsRune(raw, 0)
+}
+
+func looksLikeHTMLResponse(raw []byte) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 512 {
+		trimmed = trimmed[:512]
+	}
+	lower := strings.ToLower(string(trimmed))
+	return strings.HasPrefix(lower, "<!doctype html") ||
+		strings.HasPrefix(lower, "<html") ||
+		strings.Contains(lower, "<head") ||
+		strings.Contains(lower, "<body")
+}
+
+var (
+	reHTMLScript   = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script\s*>`)
+	reHTMLStyle    = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style\s*>`)
+	reHTMLNoScript = regexp.MustCompile(`(?is)<noscript\b[^>]*>.*?</noscript\s*>`)
+	reHTMLComment  = regexp.MustCompile(`(?s)<!--.*?-->`)
+	reHTMLTag      = regexp.MustCompile(`(?s)<[^>]*>`)
+)
+
+// htmlToText reduces an upstream error page to readable text so the console
+// does not render raw markup or inline scripts.
+func htmlToText(raw string) string {
+	raw = reHTMLScript.ReplaceAllString(raw, " ")
+	raw = reHTMLStyle.ReplaceAllString(raw, " ")
+	raw = reHTMLNoScript.ReplaceAllString(raw, " ")
+	raw = reHTMLComment.ReplaceAllString(raw, " ")
+	raw = reHTMLTag.ReplaceAllString(raw, " ")
+	return html.UnescapeString(raw)
+}
+
+func collapseWhitespace(text string) string {
+	return strings.Join(strings.Fields(text), " ")
+}
+
+var (
+	reSecretQuery   = regexp.MustCompile(`(?i)\b(token2?|access_token|api_?key|password|passwd|secret|signature|sig)=([^&\s"'<>]+)`)
+	reSecretEncoded = regexp.MustCompile(`(?i)\b(token2?|access_token|api_?key|password|passwd|secret|signature|sig)%3D([^&\s"'<>]+)`)
+)
+
+// redactUpstreamSecrets removes the request URL and its credentials from an
+// upstream body before it becomes a user-visible error message.
+func redactUpstreamSecrets(text string, target *url.URL) string {
+	if text == "" || target == nil {
+		return text
+	}
+	redacted := *target
+	redacted.User = nil
+	if redacted.RawQuery != "" {
+		redacted.RawQuery = "***"
+	}
+	text = strings.ReplaceAll(text, target.String(), redacted.String())
+	if uri := target.RequestURI(); uri != "" && uri != target.String() {
+		text = strings.ReplaceAll(text, uri, redacted.RequestURI())
+	}
+	for key, values := range target.Query() {
+		if !sensitiveQueryKey(key) {
+			continue
+		}
+		for _, value := range values {
+			if len(value) < 4 {
+				continue
+			}
+			text = strings.ReplaceAll(text, value, "***")
+			text = strings.ReplaceAll(text, url.QueryEscape(value), "***")
+		}
+	}
+	text = reSecretQuery.ReplaceAllString(text, `${1}=***`)
+	text = reSecretEncoded.ReplaceAllString(text, `${1}%3D***`)
+	return text
+}
+
+func sensitiveQueryKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "token", "token2", "access_token", "api_key", "apikey", "key",
+		"password", "passwd", "secret", "signature", "sig":
 		return true
 	}
 	return false

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"clashrev/internal/config"
+	"clashrev/internal/fetch"
 	"clashrev/internal/model"
 	"clashrev/internal/service"
 	"clashrev/internal/store"
@@ -530,4 +531,116 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func TestWriteServiceErrorReportsUpstreamStatusAndBody(t *testing.T) {
+	server := &Server{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	recorder := httptest.NewRecorder()
+	server.writeServiceError(recorder, &fetch.UpstreamError{
+		Status:      http.StatusForbidden,
+		ContentType: "text/html",
+		Body:        "403 禁止访问 抱歉，您的访问被拒绝了。",
+	})
+	if recorder.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", recorder.Code)
+	}
+	var payload struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if payload.Error.Code != "upstream_error" {
+		t.Fatalf("code = %q", payload.Error.Code)
+	}
+	if !strings.Contains(payload.Error.Message, "HTTP 403") || !strings.Contains(payload.Error.Message, "禁止访问") {
+		t.Fatalf("message = %q", payload.Error.Message)
+	}
+	if strings.Contains(payload.Error.Message, "服务器内部错误") {
+		t.Fatalf("upstream failure was reported as internal error: %q", payload.Error.Message)
+	}
+}
+
+func TestRefreshEndpointReturnsUpstreamStatusAndBody(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, "<html><body><h1>403 禁止访问</h1><p>抱歉，您的访问被拒绝了。</p><p>使用了代理或VPN</p><script>alert(1)</script></body></html>")
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	cfg := config.Config{
+		Addr: "127.0.0.1:0", DataDir: dir, AdminToken: "top-secret", UserAgent: "test",
+		FetchTimeout: 3 * time.Second, ProbeTimeout: 400 * time.Millisecond, ProbeConcurrency: 4,
+		ProbeTTL: time.Minute, ProbeWait: 3 * time.Second, HealthInterval: time.Minute,
+		SchedulerInterval: 15 * time.Second, MaxBodyBytes: 2 << 20, Timezone: "Local",
+		Location: time.Local, ShutdownTimeout: time.Second, OnDemandTimeout: 2 * time.Second,
+	}
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := service.New(cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := New(cfg, svc, slog.New(slog.NewTextHandler(io.Discard, nil)), web.FS).Handler()
+	httpServer := httptest.NewServer(handler)
+	defer httpServer.Close()
+
+	payload := fmt.Sprintf(`{"name":"blocked","url":%q,"refresh_policy":"manual"}`, upstream.URL)
+	request, _ := http.NewRequest(http.MethodPost, httpServer.URL+"/api/sources", strings.NewReader(payload))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer top-secret")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("create status=%d body=%s", response.StatusCode, body)
+	}
+	var created struct {
+		Source struct {
+			ID string `json:"id"`
+		} `json:"source"`
+	}
+	_ = json.NewDecoder(response.Body).Decode(&created)
+	response.Body.Close()
+
+	request, _ = http.NewRequest(http.MethodPost, httpServer.URL+"/api/sources/"+created.Source.ID+"/refresh", nil)
+	request.Header.Set("Authorization", "Bearer top-secret")
+	response, err = http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusBadGateway {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("refresh status=%d body=%s", response.StatusCode, body)
+	}
+	var failure struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&failure); err != nil {
+		t.Fatal(err)
+	}
+	if failure.Error.Code != "upstream_error" {
+		t.Fatalf("code = %q", failure.Error.Code)
+	}
+	for _, want := range []string{"HTTP 403", "禁止访问", "使用了代理或VPN"} {
+		if !strings.Contains(failure.Error.Message, want) {
+			t.Fatalf("message %q missing %q", failure.Error.Message, want)
+		}
+	}
+	if strings.Contains(failure.Error.Message, "alert(1)") || strings.Contains(failure.Error.Message, "<html") {
+		t.Fatalf("message leaked markup: %q", failure.Error.Message)
+	}
 }

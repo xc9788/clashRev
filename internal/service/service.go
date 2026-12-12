@@ -31,7 +31,28 @@ var (
 	ErrNotFound = errors.New("not found")
 	ErrConflict = errors.New("conflict")
 	ErrInvalid  = errors.New("invalid")
+	// ErrUpstream marks failures caused by the subscription provider: an HTTP
+	// error status, a transport failure or a body that is not a valid Clash
+	// document. The API reports these as 502 with the provider's message
+	// instead of a misleading "internal error".
+	ErrUpstream = errors.New("upstream error")
 )
+
+// upstreamFailure keeps the provider's original message while also matching
+// ErrUpstream, so callers can classify the failure without losing detail.
+type upstreamFailure struct{ err error }
+
+func (e *upstreamFailure) Error() string { return e.err.Error() }
+func (e *upstreamFailure) Unwrap() []error {
+	return []error{ErrUpstream, e.err}
+}
+
+func wrapUpstream(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &upstreamFailure{err: err}
+}
 
 // Error is an API-safe domain error.
 type Error struct {
@@ -1072,8 +1093,9 @@ func maxInt(a, b int) int {
 
 func trimMessage(s string) string {
 	s = strings.TrimSpace(s)
-	if len(s) > 300 {
-		return s[:300] + "…"
+	const limit = 300
+	if runes := []rune(s); len(runes) > limit {
+		return string(runes[:limit]) + "…"
 	}
 	return s
 }

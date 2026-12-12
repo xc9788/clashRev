@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"clashrev/internal/config"
+	"clashrev/internal/fetch"
 	"clashrev/internal/health"
 	"clashrev/internal/model"
 	"clashrev/internal/store"
@@ -1276,5 +1277,23 @@ func TestCheckFilterStreamEmitsProgressAndPersists(t *testing.T) {
 	env.svc.mu.RUnlock()
 	if !record.Alive || record.LatencyMS <= 0 {
 		t.Fatalf("health=%#v", record)
+	}
+}
+
+func TestWrapUpstreamKeepsProviderDetail(t *testing.T) {
+	cause := &fetch.UpstreamError{Status: http.StatusForbidden, Body: "403 禁止访问"}
+	err := wrapUpstream(cause)
+	if !errors.Is(err, ErrUpstream) {
+		t.Fatalf("wrapped error does not match ErrUpstream: %v", err)
+	}
+	if err.Error() != cause.Error() {
+		t.Fatalf("message = %q, want %q", err.Error(), cause.Error())
+	}
+	var upstream *fetch.UpstreamError
+	if !errors.As(err, &upstream) || upstream.Status != http.StatusForbidden {
+		t.Fatalf("provider detail lost: %#v", upstream)
+	}
+	if !strings.Contains(err.Error(), "HTTP 403") || !strings.Contains(err.Error(), "禁止访问") {
+		t.Fatalf("provider status/body missing from message: %q", err.Error())
 	}
 }

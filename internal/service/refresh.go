@@ -38,7 +38,7 @@ func (s *Service) RefreshSource(ctx context.Context, id string, force bool) (mod
 		if ctx.Err() != nil {
 			return source, ctx.Err()
 		}
-		return s.recordFailure(id, fetchErr)
+		return s.recordFailure(id, wrapUpstream(fetchErr))
 	}
 
 	if result.NotModified {
@@ -47,7 +47,7 @@ func (s *Service) RefreshSource(ctx context.Context, id string, force bool) (mod
 
 	parsed, err := parser.Parse(result.Body)
 	if err != nil {
-		return s.recordFailure(id, err)
+		return s.recordFailure(id, wrapUpstream(err))
 	}
 
 	fetchedAt := s.now()
