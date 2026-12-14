@@ -605,6 +605,15 @@ type GroupSummary struct {
 	Dimension string   `json:"dimension,omitempty"`
 	Country   Country  `json:"country,omitempty"`
 	Nodes     []string `json:"nodes"`
+	// ConfigName is the original name stored in the profile's custom_groups or
+	// manual_groups. It can differ from Name when the generated group had to be
+	// renamed to avoid a collision, and lets the preview edit/delete the
+	// correct configured entry.
+	ConfigName string `json:"config_name,omitempty"`
+	// Empty marks a configured group that currently matches no output nodes.
+	// Such a group is omitted from the subscription YAML but is still returned
+	// by the preview so it can be inspected, edited or deleted.
+	Empty bool `json:"empty,omitempty"`
 }
 
 // BuildResult is the output of the configuration builder.

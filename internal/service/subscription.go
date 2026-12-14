@@ -131,7 +131,7 @@ func (s *Service) PreviewProfile(ctx context.Context, id string) (Preview, error
 	view := s.profileView(profile, sourceByID, snapshots, state.Health, s.now())
 	preview := Preview{
 		Profile:     view,
-		Groups:      subscription.Result.Groups,
+		Groups:      appendEmptyConfiguredGroups(profile, subscription.Result.Groups),
 		Warnings:    subscription.Result.Warnings,
 		Regions:     subscription.Result.Regions,
 		Total:       subscription.Result.NodeCount,
@@ -142,6 +142,71 @@ func (s *Service) PreviewProfile(ctx context.Context, id string) (Preview, error
 		preview.Nodes = append(preview.Nodes, SummarizeNode(node))
 	}
 	return preview, nil
+}
+
+// appendEmptyConfiguredGroups adds preview-only summaries for custom/manual
+// groups that produced no output nodes. The subscription YAML intentionally
+// omits empty groups (an empty proxy group is invalid or useless), but the
+// preview must still show the configured entry so the user can edit or delete
+// it instead of it silently disappearing.
+func appendEmptyConfiguredGroups(profile model.Profile, groups []model.GroupSummary) []model.GroupSummary {
+	out := append([]model.GroupSummary(nil), groups...)
+	seen := make(map[string]struct{}, len(groups))
+	for _, group := range groups {
+		if group.Dimension != "custom" && group.Dimension != "manual" {
+			continue
+		}
+		name := strings.TrimSpace(group.ConfigName)
+		if name == "" {
+			name = strings.TrimSpace(group.Name)
+		}
+		seen[name] = struct{}{}
+	}
+	groupType := strings.ToLower(strings.TrimSpace(profile.GroupType))
+	if groupType == "" {
+		groupType = model.GroupTypeSelect
+	}
+	for _, custom := range profile.CustomGroups {
+		name := strings.TrimSpace(custom.Name)
+		if name == "" {
+			continue
+		}
+		if _, exists := seen[name]; exists {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, model.GroupSummary{
+			Name:       name,
+			Type:       groupType,
+			Dimension:  "custom",
+			ConfigName: name,
+			Nodes:      []string{},
+			Empty:      true,
+		})
+	}
+	for _, manual := range profile.ManualGroups {
+		name := strings.TrimSpace(manual.Name)
+		if name == "" {
+			continue
+		}
+		if _, exists := seen[name]; exists {
+			continue
+		}
+		seen[name] = struct{}{}
+		typ := strings.ToLower(strings.TrimSpace(manual.Type))
+		if typ == "" {
+			typ = groupType
+		}
+		out = append(out, model.GroupSummary{
+			Name:       name,
+			Type:       typ,
+			Dimension:  "manual",
+			ConfigName: name,
+			Nodes:      []string{},
+			Empty:      true,
+		})
+	}
+	return out
 }
 
 // ConfigYAML returns the generated YAML for admin download/preview.

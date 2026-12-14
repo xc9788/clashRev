@@ -5444,6 +5444,40 @@
     };
     if (copyTarget) fillGroupEditorFromCopy(editor, copyTarget, request);
     request.groupEditor = editor;
+    request.customEditor = null;
+    renderPreviewModal();
+    requestAnimationFrame(() => {
+      const input = $("[data-group-keywords]", $("#modal-root"));
+      if (input) input.focus();
+      $("#group-editor")?.scrollIntoView({ block: "start" });
+    });
+  }
+
+  function openManualGroupEditor(name) {
+    const request = state.preview;
+    const profile = request?.data?.profile;
+    const saved = (profile?.manual_groups || []).find((group) => group.name === name);
+    if (!request?.data || !saved) return;
+    request.customEditor = null;
+    request.groupEditor = {
+      mode: "edit-manual",
+      editOriginalName: saved.name,
+      copyFrom: "",
+      name: saved.name,
+      type: saved.type || "",
+      all: Boolean(saved.all),
+      keywords: (saved.keywords || []).join(", "),
+      exclude: (saved.exclude || []).join(", "),
+      pattern: saved.pattern || "",
+      regions: new Set(saved.regions || []),
+      protocols: new Set(saved.protocols || []),
+      sources: new Set(saved.source_ids || []),
+      includeNodes: new Set(saved.include_nodes || []),
+      excludeNodes: new Set(saved.exclude_nodes || []),
+      query: "",
+      error: "",
+      saving: false,
+    };
     renderPreviewModal();
     requestAnimationFrame(() => {
       const input = $("[data-group-keywords]", $("#modal-root"));
@@ -5517,6 +5551,7 @@
   function groupEditorPanel(request) {
     const editor = request.groupEditor;
     if (!editor) return "";
+    const editing = editor.mode === "edit-manual";
     const groups = request.data?.groups || [];
     const nodes = request.data?.nodes || [];
     const context = groupEditorContext(editor);
@@ -5534,7 +5569,7 @@
       ["smart", "智能选择"],
     ].map(([value, label]) => `<option value="${escAttr(value)}" ${editor.type === value ? "selected" : ""}>${esc(label)}</option>`).join("");
     const copyOptions = copyable.map((group) => `<option value="${escAttr(group.name)}" ${editor.copyFrom === group.name ? "selected" : ""}>${esc(group.name)} · ${group.nodes.length} 节点</option>`).join("");
-    const copyField = editor.mode === "copy" ? `
+    const copyField = !editing && editor.mode === "copy" ? `
       <label class="field group-copy-field"><span>复制来源</span>
         <select data-group-copy-from>${copyOptions || `<option value="">暂无可复制的分组</option>`}</select>
         <small>复制会带入该组的匹配规则和策略，之后可以继续调整；自动选择、故障转移组会复制成“全部节点”。</small>
@@ -5544,18 +5579,18 @@
       <section class="group-editor" id="group-editor">
         <div class="group-editor-head">
           <div class="group-editor-title">
-            <span class="group-editor-icon">${ICONS.plus}</span>
-            <div><h3>新增分组</h3><p>用匹配规则圈定节点，刷新订阅后自动重算；也可以勾选节点做精细微调。</p></div>
+            <span class="group-editor-icon">${editing ? ICONS.edit : ICONS.plus}</span>
+            <div><h3>${editing ? "编辑分组" : "新增分组"}</h3><p>${editing ? "修改匹配规则或节点微调，保存后立即重新生成。" : "用匹配规则圈定节点，刷新订阅后自动重算；也可以勾选节点做精细微调。"}</p></div>
           </div>
-          <button class="icon-btn" data-action="group-add-cancel" type="button" aria-label="取消新增分组">${ICONS.close}</button>
+          <button class="icon-btn" data-action="group-add-cancel" type="button" aria-label="${editing ? "取消编辑分组" : "取消新增分组"}">${ICONS.close}</button>
         </div>
-        <div class="segmented group-mode-tabs" role="tablist" aria-label="新增分组方式">
+        ${editing ? "" : `<div class="segmented group-mode-tabs" role="tablist" aria-label="新增分组方式">
           <button class="${editor.mode === "copy" ? "is-active" : ""}" data-action="group-add-mode" data-mode="copy" type="button" role="tab" aria-selected="${editor.mode === "copy"}" ${copyable.length ? "" : "disabled"}>复制已有分组</button>
           <button class="${editor.mode === "manual" ? "is-active" : ""}" data-action="group-add-mode" data-mode="manual" type="button" role="tab" aria-selected="${editor.mode === "manual"}">手动新增</button>
-        </div>
+        </div>`}
         ${copyField}
         <div class="group-editor-fields">
-          <label class="field"><span>分组名称 *</span><input data-group-name type="text" maxlength="40" value="${escAttr(editor.name)}" placeholder="例如：AI 服务 / 专线"><small>最多 40 个字符，不能包含逗号或换行。</small></label>
+          <label class="field"><span>分组名称 *</span><input data-group-name type="text" maxlength="40" value="${escAttr(editor.name)}" placeholder="例如：AI 服务 / 专线" ${editing ? "readonly" : ""}><small>${editing ? "名称不可直接修改；如需改名，请删除后重新添加。" : "最多 40 个字符，不能包含逗号或换行。"}</small></label>
           <label class="field"><span>组内策略</span><select data-group-type>${typeOptions}</select><small>留空时跟随当前订阅的组内策略。</small></label>
         </div>
         <div class="group-rules">
@@ -5606,7 +5641,7 @@
           <span class="group-editor-note">${ICONS.check} 规则随订阅刷新自动更新；手动勾选/取消的节点只影响本组。</span>
           <div>
             <button class="btn btn-ghost" data-action="group-add-cancel" type="button">取消</button>
-            <button class="btn btn-primary" data-action="group-add-save" type="button" ${editor.saving ? "disabled" : ""}>${editor.saving ? "保存中…" : "保存分组"}</button>
+            <button class="btn btn-primary" data-action="group-add-save" type="button" ${editor.saving ? "disabled" : ""}>${editor.saving ? "保存中…" : (editing ? "保存修改" : "保存分组")}</button>
           </div>
         </div>
       </section>`;
@@ -5628,7 +5663,7 @@
     };
   }
 
-  function profileUpdatePayload(profile, manualGroups) {
+  function profileUpdatePayload(profile, manualGroups, customGroups) {
     return {
       name: profile.name,
       enabled: profile.enabled,
@@ -5637,7 +5672,7 @@
       exclude: profile.exclude || "",
       group_by: profile.group_by || [],
       group_type: profile.group_type || "select",
-      custom_groups: (profile.custom_groups || []).map((group) => ({ name: group.name, pattern: group.pattern })),
+      custom_groups: (customGroups || profile.custom_groups || []).map((group) => ({ name: group.name, pattern: group.pattern })),
       manual_groups: (manualGroups || []).map(manualGroupInput),
       only_alive: Boolean(profile.only_alive),
       allow_unverified: Boolean(profile.allow_unverified),
@@ -5647,27 +5682,42 @@
     };
   }
 
-  async function deleteManualGroup(name) {
+  async function deletePreviewGroup(dimension, name) {
     const request = state.preview;
     const profile = request?.data?.profile;
-    if (!request?.data || !profile) return;
+    if (!request?.data || !profile || !name) return;
+    const customGroups = profile.custom_groups || [];
     const manualGroups = profile.manual_groups || [];
-    if (!manualGroups.some((group) => group.name === name)) return;
+    let nextCustom = customGroups;
+    let nextManual = manualGroups;
+    let label = "";
+    if (dimension === "custom") {
+      nextCustom = customGroups.filter((group) => group.name !== name);
+      if (nextCustom.length === customGroups.length) return;
+      label = "自定义分组";
+    } else if (dimension === "manual") {
+      nextManual = manualGroups.filter((group) => group.name !== name);
+      if (nextManual.length === manualGroups.length) return;
+      label = "手动分组";
+    } else {
+      return;
+    }
     try {
       await api(`/api/profiles/${encodeURIComponent(request.id)}`, {
         method: "PUT",
-        body: profileUpdatePayload(profile, manualGroups.filter((group) => group.name !== name)),
+        body: profileUpdatePayload(profile, nextManual, nextCustom),
       });
       const preview = await api(`/api/profiles/${encodeURIComponent(request.id)}/preview`);
       if (state.preview !== request) return;
       request.data = preview;
       request.groupEditor = null;
+      request.customEditor = null;
       try {
         await loadData({ silent: true });
       } catch {
         // The fresh preview already reflects the removed group.
       }
-      toast(`已移除分组「${name}」`);
+      toast(`已删除${label}「${name}」`);
       renderPreviewModal();
     } catch (error) {
       if (error instanceof UnauthorizedError) {
@@ -5675,6 +5725,117 @@
         return;
       }
       toast(error.message, "error");
+    }
+  }
+
+  function openCustomGroupEditor(name) {
+    const request = state.preview;
+    const profile = request?.data?.profile;
+    const saved = (profile?.custom_groups || []).find((group) => group.name === name);
+    if (!request?.data || !saved) return;
+    request.groupEditor = null;
+    request.customEditor = {
+      originalName: saved.name,
+      name: saved.name,
+      pattern: saved.pattern || "",
+      error: "",
+      saving: false,
+    };
+    renderPreviewModal();
+    requestAnimationFrame(() => {
+      const input = $("[data-custom-group-pattern]", $("#modal-root"));
+      if (input) input.focus();
+      $("#custom-group-editor")?.scrollIntoView({ block: "start" });
+    });
+  }
+
+  function customGroupEditorPanel(request) {
+    const editor = request.customEditor;
+    if (!editor) return "";
+    return `
+      <section class="group-editor" id="custom-group-editor">
+        <div class="group-editor-head">
+          <div class="group-editor-title">
+            <span class="group-editor-icon">${ICONS.edit}</span>
+            <div><h3>编辑自定义分组</h3><p>按节点名称正则匹配，配置顺序即 first-match 优先级；保存后立即重新生成。</p></div>
+          </div>
+          <button class="icon-btn" data-action="custom-group-cancel" type="button" aria-label="取消编辑自定义分组">${ICONS.close}</button>
+        </div>
+        <div class="group-editor-fields">
+          <label class="field"><span>分组名称</span><input data-custom-group-name type="text" maxlength="40" value="${escAttr(editor.name)}" readonly><small>名称不可直接修改；如需改名，请删除后重新添加。</small></label>
+          <label class="field"><span>节点名称正则 *</span><input data-custom-group-pattern type="text" value="${escAttr(editor.pattern)}" placeholder="例如：(?i)(netflix|disney|youtube)" autocomplete="off" spellcheck="false"><small>Go/RE2 语法；同一节点按顺序进入第一个匹配的自定义分组。</small></label>
+        </div>
+        <p class="form-error" data-custom-group-error ${editor.error ? "" : "hidden"}>${esc(editor.error)}</p>
+        <div class="group-editor-foot">
+          <span class="group-editor-note">${ICONS.check} 保存后立即按当前节点重新计算；空分组会保留在配置中，但不会写入订阅地址。</span>
+          <div>
+            <button class="btn btn-ghost" data-action="custom-group-cancel" type="button">取消</button>
+            <button class="btn btn-primary" data-action="custom-group-save" type="button" ${editor.saving ? "disabled" : ""}>${editor.saving ? "保存中…" : "保存修改"}</button>
+          </div>
+        </div>
+      </section>`;
+  }
+
+  async function saveCustomGroupEditor() {
+    const request = state.preview;
+    const editor = request?.customEditor;
+    const profile = request?.data?.profile;
+    if (!request?.data || !editor || !profile || editor.saving) return;
+    const nameInput = $("[data-custom-group-name]", $("#modal-root"));
+    const patternInput = $("[data-custom-group-pattern]", $("#modal-root"));
+    editor.name = (nameInput?.value || editor.name || "").trim();
+    editor.pattern = (patternInput?.value || "").trim();
+    const fail = (message) => {
+      editor.error = message;
+      renderPreviewModal();
+      const input = $("[data-custom-group-pattern]", $("#modal-root"));
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    };
+    if (!editor.name) return fail("请填写分组名称。");
+    if (Array.from(editor.name).length > 40) return fail("分组名称不能超过 40 个字符。");
+    if (/[,\r\n]/.test(editor.name)) return fail("分组名称不能包含逗号或换行。");
+    if (!editor.pattern) return fail("请填写节点名称正则。");
+    const customGroups = profile.custom_groups || [];
+    const manualGroups = profile.manual_groups || [];
+    const otherNames = [
+      ...customGroups.filter((group) => group.name !== editor.originalName).map((group) => group.name),
+      ...manualGroups.map((group) => group.name),
+    ];
+    if (otherNames.includes(editor.name)) return fail(`分组名称「${editor.name}」已存在，请换一个名称。`);
+    editor.saving = true;
+    editor.error = "";
+    renderPreviewModal();
+    try {
+      const nextCustom = customGroups.map((group) =>
+        group.name === editor.originalName ? { name: editor.name, pattern: editor.pattern } : { name: group.name, pattern: group.pattern });
+      await api(`/api/profiles/${encodeURIComponent(request.id)}`, {
+        method: "PUT",
+        body: profileUpdatePayload(profile, manualGroups, nextCustom),
+      });
+      const preview = await api(`/api/profiles/${encodeURIComponent(request.id)}/preview`);
+      if (state.preview !== request) return;
+      request.data = preview;
+      request.customEditor = null;
+      request.groupEditor = null;
+      try {
+        await loadData({ silent: true });
+      } catch {
+        // The fresh preview already reflects the updated group.
+      }
+      toast(`已更新自定义分组「${editor.name}」`);
+      renderPreviewModal();
+    } catch (error) {
+      if (state.preview !== request) return;
+      if (error instanceof UnauthorizedError) {
+        handleUnauthorized();
+        return;
+      }
+      editor.saving = false;
+      editor.error = error.message;
+      renderPreviewModal();
     }
   }
 
@@ -5696,6 +5857,8 @@
     const editor = request?.groupEditor;
     if (!request?.data || !editor || editor.saving) return;
     const profile = request.data.profile || {};
+    const editing = editor.mode === "edit-manual";
+    const originalName = editor.editOriginalName || "";
     const name = String(editor.name || "").trim();
     const context = groupEditorContext(editor);
     const hasRules = Boolean(editor.all) || context.keywords.length > 0 || String(editor.pattern || "").trim() !== "" ||
@@ -5713,12 +5876,15 @@
     if (Array.from(name).length > 40) return fail("分组名称不能超过 40 个字符。");
     if (/[,\r\n]/.test(name)) return fail("分组名称不能包含逗号或换行。");
     if (!hasRules && editor.includeNodes.size === 0) return fail("请至少配置一条匹配规则，或勾选要固定的节点。");
-    const customNames = (profile.custom_groups || []).map((group) => group.name);
     const manualGroups = profile.manual_groups || [];
-    if ([...customNames, ...manualGroups.map((group) => group.name)].includes(name)) {
+    const otherNames = [
+      ...(profile.custom_groups || []).filter((group) => group.name !== originalName).map((group) => group.name),
+      ...manualGroups.filter((group) => group.name !== originalName).map((group) => group.name),
+    ];
+    if (otherNames.includes(name)) {
       return fail(`分组名称「${name}」已存在，请换一个名称。`);
     }
-    if (manualGroups.length >= 20) return fail("手动分组最多 20 个，请先移除一个再新增。");
+    if (!editing && manualGroups.length >= 20) return fail("手动分组最多 20 个，请先移除一个再新增。");
     editor.saving = true;
     editor.error = "";
     setBusy($('[data-action="group-add-save"]', $("#modal-root")), true, "保存中…");
@@ -5736,18 +5902,22 @@
         include_nodes: [...editor.includeNodes],
         exclude_nodes: [...editor.excludeNodes],
       };
-      const payload = profileUpdatePayload(profile, [...manualGroups, manualGroup]);
+      const nextManual = editing
+        ? manualGroups.map((group) => (group.name === originalName ? manualGroup : group))
+        : [...manualGroups, manualGroup];
+      const payload = profileUpdatePayload(profile, nextManual, profile.custom_groups);
       await api(`/api/profiles/${encodeURIComponent(request.id)}`, { method: "PUT", body: payload });
       const preview = await api(`/api/profiles/${encodeURIComponent(request.id)}/preview`);
       if (state.preview !== request) return;
       request.data = preview;
       request.groupEditor = null;
+      request.customEditor = null;
       try {
         await loadData({ silent: true });
       } catch {
         // The saved group already came back in the fresh preview payload.
       }
-      toast(`已新增分组「${name}」，刷新订阅时会按规则自动更新`);
+      toast(editing ? `已更新分组「${name}」` : `已新增分组「${name}」，刷新订阅时会按规则自动更新`);
       renderPreviewModal();
     } catch (error) {
       if (state.preview !== request) return;
@@ -5796,11 +5966,26 @@
     const preview = request.data;
     const groups = preview.groups || [];
     const manualCount = groups.filter((group) => group.dimension === "manual").length;
-    const groupRows = groups.map((group) => `
-      <details class="group-row">
-        <summary><span class="group-name">${esc(group.name)}</span>${group.dimension ? `<span class="badge blue">${esc(GROUP_BY_LABELS[group.dimension] || "自定义")}</span>` : ""}<span class="badge">${esc(group.type)}</span><span class="badge">${group.nodes.length} 节点</span></summary>
-        <div class="group-nodes">${group.nodes.map((name) => `<span>${esc(name)}</span>`).join("")}${group.dimension === "manual" ? `<button class="text-btn group-remove-btn" data-action="delete-manual-group" data-name="${escAttr(group.name)}" type="button">${ICONS.trash} 移除此分组</button>` : ""}</div>
-      </details>`).join("");
+    const emptyCount = groups.filter((group) => group.empty || !(group.nodes || []).length).length;
+    const groupRows = groups.map((group) => {
+      const nodes = group.nodes || [];
+      const empty = Boolean(group.empty) || nodes.length === 0;
+      const configName = group.config_name || group.name;
+      const editable = group.dimension === "custom" || group.dimension === "manual";
+      const actions = editable ? `
+        <div class="group-row-actions">
+          <button class="text-btn" data-action="edit-preview-group" data-dimension="${escAttr(group.dimension)}" data-name="${escAttr(configName)}" type="button">${ICONS.edit} 编辑</button>
+          <button class="text-btn is-danger" data-action="delete-preview-group" data-dimension="${escAttr(group.dimension)}" data-name="${escAttr(configName)}" type="button">${ICONS.trash} 删除</button>
+        </div>` : "";
+      return `
+      <details class="group-row ${empty ? "is-empty" : ""}">
+        <summary><span class="group-name">${esc(group.name)}</span>${group.dimension ? `<span class="badge blue">${esc(GROUP_BY_LABELS[group.dimension] || "自定义")}</span>` : ""}<span class="badge">${esc(group.type)}</span><span class="badge ${empty ? "warn" : ""}">${nodes.length} 节点${empty ? " · 订阅中隐藏" : ""}</span></summary>
+        <div class="group-nodes">
+          ${nodes.map((name) => `<span>${esc(name)}</span>`).join("") || `<span class="form-note">当前没有命中节点；该分组不会写入订阅地址，但仍保留在配置中。</span>`}
+          ${actions}
+        </div>
+      </details>`;
+    }).join("");
     const nodes = (preview.nodes || []).slice(0, 240);
     const tabs = [
       ["overview", "节点概览"],
@@ -5815,11 +6000,13 @@
         <div><small>策略组</small><b>${groups.length}</b></div>
       </div>
       ${preview.warnings?.length ? `<div class="preview-note">${preview.warnings.map(esc).join("<br>")}</div>` : ""}
+      ${request.customEditor ? customGroupEditorPanel(request) : ""}
       ${request.groupEditor ? groupEditorPanel(request) : ""}
       <div class="group-list-head">
-        <div><h4>策略组</h4><small>共 ${groups.length} 组${manualCount ? ` · ${manualCount} 个手动分组` : ""} · 手动分组随刷新自动更新</small></div>
+        <div><h4>策略组</h4><small>共 ${groups.length} 组${manualCount ? ` · ${manualCount} 个手动分组` : ""}${emptyCount ? ` · ${emptyCount} 个空分组仅预览可见` : ""} · 手动分组随刷新自动更新</small></div>
         <button class="btn btn-small btn-soft" data-action="group-add-open" type="button">${ICONS.plus} 新增分组</button>
       </div>
+      ${emptyCount ? `<div class="preview-note">有 ${emptyCount} 个分组当前没有可用节点，不会写入订阅地址；可在此编辑或删除。</div>` : ""}
       <div class="group-list">${groupRows || `<p class="form-note">暂无策略组。</p>`}</div>
       <div class="preview-node-list">
         ${nodes.length ? nodes.map((node) => `
@@ -6280,6 +6467,29 @@
       openGroupEditor();
       return;
     }
+    if (action === "edit-preview-group") {
+      const dimension = target.dataset.dimension || "";
+      const name = target.dataset.name || "";
+      if (dimension === "custom") openCustomGroupEditor(name);
+      else if (dimension === "manual") openManualGroupEditor(name);
+      return;
+    }
+    if (action === "delete-preview-group") {
+      await deletePreviewGroup(target.dataset.dimension || "", target.dataset.name || "");
+      return;
+    }
+    if (action === "custom-group-cancel") {
+      const request = state.preview;
+      if (request?.customEditor) {
+        request.customEditor = null;
+        renderPreviewModal();
+      }
+      return;
+    }
+    if (action === "custom-group-save") {
+      await saveCustomGroupEditor();
+      return;
+    }
     if (action === "group-add-cancel") {
       const request = state.preview;
       if (request?.groupEditor) {
@@ -6384,10 +6594,6 @@
     }
     if (action === "group-add-save") {
       await saveGroupEditor();
-      return;
-    }
-    if (action === "delete-manual-group") {
-      await deleteManualGroup(target.dataset.name || "");
       return;
     }
     if (action === "copy-preview-yaml") {

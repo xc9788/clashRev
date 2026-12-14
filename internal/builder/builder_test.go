@@ -644,8 +644,8 @@ func TestBuildCustomGroups(t *testing.T) {
 		t.Fatalf("warnings=%v", result.Warnings)
 	}
 	for _, summary := range result.Groups {
-		if summary.Name == "亚洲" && summary.Dimension != "custom" {
-			t.Fatalf("custom summary dimension=%q", summary.Dimension)
+		if summary.Name == "亚洲" && (summary.Dimension != "custom" || summary.ConfigName != "亚洲") {
+			t.Fatalf("custom summary = %#v", summary)
 		}
 	}
 }
@@ -701,6 +701,9 @@ func TestBuildManualGroups(t *testing.T) {
 	for _, summary := range result.Groups {
 		if summary.Name == "AI 服务" && summary.Dimension == "manual" {
 			manualSummary = true
+			if summary.ConfigName != "AI 服务" {
+				t.Fatalf("manual summary config name=%q", summary.ConfigName)
+			}
 		}
 	}
 	if !manualSummary {
