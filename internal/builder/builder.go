@@ -451,10 +451,11 @@ func buildGroups(profile model.Profile, nodes []model.Node) (groupSet, error) {
 			name := uniqueGroupName(matcher.name, usedNames)
 			group := applyGroupType(outputGroup{Name: name, Proxies: names}, groupType)
 			add(group, model.GroupSummary{
-				Name:      name,
-				Type:      group.Type,
-				Dimension: "custom",
-				Nodes:     names,
+				Name:       name,
+				Type:       group.Type,
+				Dimension:  "custom",
+				ConfigName: matcher.name,
+				Nodes:      names,
 			})
 		}
 	}
@@ -492,10 +493,11 @@ func buildGroups(profile model.Profile, nodes []model.Node) (groupSet, error) {
 			groupName := uniqueGroupName(name, usedNames)
 			group := applyGroupType(outputGroup{Name: groupName, Proxies: names}, manualType)
 			add(group, model.GroupSummary{
-				Name:      groupName,
-				Type:      group.Type,
-				Dimension: "manual",
-				Nodes:     names,
+				Name:       groupName,
+				Type:       group.Type,
+				Dimension:  "manual",
+				ConfigName: name,
+				Nodes:      names,
 			})
 		}
 	}

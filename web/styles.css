@@ -663,6 +663,13 @@ details.advanced[open] summary { margin-bottom: 12px; }
 .group-remove-btn { display: inline-flex; align-items: center; gap: 4px; flex: 1 0 100%; width: fit-content; margin-top: 4px; padding: 3px 0; color: var(--muted-2); font-size: 9px; }
 .group-remove-btn svg { width: 11px; height: 11px; }
 .group-remove-btn:hover { color: var(--red); }
+.group-row.is-empty { border-color: rgba(255, 207, 102, .26); background: rgba(255, 207, 102, .035); }
+.group-row-actions { display: flex; align-items: center; gap: 12px; flex: 1 0 100%; width: fit-content; margin-top: 5px; }
+.group-row-actions .text-btn { display: inline-flex; align-items: center; gap: 4px; padding: 3px 0; color: var(--muted-2); font-size: 9px; }
+.group-row-actions .text-btn:hover { color: var(--text); }
+.group-row-actions .text-btn.is-danger:hover { color: var(--red); }
+.group-row-actions svg { width: 11px; height: 11px; }
+.group-nodes > .form-note { flex: 1 0 100%; margin: 2px 0; }
 .manual-group-summary { display: flex; flex-wrap: wrap; gap: 6px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: rgba(255,255,255,.018); }
 .manual-group-summary .chip { align-items: flex-start; flex-direction: column; gap: 2px; max-width: 100%; }
 .manual-group-summary .chip small { color: var(--muted-2); font-size: 8.5px; line-height: 1.4; }
