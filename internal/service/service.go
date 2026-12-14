@@ -103,9 +103,14 @@ type Service struct {
 	startCtx     context.Context
 
 	sourceLocks sync.Map // source id -> *sync.Mutex
-	refreshSem  chan struct{}
-	healthLock  chan struct{}
-	healthKick  chan struct{}
+	// refreshMu guards refreshStarted, the start time of in-flight fetches.
+	// It lets the console show "refreshing" and reject duplicate clicks while
+	// the upstream request is still running.
+	refreshMu      sync.Mutex
+	refreshStarted map[string]time.Time
+	refreshSem     chan struct{}
+	healthLock     chan struct{}
+	healthKick     chan struct{}
 
 	startOnce sync.Once
 	now       func() time.Time
@@ -117,19 +122,20 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 		logger = slog.Default()
 	}
 	s := &Service{
-		cfg:         cfg,
-		store:       st,
-		log:         logger,
-		version:     version,
-		state:       model.State{Version: model.StateVersion, Health: map[string]model.Health{}},
-		snapshots:   map[string]*model.Snapshot{},
-		served:      map[string]time.Time{},
-		fetcher:     fetch.New(cfg.FetchTimeout, cfg.MaxBodyBytes, cfg.UserAgent),
-		refreshSem:  make(chan struct{}, maxInt(1, cfg.RefreshConcurrency)),
-		coreKick:    make(chan struct{}, 1),
-		healthLock:  make(chan struct{}, 1),
-		healthKick:  make(chan struct{}, 1),
-		transparent: newTransparentMonitor(),
+		cfg:            cfg,
+		store:          st,
+		log:            logger,
+		version:        version,
+		state:          model.State{Version: model.StateVersion, Health: map[string]model.Health{}},
+		snapshots:      map[string]*model.Snapshot{},
+		served:         map[string]time.Time{},
+		refreshStarted: map[string]time.Time{},
+		fetcher:        fetch.New(cfg.FetchTimeout, cfg.MaxBodyBytes, cfg.UserAgent),
+		refreshSem:     make(chan struct{}, maxInt(1, cfg.RefreshConcurrency)),
+		coreKick:       make(chan struct{}, 1),
+		healthLock:     make(chan struct{}, 1),
+		healthKick:     make(chan struct{}, 1),
+		transparent:    newTransparentMonitor(),
 		devices: device.New(device.Options{
 			Logger:     logger,
 			Probe:      device.ProbeUDP,
@@ -421,6 +427,31 @@ func (s *Service) Settings() Settings {
 func (s *Service) sourceLock(id string) *sync.Mutex {
 	value, _ := s.sourceLocks.LoadOrStore(id, &sync.Mutex{})
 	return value.(*sync.Mutex)
+}
+
+// markRefreshing records that a fetch for id is running. The console reads it
+// through SourceView.Refreshing; the lock is the source-specific mutex, so the
+// map only carries the start time.
+func (s *Service) markRefreshing(id string) {
+	s.refreshMu.Lock()
+	if s.refreshStarted == nil {
+		s.refreshStarted = map[string]time.Time{}
+	}
+	s.refreshStarted[id] = s.now()
+	s.refreshMu.Unlock()
+}
+
+func (s *Service) clearRefreshing(id string) {
+	s.refreshMu.Lock()
+	delete(s.refreshStarted, id)
+	s.refreshMu.Unlock()
+}
+
+func (s *Service) refreshingAt(id string) (time.Time, bool) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	started, ok := s.refreshStarted[id]
+	return started, ok
 }
 
 func (s *Service) eventLocked(level, message, sourceID, profileID string) {
@@ -726,9 +757,13 @@ func (s *Service) TriggerRefreshAll(ctx context.Context) int {
 	sources := s.Sources()
 	ids := make([]string, 0, len(sources))
 	for _, source := range sources {
-		if source.Enabled && !source.IsFile() {
-			ids = append(ids, source.ID)
+		if !source.Enabled || source.IsFile() {
+			continue
 		}
+		if _, busy := s.refreshingAt(source.ID); busy {
+			continue
+		}
+		ids = append(ids, source.ID)
 	}
 	if len(ids) == 0 {
 		return 0

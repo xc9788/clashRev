@@ -338,3 +338,123 @@ func TestSOCKS5NoAuthRecordsTarget(t *testing.T) {
 		t.Fatal("timed out waiting for SOCKS log")
 	}
 }
+
+// startStallingUpstream accepts CONNECT requests but never answers them, which
+// is what a dead proxy node looks like to the gateway.
+func startStallingUpstream(t *testing.T) (string, func()) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = bufio.NewReader(conn).ReadString('\n')
+		<-stop
+	}()
+	return listener.Addr().String(), func() {
+		close(stop)
+		_ = listener.Close()
+	}
+}
+
+func TestConnectHandshakeTimeoutIsReported(t *testing.T) {
+	upstream, stopUpstream := startStallingUpstream(t)
+	defer stopUpstream()
+
+	server := New(Options{
+		ListenAddr:       "127.0.0.1:0",
+		UpstreamAddr:     upstream,
+		HandshakeTimeout: 150 * time.Millisecond,
+	}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = server.Start(ctx) }()
+	addr := waitAddr(t, server)
+
+	client := proxyClient(addr, "")
+	start := time.Now()
+	resp, err := client.Get("https://example.test/")
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("expected the CONNECT handshake to fail")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("handshake failure took %v, want a bounded wait", elapsed)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		logs := server.Logs(LogFilter{Limit: 10})
+		if len(logs) > 0 && logs[0].Status == "upstream_error" {
+			if !strings.Contains(logs[0].Error, "超时") {
+				t.Fatalf("error = %q, want a timeout explanation", logs[0].Error)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("connection did not finish as upstream_error: %+v", logs)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestConnectHandshakeStatusIsReported(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		_, _ = reader.ReadString('\n')
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil || line == "\r\n" || line == "\n" {
+				break
+			}
+		}
+		_, _ = conn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"))
+	}()
+
+	server := New(Options{
+		ListenAddr:       "127.0.0.1:0",
+		UpstreamAddr:     listener.Addr().String(),
+		HandshakeTimeout: time.Second,
+	}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = server.Start(ctx) }()
+	addr := waitAddr(t, server)
+
+	client := proxyClient(addr, "")
+	if resp, err := client.Get("https://example.test/"); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("expected the proxy CONNECT to be rejected")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		logs := server.Logs(LogFilter{Limit: 10})
+		if len(logs) > 0 && logs[0].Status == "upstream_error" {
+			if !strings.Contains(logs[0].Error, "502") {
+				t.Fatalf("error = %q, want the upstream status", logs[0].Error)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("connection did not finish as upstream_error: %+v", logs)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

@@ -612,6 +612,26 @@ func TestRefreshEndpointReturnsUpstreamStatusAndBody(t *testing.T) {
 	_ = json.NewDecoder(response.Body).Decode(&created)
 	response.Body.Close()
 
+	// Creating a source starts a background fetch. The manual refresh now
+	// answers 409 while that fetch is in flight instead of silently queueing,
+	// so wait for the initial attempt to finish first.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		refreshing := false
+		for _, source := range svc.BootstrapData().Sources {
+			if source.ID == created.Source.ID && source.Refreshing {
+				refreshing = true
+			}
+		}
+		if !refreshing {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("initial background refresh did not finish")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
 	request, _ = http.NewRequest(http.MethodPost, httpServer.URL+"/api/sources/"+created.Source.ID+"/refresh", nil)
 	request.Header.Set("Authorization", "Bearer top-secret")
 	response, err = http.DefaultClient.Do(request)

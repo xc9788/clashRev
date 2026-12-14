@@ -40,7 +40,7 @@ ExpiresAt / SubscriptionUserInfo
 ProxyCount / Failures / LastError
 ```
 
-`Kind=url` 的源通过 HTTP 拉取；Source 的 URL 可能包含 token，API 会返回完整 URL 供本地编辑，但日志从不打印 URL。`Proxy` 是可选的服务端拉取代理（`http` / `https` / `socks5` / `socks5h`），只影响上游请求，不进入生成的客户端配置。`Kind=file` 的源由用户上传 Clash/Mihomo YAML 生成，URL 为空、固定 `manual`，没有 ETag/过期信息；重新上传文件时原子替换快照，不参与调度。
+`Kind=url` 的源通过 HTTP 拉取；每次拉取使用独立连接并在响应读完后关闭（`DisableKeepAlives`），这样转发日志的一行对应一次真实拉取，而不是一条长期空闲的 keep-alive 隧道。Source 的 URL 可能包含 token，API 会返回完整 URL 供本地编辑，但日志从不打印 URL。`Proxy` 是可选的服务端拉取代理（`http` / `https` / `socks5` / `socks5h`），只影响上游请求，不进入生成的客户端配置。`Kind=file` 的源由用户上传 Clash/Mihomo YAML 生成，URL 为空、固定 `manual`，没有 ETag/过期信息；重新上传文件时原子替换快照，不参与调度。
 
 ### Snapshot
 
@@ -119,7 +119,7 @@ Scheduler
 
 ### 调度
 
-`SchedulerInterval` 默认 15 秒，扫描 `NextRefreshAt <= now` 的 `interval/daily` 源。实际拉取由 `RefreshConcurrency` 限流，每个源另有独立互斥锁，手动刷新与后台刷新不会重叠。
+`SchedulerInterval` 默认 15 秒，扫描 `NextRefreshAt <= now` 的 `interval/daily` 源。实际拉取由 `RefreshConcurrency` 限流，每个源另有独立互斥锁，手动刷新与后台刷新不会重叠；重复触发会立即得到 `409`，控制台通过 `SourceView.Refreshing` 显示“刷新中”并禁用按钮，而不是排队。
 
 失败后：
 
@@ -176,6 +176,7 @@ mihomo 侧在网关模式下改为：`allow-lan=true`、`bind-address=0.0.0.0`�
 - 每秒按连接字节增量累计上下行和连接数，合并到本地代理页的曲线；
 - 首次观察到连接时用 `internal/device` 把源地址解析成 MAC / 主机名：邻居表（`/proc/net/arp`）按 IP 反查，缺失时发一个 UDP 包触发内核 ARP；主机名优先取本机 dnsmasq 租约，其次反向 DNS；跨网段客户端只标记 `wan`，不伪造 MAC；
 - 内存日志最多保留 1000 条，进行中的连接也会显示；持久化明细仍在连接关闭后写入，避免一条连接产生多行。实时曲线仍按秒更新。显式 18787 代理同样在连接建立时写入 `active` 行，关闭时原地更新，因此两种来源的日志结构一致。
+- 显式代理在转发前会读取上游 mihomo 的 `CONNECT` / SOCKS5 握手响应，默认最多等待 15 秒（`gateway.Options.HandshakeTimeout`）。超时、非 2xx 或握手阶段断开都会把同一行标记为 `upstream_error` 并写入具体原因，同时向客户端返回 502/504，避免死节点让客户端和“进行中”记录无限等待。
 
 ## 4.2 外部内核与代理网关
 
