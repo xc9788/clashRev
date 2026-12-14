@@ -92,15 +92,35 @@ func (m *Manager) GatewayIP() string {
 }
 
 func gatewayDNSConfig(port int) map[string]any {
+	// Use domestic DoH for primary resolution and for proxy server hostnames.
+	// proxy-server-nameserver keeps node domains (many subscriptions use
+	// domain-based servers) on a fast, local resolver instead of going through
+	// the foreign fallback path, which can be slow or polluted on mainland
+	// networks. Foreign names are resolved by DoH as well; respect-rules lets
+	// those DoH connections follow the profile's proxy rules instead of timing
+	// out on a direct connection, while proxy-server-nameserver prevents a
+	// resolution loop.
+	domesticDoH := []string{
+		"https://dns.alidns.com/dns-query",
+		"https://doh.pub/dns-query",
+	}
+	foreignDoH := []string{
+		"https://dns.google/dns-query",
+		"https://cloudflare-dns.com/dns-query",
+	}
 	return map[string]any{
-		"enable":             true,
-		"listen":             fmt.Sprintf("0.0.0.0:%d", port),
-		"ipv6":               false,
-		"enhanced-mode":      "fake-ip",
-		"fake-ip-range":      "198.18.0.1/16",
-		"default-nameserver": []string{"223.5.5.5", "119.29.29.29"},
-		"nameserver":         []string{"223.5.5.5", "119.29.29.29"},
-		"fallback":           []string{"8.8.8.8", "1.1.1.1"},
+		"enable":        true,
+		"listen":        fmt.Sprintf("0.0.0.0:%d", port),
+		"ipv6":          false,
+		"enhanced-mode": "fake-ip",
+		"fake-ip-range": "198.18.0.1/16",
+		// default-nameserver only bootstraps the DoH hostnames above, so it
+		// must stay on plain IP resolvers.
+		"default-nameserver":      []string{"223.5.5.5", "119.29.29.29"},
+		"nameserver":              append([]string(nil), domesticDoH...),
+		"proxy-server-nameserver": append([]string(nil), domesticDoH...),
+		"fallback":                foreignDoH,
+		"respect-rules":           true,
 		"fallback-filter": map[string]any{
 			"geoip":      true,
 			"geoip-code": "CN",
