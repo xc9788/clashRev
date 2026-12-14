@@ -1032,11 +1032,12 @@ details.advanced[open] summary { margin-bottom: 12px; }
 .holo-stage { position: relative; z-index: 2; padding: 12px 16px 8px; }
 .holo-frame { position: relative; overflow: hidden; border: 1px solid var(--radar-border-soft); border-radius: 9px; background: var(--radar-panel-soft); box-shadow: inset 0 0 42px rgba(70, 227, 177, .025); }
 .holo-map { display: block; width: 100%; height: auto; max-width: 1000px; aspect-ratio: 2 / 1; margin: 0 auto; }
-.globe-frame { width: min(100%, 780px); aspect-ratio: 1 / 1; margin: 0 auto; cursor: grab; user-select: none; -webkit-user-select: none; }
+.globe-frame { width: min(100%, 840px); aspect-ratio: 1 / 1; margin: 0 auto; overflow: hidden; border: 0; border-radius: 0; background: transparent; box-shadow: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+.holo-readout-tc { top: 7px; left: 50%; transform: translateX(-50%); }
 .globe-canvas.is-dragging { cursor: grabbing; }
 .globe-canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; outline: none; }
 .globe-canvas:focus-visible { border-radius: 9px; outline: 1px solid var(--radar-mid); outline-offset: -3px; }
-.globe-controls { position: absolute; z-index: 5; top: 50%; right: 12px; display: flex; flex-direction: column; gap: 5px; transform: translateY(-50%); }
+.globe-controls { position: absolute; z-index: 5; top: 50%; right: 10px; display: flex; flex-direction: column; gap: 5px; transform: translateY(-50%); }
 .globe-controls button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 1px solid var(--radar-border); border-radius: 7px; background: var(--radar-panel); color: var(--radar-muted); backdrop-filter: blur(6px); transition: 150ms ease; }
 .globe-controls button:hover { border-color: var(--radar-mid); background: var(--radar-panel-soft); color: var(--radar-text); }
 .globe-controls button:active { transform: scale(.94); }
