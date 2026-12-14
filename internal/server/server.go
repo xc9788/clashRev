@@ -453,6 +453,7 @@ func (s *Server) handleProxyLogs(w http.ResponseWriter, r *http.Request) {
 	filter := gateway.LogFilter{
 		Offset: offset,
 		Limit:  pageSize,
+		Source: strings.TrimSpace(r.URL.Query().Get("source")),
 		User:   strings.TrimSpace(r.URL.Query().Get("user")),
 		Status: strings.TrimSpace(r.URL.Query().Get("status")),
 		Query:  strings.TrimSpace(r.URL.Query().Get("q")),

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"clashrev/internal/core"
 	"clashrev/internal/gateway"
@@ -44,6 +45,9 @@ func (s *Service) ProxyLogs(filter gateway.LogFilter) ([]gateway.LogEntry, int) 
 	for i := range logs {
 		s.enrichLogIdentity(&logs[i])
 		s.enrichLogRoute(&logs[i])
+		if logs[i].Status == "active" && !logs[i].At.IsZero() {
+			logs[i].DurationMS = liveDuration(logs[i].At, time.Now())
+		}
 	}
 	return filterProxyLogs(logs, filter)
 }
@@ -76,6 +80,7 @@ func filterProxyLogs(logs []gateway.LogEntry, filter gateway.LogFilter) ([]gatew
 		offset = 0
 	}
 	query := strings.ToLower(strings.TrimSpace(filter.Query))
+	source := strings.TrimSpace(filter.Source)
 	user := strings.TrimSpace(filter.User)
 	status := strings.TrimSpace(filter.Status)
 	sort.SliceStable(logs, func(i, j int) bool {
@@ -86,6 +91,9 @@ func filterProxyLogs(logs []gateway.LogEntry, filter gateway.LogFilter) ([]gatew
 	})
 	matched := make([]gateway.LogEntry, 0, len(logs))
 	for _, entry := range logs {
+		if source != "" && entry.Source != source {
+			continue
+		}
 		if user != "" && entry.User != user {
 			continue
 		}

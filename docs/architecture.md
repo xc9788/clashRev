@@ -172,10 +172,10 @@ mihomo 侧在网关模式下改为：`allow-lan=true`、`bind-address=0.0.0.0`�
 透明流量不经过 18787 网关，因此 `internal/service/gateway_monitor.go` 轮询 mihomo `/connections`：
 
 - 过滤 loopback 和本机网关 IP，避免把 18787 的回环上游连接重复统计；
-- 连接关闭时生成 `gateway.LogEntry`（来源“网关”）写入内存日志，并写入 `traffic.Store`；
+- 首次观察到连接时生成 `gateway.LogEntry`（来源“网关”，状态 `active`）写入内存日志，之后每次轮询原地更新目标、字节与耗时；连接从列表消失后改为最终状态 `ok`，此时才写入 `traffic.Store`；
 - 每秒按连接字节增量累计上下行和连接数，合并到本地代理页的曲线；
-- 连接关闭时用 `internal/device` 把源地址解析成 MAC / 主机名：邻居表（`/proc/net/arp`）按 IP 反查，缺失时发一个 UDP 包触发内核 ARP；主机名优先取本机 dnsmasq 租约，其次反向 DNS；跨网段客户端只标记 `wan`，不伪造 MAC；
-- 长连接只在关闭时生成明细，实时曲线仍按秒更新。
+- 首次观察到连接时用 `internal/device` 把源地址解析成 MAC / 主机名：邻居表（`/proc/net/arp`）按 IP 反查，缺失时发一个 UDP 包触发内核 ARP；主机名优先取本机 dnsmasq 租约，其次反向 DNS；跨网段客户端只标记 `wan`，不伪造 MAC；
+- 内存日志最多保留 1000 条，进行中的连接也会显示；持久化明细仍在连接关闭后写入，避免一条连接产生多行。实时曲线仍按秒更新。显式 18787 代理同样在连接建立时写入 `active` 行，关闭时原地更新，因此两种来源的日志结构一致。
 
 ## 4.2 外部内核与代理网关
 

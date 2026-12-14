@@ -457,18 +457,19 @@ GET /api/proxy/stats
 ### 转发日志
 
 ```http
-GET /api/proxy/logs?page=1&page_size=50&user=alice&status=ok&q=example.com
+GET /api/proxy/logs?page=1&page_size=50&source=网关&user=alice&status=active&q=example.com
 ```
 
 | 参数 | 说明 |
 | --- | --- |
 | `page` | 页码，从 1 开始，默认 1 |
 | `page_size` | 每页条数，默认 50，最大 200 |
+| `source` | 来源：`代理`（端口代理）或 `网关`（透明网关） |
 | `user` | 精确匹配代理用户名 |
-| `status` | `ok` / `quota` / `auth_failed` / `upstream_error` / `error` |
-| `q` | 在用户、客户端、目标、协议、节点、状态、错误中模糊搜索 |
+| `status` | `active`（进行中）/ `ok` / `quota` / `auth_failed` / `upstream_error` / `error` |
+| `q` | 在来源、用户、客户端、目标、协议、节点、状态、错误中模糊搜索 |
 
-响应包含 `logs`、`total`（匹配总数）、`page`、`page_size` 和 `count`。每条记录包含时间、来源（`代理` / `网关`）、用户、客户端 IP、目标 `host:port`、目标协议（`protocol`，如 `HTTPS` / `HTTP` / `QUIC` / `DNS` / `TCP`）、实际转发节点（`node`，mihomo 链路最后一跳）与完整链路（`chain`）、状态、上下行字节、耗时和错误；不含密码或 URL 查询参数。透明网关连接在关闭后进入该列表，用户为 `网关`；显式代理会在内核暴露该连接时补齐实际节点，极短连接可能显示 `—`。
+响应包含 `logs`、`total`（匹配总数）、`page`、`page_size` 和 `count`。每条记录包含时间、来源（`代理` / `网关`）、用户、客户端 IP、目标 `host:port`、目标协议（`protocol`，如 `HTTPS` / `HTTP` / `QUIC` / `DNS` / `TCP`）、实际转发节点（`node`，mihomo 链路最后一跳）与完整链路（`chain`）、状态、上下行字节、耗时和错误；不含密码或 URL 查询参数。连接建立后会立即以 `active` 状态出现在列表中，透明网关用户固定为 `网关`；连接关闭后原地更新为最终 `status`、字节、耗时和错误，不会为同一连接新增第二行。显式代理会在内核暴露该连接时补齐实际节点，极短连接可能显示 `—`。进行中的 `duration_ms` 按当前时间实时计算；持久化流量记录仍只在连接关闭后写入。
 
 ```http
 DELETE /api/proxy/logs
