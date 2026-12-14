@@ -1305,15 +1305,6 @@
     return `${direct}${extra}${groupOptions}${nodeOptions}`;
   }
 
-  function proxyRuleTargetListTemplate() {
-    const { groups, nodes } = proxyRuleTargets();
-    return `<datalist id="proxy-rule-target-list">
-      <option value="DIRECT">DIRECT（直连）</option>
-      ${groups.map((name) => `<option value="${escAttr(name)}">策略组</option>`).join("")}
-      ${nodes.map((name) => `<option value="${escAttr(name)}">节点</option>`).join("")}
-    </datalist>`;
-  }
-
   function proxyRulesTemplate() {
     const proxy = state.data?.proxy || {};
     const mode = proxy.mode || "rule";
@@ -1336,10 +1327,10 @@
         : `<div class="table-empty">还没有自定义规则。未命中自定义规则时沿用内置规则，主选择组默认直连。</div>`}
         <div class="proxy-rule-add">
           <input data-proxy-rule-match type="text" placeholder="example.com 或 1.2.3.4:443" autocomplete="off" spellcheck="false">
-          <input data-proxy-rule-target-value list="proxy-rule-target-list" type="text" value="DIRECT" placeholder="节点 / 策略组，默认 DIRECT" autocomplete="off" spellcheck="false">
+          <select data-proxy-rule-target-value aria-label="目标节点或分组">${proxyRuleTargetOptions("DIRECT")}</select>
           <button class="btn btn-small btn-primary" data-action="add-proxy-rule" type="button">${ICONS.plus} 添加规则</button>
         </div>
-        <div class="form-note">域名按后缀匹配（含子域名）；IP 可写 <code>1.2.3.4:443</code>，IPv6 带端口写成 <code>[2001:db8::1]:443</code>，不带端口匹配所有端口。目标留空默认 <code>DIRECT</code>。规则只作用于本地代理，不会写入 <code>/sub/&lt;token&gt;</code> 输出订阅。</div>`;
+        <div class="form-note">域名按后缀匹配（含子域名）；IP 可写 <code>1.2.3.4:443</code>，IPv6 带端口写成 <code>[2001:db8::1]:443</code>，不带端口匹配所有端口。目标默认 <code>DIRECT</code>，也可直接选择策略组或节点。规则只作用于本地代理，不会写入 <code>/sub/&lt;token&gt;</code> 输出订阅。</div>`;
     return `<section class="panel proxy-rules-panel">
       <div class="panel-head">
         <div><h3>自定义分流规则</h3><p>规则模式下按域名 / IP（可带端口）指定节点或策略组，优先于内置规则</p></div>
@@ -1347,7 +1338,6 @@
       </div>
       <div class="panel-body">
         ${ruleBody}
-        ${proxyRuleTargetListTemplate()}
       </div>
     </section>`;
   }

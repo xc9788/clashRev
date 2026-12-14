@@ -1401,6 +1401,7 @@ details.advanced[open] summary { margin-bottom: 12px; }
 .proxy-rule-actions { width: 52px; text-align: right; white-space: nowrap; }
 .proxy-rule-add { display: grid; grid-template-columns: minmax(220px, 1.4fr) minmax(200px, 1fr) auto; gap: 10px; align-items: center; margin-top: 14px; }
 .proxy-rule-add input { min-width: 0; }
+.proxy-rule-add select { min-width: 0; }
 .proxy-rules-panel .form-note { margin-top: 10px; }
 .proxy-traffic-head { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
 .proxy-traffic-head > div { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255,255,255,.02); }
