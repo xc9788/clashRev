@@ -22,6 +22,22 @@ rules:
   - MATCH,G
 `
 
+func assertStringList(t *testing.T, value any, want []string) {
+	t.Helper()
+	got, ok := value.([]any)
+	if !ok {
+		t.Fatalf("value = %#v, want []any", value)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("value = %#v, want %#v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("value[%d] = %v, want %v", i, got[i], want[i])
+		}
+	}
+}
+
 func testManager(t *testing.T, enabled bool) *Manager {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
@@ -84,6 +100,13 @@ func TestGatewayConfigEnablesTPROXY(t *testing.T) {
 	if dns["enhanced-mode"] != "fake-ip" {
 		t.Fatalf("dns.enhanced-mode = %v", dns["enhanced-mode"])
 	}
+	if dns["respect-rules"] != true {
+		t.Fatalf("dns.respect-rules = %v, want true", dns["respect-rules"])
+	}
+	assertStringList(t, dns["default-nameserver"], []string{"223.5.5.5", "119.29.29.29"})
+	assertStringList(t, dns["nameserver"], []string{"https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"})
+	assertStringList(t, dns["proxy-server-nameserver"], []string{"https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"})
+	assertStringList(t, dns["fallback"], []string{"https://dns.google/dns-query", "https://cloudflare-dns.com/dns-query"})
 	tun, _ := cfg["tun"].(map[string]any)
 	if tun["enable"] != false {
 		t.Fatalf("tun.enable = %v, want false", tun["enable"])
