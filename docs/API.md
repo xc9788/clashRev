@@ -162,6 +162,27 @@ curl -H "X-Admin-Token: $TOKEN" \
 
 `SourceView` 还包含 `kind`（`url` / `file`）和 `file_name`（文件源原始文件名）。
 
+## 本地出口定位
+
+```http
+GET /api/local-location
+```
+
+返回服务端通过国内 IP 出口查询到的位置，供节点健康页绘制本地连线。结果在进程内缓存 6 小时；上游查询失败时 `available` 为 `false`，前端回退到浏览器时区估算。
+
+```json
+{
+  "available": true,
+  "location": {
+    "lat": 30.2936456,
+    "lon": 120.161422,
+    "name": "杭州",
+    "ip": "125.122.85.53",
+    "source": "ipip"
+  }
+}
+```
+
 ## 节点矩阵
 
 ```http
