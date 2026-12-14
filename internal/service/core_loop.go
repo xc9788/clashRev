@@ -119,6 +119,26 @@ func (s *Service) rebuildCore(ctx context.Context) {
 		s.core.SetError(fmt.Errorf("生成本地代理探测配置失败: %w", err))
 		return
 	}
+	mode := normalizeProxyMode(state.Proxy.Mode)
+	if mode == "" {
+		mode = s.cfg.CoreMode
+	}
+	raw, ruleWarnings, err := injectLocalProxyRules(raw, mode, state.Proxy.Rules)
+	if err != nil {
+		s.core.SetError(fmt.Errorf("应用本地代理自定义规则失败: %w", err))
+		return
+	}
+	for _, warning := range ruleWarnings {
+		s.log.Warn("本地代理自定义规则未生效", "detail", warning)
+	}
+	// The simplified fallback config has the same active proxies and groups,
+	// so keep the user's local rules there too if the probe-augmented config is
+	// rejected by the kernel.
+	if fallbackRaw, _, fallbackErr := injectLocalProxyRules(result.YAML, mode, state.Proxy.Rules); fallbackErr == nil {
+		result.YAML = fallbackRaw
+	} else {
+		s.log.Warn("回退配置应用本地代理自定义规则失败", "error", fallbackErr)
+	}
 	applied := false
 	if err := s.core.Apply(ctx, raw, profile, names); err != nil {
 		s.log.Warn("完整内核配置加载失败，回退为仅当前输出配置", "error", err)

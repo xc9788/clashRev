@@ -19,6 +19,10 @@ const (
 	ProxyPortMin    = 18787
 	ProxyPortMax    = 18797
 
+	// ProxyTargetDirect is the built-in direct outbound. A local proxy rule
+	// without an explicit target defaults to it.
+	ProxyTargetDirect = "DIRECT"
+
 	RefreshInterval = "interval"
 	RefreshDaily    = "daily"
 	RefreshOnDemand = "on_demand"
@@ -521,6 +525,21 @@ type ProxySettings struct {
 	ProfileID string `json:"profile_id,omitempty"`
 	Mode      string `json:"mode,omitempty"`
 	Port      int    `json:"port,omitempty"`
+	// Rules is a local-proxy-only routing table applied when Mode is "rule".
+	// It is prepended to the generated profile rules, so an explicit
+	// domain/IP mapping wins over the built-in direct/geo rules. The output
+	// subscription served on /sub/<token> is not affected.
+	Rules []ProxyRule `json:"rules,omitempty"`
+}
+
+// ProxyRule maps one destination to a node, a strategy group or DIRECT.
+//
+// Match accepts a domain (matched as a suffix, so subdomains are included), an
+// IPv4/IPv6 address, or a CIDR, each with an optional :port. Target is the
+// exact mihomo proxy-group or proxy name; an empty target means DIRECT.
+type ProxyRule struct {
+	Match  string `json:"match"`
+	Target string `json:"target,omitempty"`
 }
 
 // ProxyUser is a LAN proxy account. Passwords are stored as salted SHA-256

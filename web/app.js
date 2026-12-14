@@ -593,6 +593,14 @@
       if (event.target.matches("[data-proxy-profile]")) {
         updateProxySettings({ profile_id: event.target.value }, "代理出口订阅已切换");
       }
+      if (event.target.matches("[data-proxy-rule-target]")) {
+        const index = Number(event.target.dataset.index);
+        const rules = [...(state.data?.proxy?.rules || [])];
+        if (!Number.isInteger(index) || index < 0 || index >= rules.length) return;
+        if ((rules[index].target || "DIRECT") === event.target.value) return;
+        rules[index] = { ...rules[index], target: event.target.value };
+        updateProxySettings({ rules }, "规则目标已更新");
+      }
       if (event.target.matches("[data-proxy-log-status]")) {
         state.proxyFilters.status = event.target.value;
         state.proxyPage = 1;
@@ -955,6 +963,12 @@
     if (target) target.innerHTML = proxyGroupBodyTemplate();
   }
 
+  function renderProxyRulesPanel() {
+    if (state.tab !== "proxy" || state.proxyTab !== "overview") return;
+    const panel = $(".proxy-rules-panel");
+    if (panel) panel.outerHTML = proxyRulesTemplate();
+  }
+
   async function loadProxyGroups({ silent = false } = {}) {
     try {
       const data = await api("/api/proxy/groups");
@@ -963,6 +977,7 @@
         state.proxyGroupName = state.proxyGroups.find((item) => item.name === "🚀 节点选择")?.name || state.proxyGroups[0]?.name || "";
       }
       if (state.tab === "proxy") renderProxyGroups();
+      renderProxyRulesPanel();
     } catch (error) {
       if (error instanceof UnauthorizedError) {
         handleUnauthorized();
@@ -971,6 +986,7 @@
       if (!silent) toast(error.message, "error");
       state.proxyGroups = [];
       if (state.tab === "proxy") renderProxyGroups();
+      renderProxyRulesPanel();
     }
   }
 
@@ -1019,7 +1035,7 @@
     else if (active === "logs") body = proxyLogsPanelTemplate();
     else if (active === "traffic") body = trafficPanelTemplate();
     else if (active === "accounts") body = `${proxyGroupsTemplate()}${proxyUsersTemplate()}`;
-    else body = `${corePanelTemplate()}${proxySettingsTemplate()}${proxyChartPanelTemplate()}`;
+    else body = `${corePanelTemplate()}${proxySettingsTemplate()}${proxyRulesTemplate()}${proxyChartPanelTemplate()}`;
     return `
       <div class="proxy-subnav" role="tablist" aria-label="本地代理功能">
         ${tabs.map(([key, label, hint]) => `<button class="proxy-subnav-item ${active === key ? "is-active" : ""}" data-proxy-tab="${key}" type="button" role="tab" aria-selected="${active === key}">
@@ -1242,6 +1258,98 @@
           </div>
         </div>
       </section>`;
+  }
+
+  // proxyRuleTargets collects strategy groups and physical node names from the
+  // live kernel groups so the rule editor can suggest valid targets. It is
+  // read-only and tolerates an empty/never-loaded group list.
+  function proxyRuleTargets() {
+    const groups = [];
+    const nodes = [];
+    const seenGroups = new Set();
+    const seenNodes = new Set();
+    for (const group of state.proxyGroups || []) {
+      const name = String(group?.name || "").trim();
+      if (name && !seenGroups.has(name)) {
+        seenGroups.add(name);
+        groups.push(name);
+      }
+      for (const node of group?.nodes || []) {
+        const nodeName = String(node?.name || "").trim();
+        if (!nodeName || seenGroups.has(nodeName) || seenNodes.has(nodeName)) continue;
+        seenNodes.add(nodeName);
+        nodes.push(nodeName);
+      }
+    }
+    const builtin = new Set(["DIRECT", "REJECT", "REJECT-DROP", "PASS"]);
+    return {
+      groups,
+      nodes: nodes.filter((name) => !seenGroups.has(name) && !builtin.has(name.toUpperCase())),
+    };
+  }
+
+  function proxyRuleTargetOptions(selected) {
+    const value = String(selected || "DIRECT");
+    const { groups, nodes } = proxyRuleTargets();
+    const known = new Set(["DIRECT", ...groups, ...nodes]);
+    const direct = `<option value="DIRECT" ${value === "DIRECT" ? "selected" : ""}>DIRECT（直连）</option>`;
+    const extra = value !== "DIRECT" && !known.has(value)
+      ? `<option value="${escAttr(value)}" selected>${esc(value)}（当前配置中未找到）</option>`
+      : "";
+    const groupOptions = groups.length
+      ? `<optgroup label="策略组">${groups.map((name) => `<option value="${escAttr(name)}" ${name === value ? "selected" : ""}>${esc(name)}</option>`).join("")}</optgroup>`
+      : "";
+    const nodeOptions = nodes.length
+      ? `<optgroup label="节点">${nodes.map((name) => `<option value="${escAttr(name)}" ${name === value ? "selected" : ""}>${esc(name)}</option>`).join("")}</optgroup>`
+      : "";
+    return `${direct}${extra}${groupOptions}${nodeOptions}`;
+  }
+
+  function proxyRuleTargetListTemplate() {
+    const { groups, nodes } = proxyRuleTargets();
+    return `<datalist id="proxy-rule-target-list">
+      <option value="DIRECT">DIRECT（直连）</option>
+      ${groups.map((name) => `<option value="${escAttr(name)}">策略组</option>`).join("")}
+      ${nodes.map((name) => `<option value="${escAttr(name)}">节点</option>`).join("")}
+    </datalist>`;
+  }
+
+  function proxyRulesTemplate() {
+    const proxy = state.data?.proxy || {};
+    const mode = proxy.mode || "rule";
+    const rules = Array.isArray(proxy.rules) ? proxy.rules : [];
+    const rows = rules.map((rule, index) => {
+      const target = rule.target || "DIRECT";
+      return `<tr>
+        <td class="mono proxy-rule-match">${esc(rule.match || "—")}</td>
+        <td><select class="proxy-rule-target" data-proxy-rule-target data-index="${index}" aria-label="规则目标">${proxyRuleTargetOptions(target)}</select></td>
+        <td class="proxy-rule-actions"><button class="icon-btn" data-action="delete-proxy-rule" data-index="${index}" title="删除规则" aria-label="删除规则" type="button">${ICONS.trash}</button></td>
+      </tr>`;
+    }).join("");
+    const ruleBody = mode !== "rule"
+      ? `<div class="table-empty">当前路由模式是${mode === "global" ? "「全局」" : "「直连」"}。切回「规则」后，这里的自定义分流规则才会生效。</div>`
+      : `${rules.length
+        ? `<div class="node-table-wrap proxy-rule-table-wrap"><table class="node-table proxy-rule-table">
+            <thead><tr><th>域名 / IP / 端口</th><th>目标节点或分组</th><th>操作</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table></div>`
+        : `<div class="table-empty">还没有自定义规则。未命中自定义规则时沿用内置规则，主选择组默认直连。</div>`}
+        <div class="proxy-rule-add">
+          <input data-proxy-rule-match type="text" placeholder="example.com 或 1.2.3.4:443" autocomplete="off" spellcheck="false">
+          <input data-proxy-rule-target-value list="proxy-rule-target-list" type="text" value="DIRECT" placeholder="节点 / 策略组，默认 DIRECT" autocomplete="off" spellcheck="false">
+          <button class="btn btn-small btn-primary" data-action="add-proxy-rule" type="button">${ICONS.plus} 添加规则</button>
+        </div>
+        <div class="form-note">域名按后缀匹配（含子域名）；IP 可写 <code>1.2.3.4:443</code>，IPv6 带端口写成 <code>[2001:db8::1]:443</code>，不带端口匹配所有端口。目标留空默认 <code>DIRECT</code>。规则只作用于本地代理，不会写入 <code>/sub/&lt;token&gt;</code> 输出订阅。</div>`;
+    return `<section class="panel proxy-rules-panel">
+      <div class="panel-head">
+        <div><h3>自定义分流规则</h3><p>规则模式下按域名 / IP（可带端口）指定节点或策略组，优先于内置规则</p></div>
+        <span class="badge ${mode === "rule" ? "blue" : "muted"}">${mode === "rule" ? `${rules.length} 条` : "规则模式未启用"}</span>
+      </div>
+      <div class="panel-body">
+        ${ruleBody}
+        ${proxyRuleTargetListTemplate()}
+      </div>
+    </section>`;
   }
 
   function proxyChartTemplate() {
@@ -6014,6 +6122,25 @@
         return;
       }
       await updateProxySettings({ port }, `代理端口已切换到 ${port}`);
+      return;
+    }
+    if (action === "add-proxy-rule") {
+      const match = ($("[data-proxy-rule-match]")?.value || "").trim();
+      const target = ($("[data-proxy-rule-target-value]")?.value || "").trim() || "DIRECT";
+      if (!match) {
+        toast("请先填写域名或 IP", "warn");
+        return;
+      }
+      const rules = [...(state.data?.proxy?.rules || []), { match, target }];
+      await updateProxySettings({ rules }, "自定义规则已添加");
+      return;
+    }
+    if (action === "delete-proxy-rule") {
+      const index = Number(target.dataset.index);
+      const rules = [...(state.data?.proxy?.rules || [])];
+      if (!Number.isInteger(index) || index < 0 || index >= rules.length) return;
+      rules.splice(index, 1);
+      await updateProxySettings({ rules }, "自定义规则已删除");
       return;
     }
     if (action === "clear-proxy-logs") {
