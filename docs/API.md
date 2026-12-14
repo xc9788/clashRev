@@ -467,9 +467,9 @@ GET /api/proxy/logs?page=1&page_size=50&source=网关&user=alice&status=active&q
 | `source` | 来源：`代理`（端口代理）或 `网关`（透明网关） |
 | `user` | 精确匹配代理用户名 |
 | `status` | `active`（进行中）/ `ok` / `quota` / `auth_failed` / `upstream_error` / `error` |
-| `q` | 在来源、用户、客户端、目标、协议、节点、状态、错误中模糊搜索 |
+| `q` | 在来源、用户、客户端、目标、协议、分组、节点、状态、错误中模糊搜索 |
 
-响应包含 `logs`、`total`（匹配总数）、`page`、`page_size` 和 `count`。每条记录包含时间、来源（`代理` / `网关`）、用户、客户端 IP、目标 `host:port`、目标协议（`protocol`，如 `HTTPS` / `HTTP` / `QUIC` / `DNS` / `TCP`）、实际转发节点（`node`，mihomo 链路最后一跳）与完整链路（`chain`）、状态、上下行字节、耗时和错误；不含密码或 URL 查询参数。连接建立后会立即以 `active` 状态出现在列表中，透明网关用户固定为 `网关`；连接关闭后原地更新为最终 `status`、字节、耗时和错误，不会为同一连接新增第二行。端口代理的 `CONNECT` / SOCKS5 上游握手默认最多等待 15 秒，超时或上游返回非 2xx 时同一行会变为 `upstream_error`，`error` 字段包含“建立隧道超时”或上游 HTTP 状态。显式代理会在内核暴露该连接时补齐实际节点，极短连接可能显示 `—`。进行中的 `duration_ms` 按当前时间实时计算；持久化流量记录仍只在连接关闭后写入。
+响应包含 `logs`、`total`（匹配总数）、`page`、`page_size` 和 `count`。每条记录包含时间、来源（`代理` / `网关`）、用户、客户端 IP、目标 `host:port`、目标协议（`protocol`，如 `HTTPS` / `HTTP` / `QUIC` / `DNS` / `TCP`）、实际转发节点（`node`，mihomo `chains` 首跳的真实出口）、转发分组（`group`，最外层策略组，直连时为空）与完整链路（`chain`，从分组到节点的 ` → ` 路径）、状态、上下行字节、耗时和错误；不含密码或 URL 查询参数。连接建立后会立即以 `active` 状态出现在列表中，透明网关用户固定为 `网关`；连接关闭后原地更新为最终 `status`、字节、耗时和错误，不会为同一连接新增第二行。端口代理的 `CONNECT` / SOCKS5 上游握手默认最多等待 15 秒，超时或上游返回非 2xx 时同一行会变为 `upstream_error`，`error` 字段包含“建立隧道超时”或上游 HTTP 状态。内核暴露连接后，解析出的分组与节点会回写到内存日志行，刷新页面后仍会显示；显式代理在内核暴露该连接时补齐，极短连接可能显示 `—`。进行中的 `duration_ms` 按当前时间实时计算；持久化流量记录仍只在连接关闭后写入。
 
 ```http
 DELETE /api/proxy/logs
@@ -562,7 +562,7 @@ GET /api/proxy/traffic?days=1&ip=192.168.1.23&site=douyin&page=1&page_size=50
 | `site` | 站点 id，例如 `douyin`、`bilibili`、`other` |
 | `user` | 精确匹配代理用户名 |
 | `status` | `ok` / `quota` / `auth_failed` / `upstream_error` / `error` |
-| `q` | 在用户、目标、协议、节点、站点、状态、客户端 MAC 与主机名中模糊搜索 |
+| `q` | 在用户、目标、协议、分组、节点、站点、状态、客户端 MAC 与主机名中模糊搜索 |
 | `page` | 页码，从 1 开始，默认 1 |
 | `page_size` | 每页条数，默认 50，最大 500 |
 
@@ -586,6 +586,7 @@ GET /api/proxy/traffic?days=1&ip=192.168.1.23&site=douyin&page=1&page_size=50
       "host": "www.douyin.com",
       "protocol": "HTTPS",
       "node": "🇯🇵 日本 01",
+      "group": "Proxy",
       "chain": "Proxy → 🇯🇵 日本 01",
       "site": "douyin",
       "status": "ok",
@@ -597,7 +598,7 @@ GET /api/proxy/traffic?days=1&ip=192.168.1.23&site=douyin&page=1&page_size=50
 }
 ```
 
-`client_scope` 为 `lan`（同网段，MAC 可观测）或 `wan`（经路由器 / NAT 进入），schema 1 的历史行该字段为空。MAC 与主机名仅在主机能观测到时返回。`protocol` 为目标协议，`node` 为实际转发节点（内核链路最后一跳），`chain` 为完整链路；schema 2 及更早的历史行这些字段为空，界面显示 `—`。
+`client_scope` 为 `lan`（同网段，MAC 可观测）或 `wan`（经路由器 / NAT 进入），schema 1 的历史行该字段为空。MAC 与主机名仅在主机能观测到时返回。`protocol` 为目标协议，`node` 为实际转发节点（内核链路首跳），`group` 为最外层转发分组，`chain` 为从分组到节点的完整链路；schema 2 及更早的历史行缺少协议、节点与链路，schema 3 及更早的历史行缺少分组，界面会以已有字段显示。
 
 按站点、客户端或自然日汇总：
 

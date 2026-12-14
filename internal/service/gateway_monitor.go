@@ -49,6 +49,7 @@ type transparentConn struct {
 	target   string
 	protocol string
 	node     string
+	group    string
 	chain    string
 	up       int64
 	down     int64
@@ -59,6 +60,7 @@ type transparentConn struct {
 type routeInfo struct {
 	protocol string
 	node     string
+	group    string
 	chain    string
 	seen     time.Time
 }
@@ -108,6 +110,9 @@ func (s *Service) pollTransparent(ctx context.Context, now time.Time) {
 	// Keep the loopback chain index fresh even when transparent mode is off:
 	// the explicit 18787 proxy also forwards through the kernel.
 	s.transparent.observeRoutes(conns, now)
+	// Write the resolved path back into the explicit-proxy log ring before the
+	// route cache expires, so a page reload still has the node to display.
+	s.annotateGatewayRoutes()
 	if s.netgate == nil {
 		return
 	}
@@ -147,7 +152,7 @@ func (s *Service) observeTransparent(conns []core.Connection, gatewayIP string, 
 			if start.IsZero() {
 				start = now
 			}
-			node, chain := chainSummary(conn.Chains)
+			node, group, chain := chainSummary(conn.Chains)
 			protocol := gateway.ClassifyProtocol(conn.Metadata.Network, conn.Metadata.DestinationPort)
 			ident := s.clientIdentity(source)
 			entry := &gateway.LogEntry{
@@ -162,6 +167,7 @@ func (s *Service) observeTransparent(conns []core.Connection, gatewayIP string, 
 				Target:      target,
 				Protocol:    protocol,
 				Node:        node,
+				Group:       group,
 				Chain:       chain,
 				Status:      "active",
 				DurationMS:  liveDuration(start, now),
@@ -175,6 +181,7 @@ func (s *Service) observeTransparent(conns []core.Connection, gatewayIP string, 
 				target:   target,
 				protocol: protocol,
 				node:     node,
+				group:    group,
 				chain:    chain,
 				up:       up,
 				down:     down,
@@ -196,7 +203,7 @@ func (s *Service) observeTransparent(conns []core.Connection, gatewayIP string, 
 			}
 			existing.target = target
 			if existing.node == "" {
-				existing.node, existing.chain = chainSummary(conn.Chains)
+				existing.node, existing.group, existing.chain = chainSummary(conn.Chains)
 			}
 			if existing.protocol == "" {
 				existing.protocol = gateway.ClassifyProtocol(conn.Metadata.Network, conn.Metadata.DestinationPort)
@@ -227,6 +234,7 @@ func (s *Service) observeTransparent(conns []core.Connection, gatewayIP string, 
 				Target:      item.target,
 				Protocol:    item.protocol,
 				Node:        item.node,
+				Group:       item.group,
 				Chain:       item.chain,
 			}
 			item.entry = entry
@@ -234,6 +242,7 @@ func (s *Service) observeTransparent(conns []core.Connection, gatewayIP string, 
 		entry.Target = item.target
 		entry.Protocol = item.protocol
 		entry.Node = item.node
+		entry.Group = item.group
 		entry.Chain = item.chain
 		entry.Up = item.up
 		entry.Down = item.down
@@ -265,6 +274,7 @@ func (m *transparentMonitor) refreshLogLocked(item *transparentConn, now time.Ti
 	entry.Target = item.target
 	entry.Protocol = item.protocol
 	entry.Node = item.node
+	entry.Group = item.group
 	entry.Chain = item.chain
 	entry.Up = item.up
 	entry.Down = item.down
@@ -332,10 +342,11 @@ func (m *transparentMonitor) observeRoutes(conns []core.Connection, now time.Tim
 		if key == "" {
 			continue
 		}
-		node, chain := chainSummary(conn.Chains)
+		node, group, chain := chainSummary(conn.Chains)
 		m.routes[key] = routeInfo{
 			protocol: gateway.ClassifyProtocol(conn.Metadata.Network, conn.Metadata.DestinationPort),
 			node:     node,
+			group:    group,
 			chain:    chain,
 			seen:     now,
 		}
@@ -360,9 +371,37 @@ func (m *transparentMonitor) lookupRoute(target string) (routeInfo, bool) {
 	return item, ok
 }
 
-// chainSummary turns mihomo's chains array into the display node (the last
-// hop) plus a readable full path.
-func chainSummary(chains []string) (node, chain string) {
+// annotateGatewayRoutes copies the freshly observed kernel chain into the
+// explicit-proxy log ring. The route cache expires after a few seconds, so
+// persisting the answer here is what keeps the node visible after the console
+// is reloaded. It is called once per kernel poll and only touches rows that do
+// not have a node yet.
+func (s *Service) annotateGatewayRoutes() {
+	s.gatewayMu.RLock()
+	server := s.gateway
+	s.gatewayMu.RUnlock()
+	if server == nil {
+		return
+	}
+	for _, entry := range server.Logs(gateway.LogFilter{Limit: 1000}) {
+		if entry.Node != "" {
+			continue
+		}
+		route, ok := s.transparent.lookupRoute(entry.Target)
+		if !ok {
+			continue
+		}
+		server.AnnotateLog(entry.ID, route.node, route.group, route.chain, route.protocol)
+	}
+}
+
+// chainSummary turns mihomo's chains array into the actual outbound node, the
+// outermost policy group that selected it, and a readable path. mihomo builds
+// the array from the inside out: the first element is the real outbound
+// adapter and every wrapping selector/URLTest group appends itself, so the
+// last element is the group the rule matched. Returning the last element as
+// the node would label every grouped connection with the group name.
+func chainSummary(chains []string) (node, group, chain string) {
 	parts := make([]string, 0, len(chains))
 	for _, item := range chains {
 		item = strings.TrimSpace(item)
@@ -371,9 +410,17 @@ func chainSummary(chains []string) (node, chain string) {
 		}
 	}
 	if len(parts) == 0 {
-		return "", ""
+		return "", "", ""
 	}
-	return parts[len(parts)-1], strings.Join(parts, " → ")
+	node = parts[0]
+	if len(parts) > 1 {
+		group = parts[len(parts)-1]
+	}
+	hops := make([]string, len(parts))
+	for i, part := range parts {
+		hops[len(parts)-1-i] = part
+	}
+	return node, group, strings.Join(hops, " → ")
 }
 
 // routeHost normalises a target or a connection's host/destination into the

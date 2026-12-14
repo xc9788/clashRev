@@ -288,17 +288,17 @@ func TestMigrationAddsDeviceColumns(t *testing.T) {
 	}
 	defer store.Close()
 	logs := waitLogs(t, store, 1)
-	if logs[0].ClientMAC != "" || logs[0].ClientScope != "" || logs[0].Protocol != "" || logs[0].Node != "" || logs[0].Chain != "" {
+	if logs[0].ClientMAC != "" || logs[0].ClientScope != "" || logs[0].Protocol != "" || logs[0].Node != "" || logs[0].Group != "" || logs[0].Chain != "" {
 		t.Fatalf("legacy row should have empty new fields: %+v", logs[0])
 	}
 
-	store.Record(Entry{TS: time.Now(), User: "bob", ClientIP: "192.168.1.20", ClientMAC: "aa:bb:cc:dd:ee:02", ClientName: "tv", ClientScope: "lan", Host: "example.org", Protocol: "HTTPS", Node: "🇯🇵 日本 01", Chain: "Proxy → 🇯🇵 日本 01", Status: "ok"})
+	store.Record(Entry{TS: time.Now(), User: "bob", ClientIP: "192.168.1.20", ClientMAC: "aa:bb:cc:dd:ee:02", ClientName: "tv", ClientScope: "lan", Host: "example.org", Protocol: "HTTPS", Node: "🇯🇵 日本 01", Group: "Proxy", Chain: "Proxy → 🇯🇵 日本 01", Status: "ok"})
 	logs = waitLogs(t, store, 2)
 	if logs[0].ClientMAC != "aa:bb:cc:dd:ee:02" || logs[0].ClientName != "tv" || logs[0].ClientScope != "lan" {
 		t.Fatalf("new row device fields = %+v", logs[0])
 	}
-	if logs[0].Protocol != "HTTPS" || logs[0].Node != "🇯🇵 日本 01" || logs[0].Chain != "Proxy → 🇯🇵 日本 01" {
-		t.Fatalf("new row protocol/chain = %+v", logs[0])
+	if logs[0].Protocol != "HTTPS" || logs[0].Node != "🇯🇵 日本 01" || logs[0].Group != "Proxy" || logs[0].Chain != "Proxy → 🇯🇵 日本 01" {
+		t.Fatalf("new row protocol/node/chain = %+v", logs[0])
 	}
 }
 

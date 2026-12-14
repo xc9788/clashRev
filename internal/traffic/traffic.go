@@ -32,7 +32,7 @@ const (
 	flushInterval  = 500 * time.Millisecond
 	queueSize      = 4096
 	cleanupPeriod  = time.Hour
-	schemaVersion  = 3
+	schemaVersion  = 4
 	databaseName   = "traffic.db"
 	siteConfigName = "traffic-sites.json"
 )
@@ -51,10 +51,13 @@ type Entry struct {
 	Host        string `json:"host"`
 	// Protocol is the target application protocol (HTTPS/HTTP/QUIC/DNS/TCP…).
 	Protocol string `json:"protocol,omitempty"`
-	// Node is the proxy node that actually carried the connection and Chain is
-	// the full kernel chain. Both are empty when the kernel did not expose the
-	// connection (e.g. a very short explicit-proxy connection).
+	// Node is the proxy node that actually carried the connection, Group is
+	// the outermost policy group that selected it, and Chain is the full
+	// kernel path from the group down to the node. They are empty when the
+	// kernel did not expose the connection (e.g. a very short explicit-proxy
+	// connection).
 	Node       string `json:"node,omitempty"`
+	Group      string `json:"group,omitempty"`
 	Chain      string `json:"chain,omitempty"`
 	Site       string `json:"site"`
 	Status     string `json:"status"`
@@ -232,6 +235,7 @@ func migrate(db *sql.DB) error {
 			host TEXT NOT NULL,
 			protocol TEXT NOT NULL DEFAULT '',
 			node TEXT NOT NULL DEFAULT '',
+			group_name TEXT NOT NULL DEFAULT '',
 			chain TEXT NOT NULL DEFAULT '',
 			site TEXT NOT NULL,
 			status TEXT NOT NULL,
@@ -272,6 +276,7 @@ func migrate(db *sql.DB) error {
 		{"client_scope", `ALTER TABLE traffic_conn ADD COLUMN client_scope TEXT NOT NULL DEFAULT ''`},
 		{"protocol", `ALTER TABLE traffic_conn ADD COLUMN protocol TEXT NOT NULL DEFAULT ''`},
 		{"node", `ALTER TABLE traffic_conn ADD COLUMN node TEXT NOT NULL DEFAULT ''`},
+		{"group_name", `ALTER TABLE traffic_conn ADD COLUMN group_name TEXT NOT NULL DEFAULT ''`},
 		{"chain", `ALTER TABLE traffic_conn ADD COLUMN chain TEXT NOT NULL DEFAULT ''`},
 	}
 	existing, err := tableColumns(db, "traffic_conn")
@@ -390,8 +395,8 @@ func (s *Store) writeBatch(batch []Entry) error {
 		return err
 	}
 	defer tx.Rollback()
-	connStmt, err := tx.Prepare(`INSERT INTO traffic_conn(ts, client_ip, client_mac, client_name, client_scope, user, host, protocol, node, chain, site, status, up, down, ms)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	connStmt, err := tx.Prepare(`INSERT INTO traffic_conn(ts, client_ip, client_mac, client_name, client_scope, user, host, protocol, node, group_name, chain, site, status, up, down, ms)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -431,8 +436,9 @@ func (s *Store) writeBatch(batch []Entry) error {
 		hour := unix / 3600
 		protocol := strings.TrimSpace(entry.Protocol)
 		node := strings.TrimSpace(entry.Node)
+		group := strings.TrimSpace(entry.Group)
 		chain := strings.TrimSpace(entry.Chain)
-		if _, err := connStmt.Exec(unix, ip, entry.ClientMAC, entry.ClientName, entry.ClientScope, user, host, protocol, node, chain, site, status, entry.Up, entry.Down, entry.DurationMS); err != nil {
+		if _, err := connStmt.Exec(unix, ip, entry.ClientMAC, entry.ClientName, entry.ClientScope, user, host, protocol, node, group, chain, site, status, entry.Up, entry.Down, entry.DurationMS); err != nil {
 			return err
 		}
 		if _, err := hourStmt.Exec(hour, ip, site, entry.Up, entry.Down, errors); err != nil {
@@ -520,7 +526,7 @@ func (s *Store) LogsPage(filter Filter) ([]Entry, int, error) {
 		return nil, 0, err
 	}
 	queryArgs := append(append([]any(nil), args...), limit, offset)
-	sqlText := `SELECT ts, client_ip, client_mac, client_name, client_scope, user, host, protocol, node, chain, site, status, up, down, ms FROM traffic_conn` +
+	sqlText := `SELECT ts, client_ip, client_mac, client_name, client_scope, user, host, protocol, node, group_name, chain, site, status, up, down, ms FROM traffic_conn` +
 		clause + ` ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`
 	rows, err := s.db.Query(sqlText, queryArgs...)
 	if err != nil {
@@ -535,7 +541,7 @@ func (s *Store) LogsPage(filter Filter) ([]Entry, int, error) {
 			entry Entry
 			durMS int64
 		)
-		if err := rows.Scan(&ts, &ip, &entry.ClientMAC, &entry.ClientName, &entry.ClientScope, &entry.User, &entry.Host, &entry.Protocol, &entry.Node, &entry.Chain, &entry.Site, &entry.Status, &entry.Up, &entry.Down, &durMS); err != nil {
+		if err := rows.Scan(&ts, &ip, &entry.ClientMAC, &entry.ClientName, &entry.ClientScope, &entry.User, &entry.Host, &entry.Protocol, &entry.Node, &entry.Group, &entry.Chain, &entry.Site, &entry.Status, &entry.Up, &entry.Down, &durMS); err != nil {
 			return nil, 0, err
 		}
 		entry.TS = time.Unix(ts, 0).In(s.loc)
@@ -569,8 +575,8 @@ func (s *Store) logWhere(filter Filter) (string, []any, bool) {
 		args = append(args, status)
 	}
 	if query := strings.ToLower(strings.TrimSpace(filter.Query)); query != "" {
-		where = append(where, `(instr(lower(user), ?) > 0 OR instr(lower(host), ?) > 0 OR instr(lower(site), ?) > 0 OR instr(lower(status), ?) > 0 OR instr(lower(client_mac), ?) > 0 OR instr(lower(client_name), ?) > 0 OR instr(lower(protocol), ?) > 0 OR instr(lower(node), ?) > 0 OR instr(lower(chain), ?) > 0)`)
-		args = append(args, query, query, query, query, query, query, query, query, query)
+		where = append(where, `(instr(lower(user), ?) > 0 OR instr(lower(host), ?) > 0 OR instr(lower(site), ?) > 0 OR instr(lower(status), ?) > 0 OR instr(lower(client_mac), ?) > 0 OR instr(lower(client_name), ?) > 0 OR instr(lower(protocol), ?) > 0 OR instr(lower(node), ?) > 0 OR instr(lower(group_name), ?) > 0 OR instr(lower(chain), ?) > 0)`)
+		args = append(args, query, query, query, query, query, query, query, query, query, query)
 	}
 	from, to := filter.From, filter.To
 	if from.IsZero() {
