@@ -2444,11 +2444,8 @@
         </div>
         <div class="world-map-stage holo-stage" data-map-stage>
           <div class="holo-frame globe-frame">
-            <span class="holo-corner tl" aria-hidden="true"></span>
-            <span class="holo-corner tr" aria-hidden="true"></span>
-            <span class="holo-corner bl" aria-hidden="true"></span>
-            <span class="holo-corner br" aria-hidden="true"></span>
             <div class="holo-readout holo-readout-tl">GRID <b>30°</b> // ORTHOGRAPHIC</div>
+            <div class="holo-readout holo-readout-tc">CENTER <b data-globe-center>${formatGlobeCenter(state.globeView.lat, state.globeView.lon)}</b></div>
             <div class="holo-readout holo-readout-tr">SCAN <b>//</b> ${state.healthRun?.active ? "RUNNING" : "STANDBY"}</div>
             <div class="holo-readout holo-readout-bl">NODES <b>${inventory?.total || 0}</b> // REGIONS <b>${nodes.length}</b></div>
             <div class="holo-readout holo-readout-br">ZOOM <b data-globe-zoom>${state.globeView.zoom.toFixed(2)}×</b> // 110M</div>
@@ -2467,7 +2464,7 @@
           <div class="world-map-legend holo-legend radar-legend">
             <span class="holo-legend-title">LATENCY</span>
             ${Object.entries(LATENCY_BANDS).map(([band, item]) => `<span class="legend-${band}"><i></i>${item.label}</span>`).join("")}
-            <span class="holo-legend-note">DRAG TO ROTATE · SCROLL TO ZOOM · CLICK TO FILTER</span>
+            <span class="holo-legend-note">NATURAL EARTH 110m // OFFLINE</span>
           </div>
         </div>
       </div>`;
@@ -2480,6 +2477,15 @@
   function wrapLongitude(value) {
     const wrapped = (((Number(value) + 180) % 360) + 360) % 360 - 180;
     return wrapped === -180 ? 180 : wrapped;
+  }
+
+  function formatGlobeCoordinate(value, positive, negative) {
+    const number = Number(value) || 0;
+    return `${Math.abs(number).toFixed(1)}°${number >= 0 ? positive : negative}`;
+  }
+
+  function formatGlobeCenter(lat, lon) {
+    return `${formatGlobeCoordinate(lat, "N", "S")} / ${formatGlobeCoordinate(lon, "E", "W")}`;
   }
 
   function dot3(left, right) {
@@ -2587,7 +2593,7 @@
 
   function buildGlobeProjection(runtime, width, height) {
     const view = state.globeView;
-    const radius = Math.min(width, height) * 0.4 * view.zoom;
+    const radius = Math.min(width, height) * 0.45 * view.zoom;
     const cx = width / 2;
     const cy = height / 2;
     const key = `${width.toFixed(1)}x${height.toFixed(1)}|${view.lon.toFixed(2)}|${view.lat.toFixed(2)}|${view.zoom.toFixed(3)}`;
@@ -2758,18 +2764,27 @@
     const now = timestamp / 1000;
     const tau = Math.PI * 2;
 
+    const ambientRadius = Math.min(width, height) * 0.5;
+    const ambient = ctx.createRadialGradient(cx, cy, radius * 0.55, cx, cy, ambientRadius);
+    ambient.addColorStop(0, colorWithAlpha(palette.mid, 0.1));
+    ambient.addColorStop(0.66, colorWithAlpha(palette.mid, 0.04));
+    ambient.addColorStop(1, colorWithAlpha(palette.mid, 0));
+    ctx.fillStyle = ambient;
+    ctx.fillRect(0, 0, width, height);
+
     if (!runtime.reduceMotion) {
-      for (let index = 0; index < 34; index += 1) {
-        const starX = (index * 97.13 + 31) % width;
-        const starY = (index * 61.7 + 17) % height;
-        ctx.globalAlpha = 0.05 + 0.055 * (0.5 + 0.5 * Math.sin(now * 0.55 + index * 1.7));
+      for (let index = 0; index < 58; index += 1) {
+        const starX = (index * 131.71 + 23) % width;
+        const starY = (index * 71.3 + 11) % height;
+        ctx.globalAlpha = 0.055 + 0.07 * (0.5 + 0.5 * Math.sin(now * 0.45 + index * 1.37));
         ctx.fillStyle = palette.mid;
-        ctx.fillRect(starX, starY, 1.2, 1.2);
+        const size = index % 9 === 0 ? 1.7 : 1.1;
+        ctx.fillRect(starX, starY, size, size);
       }
       ctx.globalAlpha = 1;
     }
 
-    const haloRadius = radius * 1.16;
+    const haloRadius = radius * 1.10;
     const halo = ctx.createRadialGradient(cx, cy, radius * 0.84, cx, cy, haloRadius);
     halo.addColorStop(0, colorWithAlpha(palette.mid, 0));
     halo.addColorStop(0.58, colorWithAlpha(palette.mid, 0.14));
@@ -2778,6 +2793,53 @@
     ctx.beginPath();
     ctx.arc(cx, cy, haloRadius, 0, tau);
     ctx.fill();
+
+    ctx.save();
+    ctx.strokeStyle = colorWithAlpha(palette.mid, 0.14);
+    ctx.lineWidth = 1;
+    ctx.setLineDash([2, 8]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius * 1.03, 0, tau);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = colorWithAlpha(palette.mid, 0.06);
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius * 1.06, 0, tau);
+    ctx.stroke();
+    for (let index = 0; index < 72; index += 1) {
+      const angle = (index / 72) * tau - Math.PI / 2;
+      const major = index % 6 === 0;
+      const inner = radius * (major ? 1.03 : 1.04);
+      const outer = radius * (major ? 1.065 : 1.055);
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      ctx.strokeStyle = colorWithAlpha(palette.mid, major ? 0.26 : 0.1);
+      ctx.lineWidth = major ? 1 : 0.7;
+      ctx.beginPath();
+      ctx.moveTo(cx + inner * cos, cy + inner * sin);
+      ctx.lineTo(cx + outer * cos, cy + outer * sin);
+      ctx.stroke();
+      if (major) {
+        ctx.fillStyle = colorWithAlpha(palette.mid, 0.42);
+        ctx.beginPath();
+        ctx.arc(cx + radius * 1.055 * cos, cy + radius * 1.055 * sin, 1.4, 0, tau);
+        ctx.fill();
+      }
+    }
+    if (!runtime.reduceMotion) {
+      const angle = (now * 0.2) % tau;
+      const orbitX = cx + Math.cos(angle) * radius * 1.03;
+      const orbitY = cy + Math.sin(angle) * radius * 1.03;
+      ctx.save();
+      ctx.shadowColor = palette.band.fast;
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = colorWithAlpha(palette.band.fast, 0.8);
+      ctx.beginPath();
+      ctx.arc(orbitX, orbitY, 2, 0, tau);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
 
     const sphere = ctx.createRadialGradient(cx - radius * 0.4, cy - radius * 0.46, radius * 0.04, cx, cy, radius * 1.05);
     sphere.addColorStop(0, palette.ocean1);
@@ -2909,6 +2971,9 @@
     });
     ctx.globalAlpha = 1;
 
+    const centerTarget = runtime.stage.querySelector("[data-globe-center]");
+    const centerText = formatGlobeCenter(view.lat, view.lon);
+    if (centerTarget && centerTarget.textContent !== centerText) centerTarget.textContent = centerText;
     const zoomTarget = runtime.stage.querySelector("[data-globe-zoom]");
     const zoomText = `${view.zoom.toFixed(2)}×`;
     if (zoomTarget && zoomTarget.textContent !== zoomText) zoomTarget.textContent = zoomText;
