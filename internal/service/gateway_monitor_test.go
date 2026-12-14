@@ -162,6 +162,38 @@ func TestChainSummaryTrimsEmptyHops(t *testing.T) {
 	}
 }
 
+func TestChainSummaryKeepsFullMultiLevelPath(t *testing.T) {
+	node, group, chain := chainSummary([]string{"🇭🇰 香港 01", "🇭🇰 香港", "🚀 节点选择"})
+	if node != "🇭🇰 香港 01" || group != "🚀 节点选择" {
+		t.Fatalf("node/group = %q / %q", node, group)
+	}
+	if chain != "🚀 节点选择 → 🇭🇰 香港 → 🇭🇰 香港 01" {
+		t.Fatalf("full chain = %q", chain)
+	}
+}
+
+func TestObserveTransparentFillsGroupWhenChainExpands(t *testing.T) {
+	s := &Service{transparent: newTransparentMonitor()}
+	conn := core.Connection{
+		ID:    "c1",
+		Start: time.Now().Add(-time.Second),
+		Metadata: core.ConnectionMetadata{
+			SourceIP:        "192.168.2.23",
+			Network:         "tcp",
+			Host:            "example.com",
+			DestinationPort: "443",
+		},
+		Chains: []string{"n1"},
+	}
+	s.observeTransparent([]core.Connection{conn}, "192.168.1.10", time.Now())
+	conn.Chains = []string{"n1", "G"}
+	s.observeTransparent([]core.Connection{conn}, "192.168.1.10", time.Now())
+	logs := s.transparent.logsCopy()
+	if len(logs) != 1 || logs[0].Node != "n1" || logs[0].Group != "G" || logs[0].Chain != "G → n1" {
+		t.Fatalf("expanded chain was not applied: %+v", logs)
+	}
+}
+
 func TestFilterProxyLogsPaginates(t *testing.T) {
 	logs := []gateway.LogEntry{
 		{ID: 1, At: time.Now().Add(-3 * time.Second), User: "alice", Status: "ok"},

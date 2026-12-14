@@ -1413,8 +1413,12 @@
   function proxyNodeLabel(entry) {
     const node = entry?.node || "";
     const group = entry?.group || "";
+    const chain = entry?.chain || "";
+    // Prefer the whole kernel path (outermost group → … → real node) whenever
+    // multiple hops exist, so nested policy groups are never collapsed.
+    if (chain.includes(" → ")) return chain;
     if (group && node) return `${group} ${node}`;
-    return node || group || "—";
+    return node || chain || group || "—";
   }
 
   function proxyLogsTemplate() {

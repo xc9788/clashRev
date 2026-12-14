@@ -202,8 +202,12 @@ func (s *Service) observeTransparent(conns []core.Connection, gatewayIP string, 
 				existing.down = down
 			}
 			existing.target = target
-			if existing.node == "" {
-				existing.node, existing.group, existing.chain = chainSummary(conn.Chains)
+			if node, group, chain := chainSummary(conn.Chains); node != "" {
+				if existing.node == "" || len(chain) > len(existing.chain) {
+					existing.node = node
+					existing.group = group
+					existing.chain = chain
+				}
 			}
 			if existing.protocol == "" {
 				existing.protocol = gateway.ClassifyProtocol(conn.Metadata.Network, conn.Metadata.DestinationPort)
