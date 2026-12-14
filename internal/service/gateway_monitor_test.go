@@ -26,7 +26,7 @@ func TestObserveTransparentRecordsClosedConnection(t *testing.T) {
 			Host:            "example.com",
 			DestinationPort: "443",
 		},
-		Chains: []string{"G", "n1"},
+		Chains: []string{"n1", "G"},
 	}}
 	s.observeTransparent(conns, "192.168.1.10", time.Now())
 	active := s.transparent.logsCopy()
@@ -50,8 +50,8 @@ func TestObserveTransparentRecordsClosedConnection(t *testing.T) {
 	if logs[0].Up != 100 || logs[0].Down != 200 {
 		t.Fatalf("unexpected bytes: %+v", logs[0])
 	}
-	if logs[0].Protocol != "HTTPS" || logs[0].Node != "n1" || logs[0].Chain != "G → n1" {
-		t.Fatalf("unexpected protocol/chain: %+v", logs[0])
+	if logs[0].Protocol != "HTTPS" || logs[0].Node != "n1" || logs[0].Group != "G" || logs[0].Chain != "G → n1" {
+		t.Fatalf("unexpected protocol/node/chain: %+v", logs[0])
 	}
 	if snapshot := s.transparent.snapshot(); snapshot.Up != 100 || snapshot.Down != 200 || snapshot.Total != 1 {
 		t.Fatalf("unexpected snapshot: %+v", snapshot)
@@ -72,7 +72,7 @@ func TestObserveTransparentUpdatesActiveRow(t *testing.T) {
 			Host:            "example.com",
 			DestinationPort: "443",
 		},
-		Chains: []string{"G", "n1"},
+		Chains: []string{"n1", "G"},
 	}
 	s.observeTransparent([]core.Connection{base}, "192.168.1.10", time.Now())
 	base.Upload = 150
@@ -137,12 +137,14 @@ func TestObserveRoutesIndexesLoopbackChains(t *testing.T) {
 			Host:            "example.com",
 			DestinationPort: "443",
 		},
-		Chains: []string{"Proxy", "🇯🇵 日本 01"},
+		Chains: []string{"🇯🇵 日本 01", "Proxy"},
 	}}, now)
 
 	entry := gateway.LogEntry{Target: "example.com:443"}
-	s.enrichLogRoute(&entry)
-	if entry.Node != "🇯🇵 日本 01" || entry.Chain != "Proxy → 🇯🇵 日本 01" || entry.Protocol != "HTTPS" {
+	if !s.enrichLogRoute(&entry) {
+		t.Fatal("enrichLogRoute did not find the observed route")
+	}
+	if entry.Node != "🇯🇵 日本 01" || entry.Group != "Proxy" || entry.Chain != "Proxy → 🇯🇵 日本 01" || entry.Protocol != "HTTPS" {
 		t.Fatalf("enriched route = %+v", entry)
 	}
 	if _, ok := s.transparent.lookupRoute("other.example:443"); ok {
@@ -151,12 +153,12 @@ func TestObserveRoutesIndexesLoopbackChains(t *testing.T) {
 }
 
 func TestChainSummaryTrimsEmptyHops(t *testing.T) {
-	node, chain := chainSummary([]string{"", "G", " n1 "})
-	if node != "n1" || chain != "G → n1" {
-		t.Fatalf("chain summary = %q / %q", node, chain)
+	node, group, chain := chainSummary([]string{" n1 ", "", "G"})
+	if node != "n1" || group != "G" || chain != "G → n1" {
+		t.Fatalf("chain summary = %q / %q / %q", node, group, chain)
 	}
-	if node, chain := chainSummary(nil); node != "" || chain != "" {
-		t.Fatalf("empty chain summary = %q / %q", node, chain)
+	if node, group, chain := chainSummary(nil); node != "" || group != "" || chain != "" {
+		t.Fatalf("empty chain summary = %q / %q / %q", node, group, chain)
 	}
 }
 

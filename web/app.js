@@ -1410,6 +1410,13 @@
     </div>`;
   }
 
+  function proxyNodeLabel(entry) {
+    const node = entry?.node || "";
+    const group = entry?.group || "";
+    if (group && node) return `${group} ${node}`;
+    return node || group || "—";
+  }
+
   function proxyLogsTemplate() {
     const logs = state.proxyLogs || [];
     if (!logs.length) {
@@ -1425,7 +1432,7 @@
         <td>${clientDeviceCell(entry.client, entry.client_mac, entry.client_name, entry.client_scope)}</td>
         <td class="mono">${esc(entry.target || "—")}</td>
         <td><span class="badge muted">${esc(entry.protocol || "—")}</span></td>
-        <td class="mono proxy-node-cell" title="${escAttr(entry.chain || "")}">${esc(entry.node || "—")}</td>
+        <td class="mono proxy-node-cell" title="${escAttr(entry.chain || "")}">${esc(proxyNodeLabel(entry))}</td>
         <td><span class="badge ${entry.status === "active" ? "blue" : entry.status === "ok" ? "ok" : entry.status === "auth_failed" ? "warn" : "error"}">${esc(statusLabels[entry.status] || entry.status)}</span></td>
         <td class="proxy-log-error ${entry.error ? "is-error" : ""}" title="${escAttr(entry.error || "")}">${esc(entry.error ? truncate(entry.error, 80) : "—")}</td>
         <td>${fmtBytes(entry.up || 0)}</td>
@@ -1486,7 +1493,7 @@
         <td>${esc(siteNames[entry.site] || (entry.site === "other" ? "其他" : entry.site || "—"))}</td>
         <td class="mono" title="${escAttr(entry.host || "")}">${esc(entry.host || "—")}</td>
         <td><span class="badge muted">${esc(entry.protocol || "—")}</span></td>
-        <td class="mono proxy-node-cell" title="${escAttr(entry.chain || "")}">${esc(entry.node || "—")}</td>
+        <td class="mono proxy-node-cell" title="${escAttr(entry.chain || "")}">${esc(proxyNodeLabel(entry))}</td>
         <td>${fmtBytes(entry.up || 0)}</td>
         <td>${fmtBytes(entry.down || 0)}</td>
         <td><span class="badge ${entry.status === "ok" ? "ok" : entry.status === "auth_failed" ? "warn" : "error"}">${esc(statusLabels[entry.status] || entry.status || "—")}</span></td>

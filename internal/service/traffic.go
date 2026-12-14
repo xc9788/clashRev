@@ -28,10 +28,22 @@ func (s *Service) recordTraffic(entry gateway.LogEntry) {
 	if entry.Node == "" {
 		if route, ok := s.transparent.lookupRoute(entry.Target); ok {
 			entry.Node = route.node
+			entry.Group = route.group
 			entry.Chain = route.chain
 			if entry.Protocol == "" {
 				entry.Protocol = route.protocol
 			}
+		}
+	}
+	// Keep the in-memory log row in sync with the persisted detail. The
+	// explicit proxy emits OnLog exactly when the connection closes, which is
+	// the last moment the route cache is guaranteed to be available.
+	if entry.Node != "" && entry.Source == "代理" {
+		s.gatewayMu.RLock()
+		server := s.gateway
+		s.gatewayMu.RUnlock()
+		if server != nil {
+			server.AnnotateLog(entry.ID, entry.Node, entry.Group, entry.Chain, entry.Protocol)
 		}
 	}
 	s.traffic.Record(traffic.Entry{
@@ -44,6 +56,7 @@ func (s *Service) recordTraffic(entry gateway.LogEntry) {
 		Host:        entry.Target,
 		Protocol:    entry.Protocol,
 		Node:        entry.Node,
+		Group:       entry.Group,
 		Chain:       entry.Chain,
 		Status:      entry.Status,
 		Up:          entry.Up,

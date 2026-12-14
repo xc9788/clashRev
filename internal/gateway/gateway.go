@@ -130,10 +130,13 @@ type LogEntry struct {
 	// unrecognised port falls back to the transport name.
 	Protocol string `json:"protocol,omitempty"`
 	// Node is the outbound proxy node that actually carried this connection
-	// (the last element of the kernel chain), and Chain is the full chain.
-	// Both are filled when the kernel exposed the connection; they stay empty
-	// for very short explicit-proxy connections the monitor never observed.
+	// (the first hop of mihomo's chains array), Group is the outermost policy
+	// group that selected it (the last hop), and Chain is the full path from
+	// the group down to the node. They are filled when the kernel exposed the
+	// connection; they stay empty for very short explicit-proxy connections
+	// the monitor never observed.
 	Node       string `json:"node,omitempty"`
+	Group      string `json:"group,omitempty"`
 	Chain      string `json:"chain,omitempty"`
 	Status     string `json:"status"`
 	DurationMS int64  `json:"duration_ms"`
@@ -936,6 +939,37 @@ func (s *Server) storeOrUpdateLogLocked(entry *LogEntry) {
 		}
 	}
 	s.storeLogLocked(entry)
+}
+
+// AnnotateLog persists the kernel's resolved outbound path on an existing log
+// row. The service calls it when it later observes the matching mihomo
+// connection, so a page reload does not depend on the short-lived route cache
+// and keeps showing the node that actually carried the connection. Missing
+// fields are filled only once; a later poll cannot rewrite history. Rows that
+// have been evicted from the ring are ignored.
+func (s *Server) AnnotateLog(id int64, node, group, chain, protocol string) {
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	index, ok := s.logIndex[id]
+	if !ok || index < 0 || index >= len(s.logs) {
+		return
+	}
+	entry := s.logs[index]
+	if entry == nil || entry.ID != id {
+		return
+	}
+	if entry.Node == "" {
+		entry.Node = node
+	}
+	if entry.Group == "" {
+		entry.Group = group
+	}
+	if entry.Chain == "" {
+		entry.Chain = chain
+	}
+	if entry.Protocol == "" {
+		entry.Protocol = protocol
+	}
 }
 
 func logUser(user string) string {

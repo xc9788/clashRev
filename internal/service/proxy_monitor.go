@@ -44,7 +44,12 @@ func (s *Service) ProxyLogs(filter gateway.LogFilter) ([]gateway.LogEntry, int) 
 	logs = append(logs, s.transparent.logsCopy()...)
 	for i := range logs {
 		s.enrichLogIdentity(&logs[i])
-		s.enrichLogRoute(&logs[i])
+		if s.enrichLogRoute(&logs[i]) && server != nil && logs[i].Source == "代理" {
+			// Persist the answer in the gateway ring. Otherwise the node only
+			// lives in the short-lived route cache and a page reload shows a
+			// blank cell until another request happens to touch the same host.
+			server.AnnotateLog(logs[i].ID, logs[i].Node, logs[i].Group, logs[i].Chain, logs[i].Protocol)
+		}
 		if logs[i].Status == "active" && !logs[i].At.IsZero() {
 			logs[i].DurationMS = liveDuration(logs[i].At, time.Now())
 		}
@@ -53,18 +58,23 @@ func (s *Service) ProxyLogs(filter gateway.LogFilter) ([]gateway.LogEntry, int) 
 }
 
 // enrichLogRoute fills the actual kernel chain for entries created by the
-// explicit proxy. Transparent entries already carry it.
-func (s *Service) enrichLogRoute(entry *gateway.LogEntry) {
+// explicit proxy. Transparent entries already carry it. It reports whether the
+// entry gained a route so the caller can persist it back into the log ring.
+func (s *Service) enrichLogRoute(entry *gateway.LogEntry) bool {
 	if entry == nil || entry.Node != "" {
-		return
+		return false
 	}
-	if route, ok := s.transparent.lookupRoute(entry.Target); ok {
-		entry.Node = route.node
-		entry.Chain = route.chain
-		if entry.Protocol == "" {
-			entry.Protocol = route.protocol
-		}
+	route, ok := s.transparent.lookupRoute(entry.Target)
+	if !ok {
+		return false
 	}
+	entry.Node = route.node
+	entry.Group = route.group
+	entry.Chain = route.chain
+	if entry.Protocol == "" {
+		entry.Protocol = route.protocol
+	}
+	return true
 }
 
 func filterProxyLogs(logs []gateway.LogEntry, filter gateway.LogFilter) ([]gateway.LogEntry, int) {
@@ -101,7 +111,7 @@ func filterProxyLogs(logs []gateway.LogEntry, filter gateway.LogFilter) ([]gatew
 			continue
 		}
 		if query != "" {
-			haystack := strings.ToLower(entry.Source + " " + entry.User + " " + entry.Client + " " + entry.ClientMAC + " " + entry.ClientName + " " + entry.Target + " " + entry.Protocol + " " + entry.Node + " " + entry.Chain + " " + entry.Status + " " + entry.Error)
+			haystack := strings.ToLower(entry.Source + " " + entry.User + " " + entry.Client + " " + entry.ClientMAC + " " + entry.ClientName + " " + entry.Target + " " + entry.Protocol + " " + entry.Node + " " + entry.Group + " " + entry.Chain + " " + entry.Status + " " + entry.Error)
 			if !strings.Contains(haystack, query) {
 				continue
 			}

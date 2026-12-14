@@ -458,3 +458,25 @@ func TestConnectHandshakeStatusIsReported(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+func TestAnnotateLogPersistsRouteOnce(t *testing.T) {
+	server := &Server{}
+	entry := &LogEntry{ID: 7, At: time.Now(), Source: "代理", Target: "example.com:443", Status: "ok"}
+	server.storeLogLocked(entry)
+
+	server.AnnotateLog(7, "n1", "G", "G → n1", "HTTPS")
+	if entry.Node != "n1" || entry.Group != "G" || entry.Chain != "G → n1" || entry.Protocol != "HTTPS" {
+		t.Fatalf("annotated row = %+v", entry)
+	}
+
+	// A later poll must not rewrite the node that actually carried the
+	// connection, but it may fill fields that were still empty.
+	entry.Protocol = ""
+	server.AnnotateLog(7, "n2", "G2", "G2 → n2", "HTTP")
+	if entry.Node != "n1" || entry.Group != "G" || entry.Chain != "G → n1" || entry.Protocol != "HTTP" {
+		t.Fatalf("row was overwritten = %+v", entry)
+	}
+
+	// Evicted or unknown ids are ignored.
+	server.AnnotateLog(99, "n3", "G3", "G3 → n3", "HTTPS")
+}
