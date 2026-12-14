@@ -18,6 +18,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -35,6 +36,18 @@ type Server struct {
 	log     *slog.Logger
 	assets  fs.FS
 	handler http.Handler
+
+	localGeoMu sync.Mutex
+	localGeoAt time.Time
+	localGeo   *localGeoLocation
+}
+
+type localGeoLocation struct {
+	Lat    float64 `json:"lat,omitempty"`
+	Lon    float64 `json:"lon,omitempty"`
+	Name   string  `json:"name"`
+	IP     string  `json:"ip,omitempty"`
+	Source string  `json:"source,omitempty"`
 }
 
 // New builds the HTTP handler. assets must contain index.html, app.js and
@@ -47,6 +60,7 @@ func New(cfg config.Config, svc *service.Service, logger *slog.Logger, assets fs
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /api/bootstrap", s.handleBootstrap)
+	mux.HandleFunc("GET /api/local-location", s.handleLocalLocation)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("GET /api/nodes", s.handleNodes)
 	mux.HandleFunc("GET /api/report", s.handleReport)
@@ -129,6 +143,131 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, data)
+}
+
+const localGeoTTL = 6 * time.Hour
+
+func (s *Server) handleLocalLocation(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 14*time.Second)
+	defer cancel()
+	location, err := s.resolveLocalLocation(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"available": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"available": true, "location": location})
+}
+
+func (s *Server) resolveLocalLocation(ctx context.Context) (localGeoLocation, error) {
+	s.localGeoMu.Lock()
+	defer s.localGeoMu.Unlock()
+	if s.localGeo != nil && time.Since(s.localGeoAt) < localGeoTTL {
+		return *s.localGeo, nil
+	}
+	location, err := s.fetchLocalLocation(ctx)
+	if err != nil {
+		return localGeoLocation{}, err
+	}
+	s.localGeo = &location
+	s.localGeoAt = time.Now()
+	return location, nil
+}
+
+func (s *Server) fetchLocalLocation(ctx context.Context) (localGeoLocation, error) {
+	raw, err := s.fetchExternalJSON(ctx, "https://myip.ipip.net/json")
+	if err != nil {
+		return localGeoLocation{}, fmt.Errorf("国内 IP 出口查询失败：%w", err)
+	}
+	var domestic struct {
+		Ret  string `json:"ret"`
+		Data struct {
+			IP       string   `json:"ip"`
+			Location []string `json:"location"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &domestic); err != nil {
+		return localGeoLocation{}, fmt.Errorf("国内 IP 出口响应解析失败：%w", err)
+	}
+	ip := strings.TrimSpace(domestic.Data.IP)
+	if ip == "" || len(domestic.Data.Location) == 0 {
+		return localGeoLocation{}, fmt.Errorf("国内 IP 出口未返回有效位置")
+	}
+	country := strings.TrimSpace(domestic.Data.Location[0])
+	province := ""
+	city := ""
+	if len(domestic.Data.Location) > 1 {
+		province = strings.TrimSpace(domestic.Data.Location[1])
+	}
+	if len(domestic.Data.Location) > 2 {
+		city = strings.TrimSpace(domestic.Data.Location[2])
+	}
+	name := city
+	if name == "" {
+		name = province
+	}
+	if name == "" {
+		name = country
+	}
+	if name == "" {
+		name = "本地"
+	}
+	location := localGeoLocation{Name: name, IP: ip, Source: "ipip"}
+	if lat, lon, ok := s.lookupIPCoordinates(ctx, ip); ok {
+		location.Lat = lat
+		location.Lon = lon
+	} else if country == "中国" {
+		location.Lat = 35.86
+		location.Lon = 104.2
+	}
+	return location, nil
+}
+
+func (s *Server) lookupIPCoordinates(ctx context.Context, ip string) (float64, float64, bool) {
+	if raw, err := s.fetchExternalJSON(ctx, "https://ipwho.is/"+url.PathEscape(ip)); err == nil {
+		var geo struct {
+			Success   bool    `json:"success"`
+			Latitude  float64 `json:"latitude"`
+			Longitude float64 `json:"longitude"`
+		}
+		if json.Unmarshal(raw, &geo) == nil && geo.Success && (geo.Latitude != 0 || geo.Longitude != 0) {
+			return geo.Latitude, geo.Longitude, true
+		}
+	}
+	if raw, err := s.fetchExternalJSON(ctx, "https://ipinfo.io/"+url.PathEscape(ip)+"/json"); err == nil {
+		var info struct {
+			Loc string `json:"loc"`
+		}
+		if json.Unmarshal(raw, &info) == nil {
+			parts := strings.Split(info.Loc, ",")
+			if len(parts) == 2 {
+				lat, latErr := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+				lon, lonErr := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+				if latErr == nil && lonErr == nil {
+					return lat, lon, true
+				}
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+func (s *Server) fetchExternalJSON(ctx context.Context, target string) ([]byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", s.cfg.UserAgent)
+	client := &http.Client{Timeout: 6 * time.Second}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d", response.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(response.Body, 1<<20))
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {

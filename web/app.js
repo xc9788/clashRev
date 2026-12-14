@@ -110,6 +110,97 @@
   const GLOBE_DEFAULT_VIEW = { lon: 104, lat: 24, zoom: 1 };
   const GLOBE_MIN_ZOOM = 0.8;
   const GLOBE_MAX_ZOOM = 4;
+  const LOCAL_ANCHOR_STORAGE_KEY = "clashrev_local_anchor";
+  const LOCAL_ANCHOR_TTL = 6 * 60 * 60 * 1000;
+  const LOCAL_CITY_COORDS = {
+    "北京": { lat: 39.9, lon: 116.4 },
+    "上海": { lat: 31.23, lon: 121.47 },
+    "广州": { lat: 23.13, lon: 113.26 },
+    "深圳": { lat: 22.54, lon: 114.06 },
+    "杭州": { lat: 30.27, lon: 120.16 },
+    "香港": { lat: 22.32, lon: 114.17 },
+    "澳门": { lat: 22.2, lon: 113.54 },
+    "台北": { lat: 25.03, lon: 121.56 },
+    "南京": { lat: 32.06, lon: 118.8 },
+    "苏州": { lat: 31.3, lon: 120.58 },
+    "宁波": { lat: 29.87, lon: 121.55 },
+    "成都": { lat: 30.57, lon: 104.07 },
+    "重庆": { lat: 29.56, lon: 106.55 },
+    "武汉": { lat: 30.59, lon: 114.31 },
+    "西安": { lat: 34.34, lon: 108.94 },
+    "天津": { lat: 39.08, lon: 117.2 },
+    "长沙": { lat: 28.23, lon: 112.94 },
+    "郑州": { lat: 34.75, lon: 113.63 },
+    "青岛": { lat: 36.07, lon: 120.38 },
+    "厦门": { lat: 24.48, lon: 118.09 },
+    "福州": { lat: 26.07, lon: 119.3 },
+    "合肥": { lat: 31.82, lon: 117.23 },
+    "济南": { lat: 36.65, lon: 117.12 },
+    "沈阳": { lat: 41.8, lon: 123.43 },
+    "昆明": { lat: 25.04, lon: 102.71 },
+    "哈尔滨": { lat: 45.8, lon: 126.53 },
+    "乌鲁木齐": { lat: 43.83, lon: 87.62 },
+    "海口": { lat: 20.04, lon: 110.2 },
+    "无锡": { lat: 31.49, lon: 120.31 },
+    "温州": { lat: 27.99, lon: 120.7 },
+    "佛山": { lat: 23.02, lon: 113.12 },
+    "东莞": { lat: 23.02, lon: 113.75 },
+    "珠海": { lat: 22.27, lon: 113.58 },
+  };
+  const LOCAL_ANCHORS = {
+    "Asia/Shanghai": { lat: 31.23, lon: 121.47, name: "上海" },
+    "Asia/Chongqing": { lat: 29.56, lon: 106.55, name: "重庆" },
+    "Asia/Harbin": { lat: 45.8, lon: 126.53, name: "哈尔滨" },
+    "Asia/Urumqi": { lat: 43.83, lon: 87.62, name: "乌鲁木齐" },
+    "Asia/Hong_Kong": { lat: 22.32, lon: 114.17, name: "香港" },
+    "Asia/Macau": { lat: 22.2, lon: 113.54, name: "澳门" },
+    "Asia/Taipei": { lat: 25.03, lon: 121.56, name: "台北" },
+    "Asia/Tokyo": { lat: 35.68, lon: 139.76, name: "东京" },
+    "Asia/Seoul": { lat: 37.57, lon: 126.98, name: "首尔" },
+    "Asia/Singapore": { lat: 1.35, lon: 103.82, name: "新加坡" },
+    "Asia/Bangkok": { lat: 13.76, lon: 100.5, name: "曼谷" },
+    "Asia/Jakarta": { lat: -6.2, lon: 106.85, name: "雅加达" },
+    "Asia/Manila": { lat: 14.6, lon: 120.98, name: "马尼拉" },
+    "Asia/Kuala_Lumpur": { lat: 3.14, lon: 101.69, name: "吉隆坡" },
+    "Asia/Ho_Chi_Minh": { lat: 10.82, lon: 106.63, name: "胡志明市" },
+    "Asia/Kolkata": { lat: 22.57, lon: 88.36, name: "加尔各答" },
+    "Asia/Calcutta": { lat: 22.57, lon: 88.36, name: "加尔各答" },
+    "Asia/Karachi": { lat: 24.86, lon: 67.01, name: "卡拉奇" },
+    "Asia/Dhaka": { lat: 23.81, lon: 90.41, name: "达卡" },
+    "Asia/Dubai": { lat: 25.2, lon: 55.27, name: "迪拜" },
+    "Asia/Riyadh": { lat: 24.71, lon: 46.68, name: "利雅得" },
+    "Asia/Jerusalem": { lat: 31.77, lon: 35.21, name: "耶路撒冷" },
+    "Europe/Istanbul": { lat: 41.01, lon: 28.98, name: "伊斯坦布尔" },
+    "Europe/London": { lat: 51.51, lon: -0.13, name: "伦敦" },
+    "Europe/Paris": { lat: 48.86, lon: 2.35, name: "巴黎" },
+    "Europe/Berlin": { lat: 52.52, lon: 13.4, name: "柏林" },
+    "Europe/Amsterdam": { lat: 52.37, lon: 4.9, name: "阿姆斯特丹" },
+    "Europe/Madrid": { lat: 40.42, lon: -3.7, name: "马德里" },
+    "Europe/Rome": { lat: 41.9, lon: 12.5, name: "罗马" },
+    "Europe/Moscow": { lat: 55.76, lon: 37.62, name: "莫斯科" },
+    "Europe/Kyiv": { lat: 50.45, lon: 30.52, name: "基辅" },
+    "Europe/Warsaw": { lat: 52.23, lon: 21.01, name: "华沙" },
+    "Europe/Stockholm": { lat: 59.33, lon: 18.07, name: "斯德哥尔摩" },
+    "Europe/Zurich": { lat: 47.37, lon: 8.54, name: "苏黎世" },
+    "America/New_York": { lat: 40.71, lon: -74.01, name: "纽约" },
+    "America/Chicago": { lat: 41.88, lon: -87.63, name: "芝加哥" },
+    "America/Denver": { lat: 39.74, lon: -104.99, name: "丹佛" },
+    "America/Los_Angeles": { lat: 34.05, lon: -118.24, name: "洛杉矶" },
+    "America/Toronto": { lat: 43.65, lon: -79.38, name: "多伦多" },
+    "America/Vancouver": { lat: 49.28, lon: -123.12, name: "温哥华" },
+    "America/Mexico_City": { lat: 19.43, lon: -99.13, name: "墨西哥城" },
+    "America/Sao_Paulo": { lat: -23.55, lon: -46.63, name: "圣保罗" },
+    "America/Argentina/Buenos_Aires": { lat: -34.6, lon: -58.38, name: "布宜诺斯艾利斯" },
+    "Australia/Sydney": { lat: -33.87, lon: 151.21, name: "悉尼" },
+    "Australia/Melbourne": { lat: -37.81, lon: 144.96, name: "墨尔本" },
+    "Australia/Brisbane": { lat: -27.47, lon: 153.03, name: "布里斯班" },
+    "Australia/Perth": { lat: -31.95, lon: 115.86, name: "珀斯" },
+    "Pacific/Auckland": { lat: -36.85, lon: 174.76, name: "奥克兰" },
+    "Africa/Johannesburg": { lat: -26.2, lon: 28.05, name: "约翰内斯堡" },
+    "Africa/Cairo": { lat: 30.04, lon: 31.24, name: "开罗" },
+    "Africa/Lagos": { lat: 6.52, lon: 3.38, name: "拉各斯" },
+    "Africa/Nairobi": { lat: -1.29, lon: 36.82, name: "内罗毕" },
+  };
   const SORT_OPTIONS = [
     ["smart", "综合推荐"],
     ["latency", "延迟"],
@@ -180,6 +271,9 @@
     globeView: { ...GLOBE_DEFAULT_VIEW },
     globeGeoCache: null,
     radarNodes: [],
+    localAnchor: null,
+    localAnchorPromise: null,
+    globeTarget: null,
     globeRuntime: null,
     radarTheme: (() => {
       try {
@@ -2404,6 +2498,7 @@
           band,
           radius: Math.min(11, 3.4 + Math.sqrt(Math.max(1, country.total)) * 1.2),
           label: String(country.code || "").toUpperCase(),
+          displayName: String(country.name || country.code || "").trim(),
         };
       })
       .filter(Boolean)
@@ -2427,7 +2522,7 @@
           <div class="holo-head-copy">
             <span class="holo-kicker"><i class="holo-led"></i>GLOBAL HEALTH GLOBE <em>// LIVE</em></span>
             <h3>节点健康地球仪</h3>
-            <p>${geoStatus} · 三维球面按平均延迟着色；拖动自由旋转，滚轮或双指缩放，悬浮查看统计，点击国家或光点筛选明细。</p>
+            <p>${geoStatus} · 三维球面按平均延迟着色；拖动自由旋转，滚轮或双指缩放，悬浮查看统计，点击国家或光点显示本地连线并筛选明细。</p>
           </div>
           <div class="holo-head-tools">
             <div class="holo-telemetry">
@@ -2444,7 +2539,7 @@
         </div>
         <div class="world-map-stage holo-stage" data-map-stage>
           <div class="holo-frame globe-frame">
-            <div class="holo-readout holo-readout-tl">GRID <b>30°</b> // ORTHOGRAPHIC</div>
+            <div class="holo-readout holo-readout-tl">ORIGIN <b data-globe-origin>${esc(getLocalAnchor().name)}</b> // GRID <b>30°</b></div>
             <div class="holo-readout holo-readout-tc">CENTER <b data-globe-center>${formatGlobeCenter(state.globeView.lat, state.globeView.lon)}</b></div>
             <div class="holo-readout holo-readout-tr">SCAN <b>//</b> ${state.healthRun?.active ? "RUNNING" : "STANDBY"}</div>
             <div class="holo-readout holo-readout-bl">NODES <b>${inventory?.total || 0}</b> // REGIONS <b>${nodes.length}</b></div>
@@ -2488,6 +2583,146 @@
     return `${formatGlobeCoordinate(lat, "N", "S")} / ${formatGlobeCoordinate(lon, "E", "W")}`;
   }
 
+  function getLocalAnchor() {
+    if (state.localAnchor) return state.localAnchor;
+    const cached = readLocalAnchorCache();
+    if (cached) {
+      state.localAnchor = cached;
+      return cached;
+    }
+    let timeZone = "";
+    try {
+      timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch {
+      // Older embedded browsers may not expose the resolved time zone.
+    }
+    const preset = LOCAL_ANCHORS[timeZone];
+    if (preset) {
+      state.localAnchor = preset;
+      return preset;
+    }
+    let region = "";
+    try {
+      region = typeof Intl.Locale === "function" ? new Intl.Locale(navigator.language || "").region || "" : "";
+    } catch {
+      // Fall through to the simple locale regex.
+    }
+    if (!region) {
+      const match = String(navigator.language || "").match(/[-_]([A-Za-z]{2})$/);
+      region = match ? match[1].toUpperCase() : "";
+    }
+    const coords = COUNTRY_COORDS[region];
+    if (coords) {
+      const geo = state.worldGeoIndex?.get(region);
+      state.localAnchor = { lat: coords[0], lon: coords[1], name: geo?.name || region || "本地" };
+      return state.localAnchor;
+    }
+    const offset = -new Date().getTimezoneOffset();
+    state.localAnchor = { lat: 30, lon: clampNumber(offset / 4, -180, 180), name: "本地" };
+    return state.localAnchor;
+  }
+
+  function readLocalAnchorCache() {
+    try {
+      const raw = localStorage.getItem(LOCAL_ANCHOR_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      const lat = Number(parsed?.lat);
+      const lon = Number(parsed?.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || !parsed?.name) return null;
+      return {
+        lat,
+        lon,
+        name: String(parsed.name),
+        ip: String(parsed.ip || ""),
+        savedAt: Number(parsed.savedAt) || 0,
+        source: "ip",
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function writeLocalAnchorCache(anchor) {
+    try {
+      localStorage.setItem(LOCAL_ANCHOR_STORAGE_KEY, JSON.stringify({
+        lat: anchor.lat,
+        lon: anchor.lon,
+        name: anchor.name,
+        ip: anchor.ip || "",
+        savedAt: anchor.savedAt || Date.now(),
+      }));
+    } catch {
+      // Private browsing may reject localStorage writes.
+    }
+  }
+
+  function updateLocalAnchorUI() {
+    const anchor = state.localAnchor;
+    if (!anchor) return;
+    $$("[data-globe-origin]").forEach((element) => {
+      element.textContent = anchor.name;
+    });
+  }
+
+  async function resolveLocalAnchorFromIp() {
+    let payload = null;
+    try {
+      payload = await api("/api/local-location");
+    } catch {
+      return null;
+    }
+    const location = payload?.location;
+    if (!payload?.available || !location) return null;
+    const name = String(location.name || "").trim() || "本地";
+    const cityKey = name.replace(/市$/, "");
+    const known = LOCAL_CITY_COORDS[name] || LOCAL_CITY_COORDS[cityKey];
+    const lat = known ? known.lat : Number(location.lat);
+    const lon = known ? known.lon : Number(location.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    return {
+      lat,
+      lon,
+      name,
+      ip: String(location.ip || ""),
+      savedAt: Date.now(),
+      source: "ip",
+    };
+  }
+
+  function ensureLocalAnchor() {
+    if (state.localAnchorPromise) return state.localAnchorPromise;
+    const cached = readLocalAnchorCache();
+    if (cached) {
+      state.localAnchor = cached;
+      updateLocalAnchorUI();
+      if (state.globeRuntime) state.globeRuntime.dirty = true;
+      if (Date.now() - cached.savedAt < LOCAL_ANCHOR_TTL) return Promise.resolve(cached);
+    }
+    state.localAnchorPromise = resolveLocalAnchorFromIp()
+      .then((anchor) => {
+        if (anchor) {
+          state.localAnchor = anchor;
+          writeLocalAnchorCache(anchor);
+          updateLocalAnchorUI();
+          if (state.globeRuntime) state.globeRuntime.dirty = true;
+        }
+        return state.localAnchor;
+      })
+      .catch(() => state.localAnchor)
+      .finally(() => {
+        state.localAnchorPromise = null;
+      });
+    return state.localAnchorPromise;
+  }
+
+  function globeConnectionTarget(code) {
+    if (state.globeTarget && state.globeTarget.code === code) {
+      return [state.globeTarget.lat, state.globeTarget.lon];
+    }
+    return countryLatLon(code, state.worldGeoIndex?.get(code));
+  }
+
   function dot3(left, right) {
     return left.x * right.x + left.y * right.y + left.z * right.z;
   }
@@ -2516,6 +2751,24 @@
       x: cx + radius * dot3(vector, basis.right),
       y: cy - radius * dot3(vector, basis.up),
       z: dot3(vector, basis.forward),
+    };
+  }
+
+  function globeScreenToLatLon(x, y, projection) {
+    const nx = (x - projection.cx) / projection.radius;
+    const ny = -(y - projection.cy) / projection.radius;
+    const squared = nx * nx + ny * ny;
+    if (squared >= 1) return null;
+    const nz = Math.sqrt(1 - squared);
+    const { basis } = projection;
+    const vector = {
+      x: basis.right.x * nx + basis.up.x * ny + basis.forward.x * nz,
+      y: basis.right.y * nx + basis.up.y * ny + basis.forward.y * nz,
+      z: basis.right.z * nx + basis.up.z * ny + basis.forward.z * nz,
+    };
+    return {
+      lat: (Math.asin(clampNumber(vector.y, -1, 1)) * 180) / Math.PI,
+      lon: (Math.atan2(vector.z, vector.x) * 180) / Math.PI,
     };
   }
 
@@ -2567,6 +2820,65 @@
     const second = globeProject(end, basis, cx, cy, radius);
     path.moveTo(first.x, first.y);
     path.lineTo(second.x, second.y);
+  }
+
+  function globeArcPoints(from, to, steps = 96) {
+    const dot = clampNumber(dot3(from, to), -1, 1);
+    const omega = Math.acos(dot);
+    if (omega < 0.0001) return [from];
+    const sinOmega = Math.sin(omega);
+    const points = [];
+    for (let index = 0; index <= steps; index += 1) {
+      const t = index / steps;
+      const a = Math.sin((1 - t) * omega) / sinOmega;
+      const b = Math.sin(t * omega) / sinOmega;
+      points.push(normalize3({
+        x: from.x * a + to.x * b,
+        y: from.y * a + to.y * b,
+        z: from.z * a + to.z * b,
+      }));
+    }
+    return points;
+  }
+
+  function buildGlobePolyline(points, basis, cx, cy, radius) {
+    const path = new Path2D();
+    let drawing = false;
+    let previous = null;
+    let previousZ = 0;
+    for (const point of points) {
+      const z = dot3(point, basis.forward);
+      if (z >= 0) {
+        const screen = globeProject(point, basis, cx, cy, radius);
+        if (!drawing) {
+          if (previous && previousZ < 0) {
+            const ratio = previousZ / (previousZ - z);
+            const crossing = globeProject(normalize3({
+              x: previous.x + (point.x - previous.x) * ratio,
+              y: previous.y + (point.y - previous.y) * ratio,
+              z: previous.z + (point.z - previous.z) * ratio,
+            }), basis, cx, cy, radius);
+            path.moveTo(crossing.x, crossing.y);
+          } else {
+            path.moveTo(screen.x, screen.y);
+          }
+          drawing = true;
+        }
+        path.lineTo(screen.x, screen.y);
+      } else if (drawing) {
+        const ratio = previousZ / (previousZ - z);
+        const crossing = globeProject(normalize3({
+          x: previous.x + (point.x - previous.x) * ratio,
+          y: previous.y + (point.y - previous.y) * ratio,
+          z: previous.z + (point.z - previous.z) * ratio,
+        }), basis, cx, cy, radius);
+        path.lineTo(crossing.x, crossing.y);
+        drawing = false;
+      }
+      previous = point;
+      previousZ = z;
+    }
+    return path;
   }
 
   function buildGlobeGraticule(basis, cx, cy, radius) {
@@ -2666,6 +2978,7 @@
       mid: read("--radar-mid", "#7fa8ff"),
       pending: read("--radar-pending", "#8493a6"),
       mono: read("--mono", '"SFMono-Regular", "Cascadia Code", monospace'),
+      font: read("--font", '"Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif'),
       band: {
         fast: read("--radar-fast", "#46e3b1"),
         mid: read("--radar-mid", "#7fa8ff"),
@@ -2731,6 +3044,238 @@
     return null;
   }
 
+  function drawGlobeConnection(ctx, projection, palette, now, tau) {
+    const selectedCode = String(state.nodeFilter.country || "").toUpperCase();
+    if (!selectedCode) return;
+    const local = getLocalAnchor();
+    const target = globeConnectionTarget(selectedCode);
+    if (!target) return;
+    const from = globeVector(local.lon, local.lat);
+    const to = globeVector(target[1], target[0]);
+    if (dot3(from, to) > 0.9995) return;
+    const surfacePoints = globeArcPoints(from, to, 96);
+    const points = surfacePoints.map((point, index, all) => {
+      const lift = 1 + Math.sin(Math.PI * (index / (all.length - 1))) * 0.02;
+      return { x: point.x * lift, y: point.y * lift, z: point.z * lift };
+    });
+    const path = buildGlobePolyline(points, projection.basis, projection.cx, projection.cy, projection.radius);
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.shadowColor = palette.band.fast;
+    ctx.shadowBlur = 12;
+    ctx.strokeStyle = colorWithAlpha(palette.band.fast, 0.16);
+    ctx.lineWidth = 5;
+    ctx.stroke(path);
+    ctx.strokeStyle = colorWithAlpha(palette.band.fast, 0.9);
+    ctx.lineWidth = 1.15;
+    ctx.setLineDash([4, 6]);
+    ctx.lineDashOffset = -(now * 22) % 10;
+    ctx.stroke(path);
+    ctx.setLineDash([]);
+    const progress = (now * 0.18) % 1;
+    const point = points[Math.min(points.length - 1, Math.floor(progress * (points.length - 1)))];
+    if (dot3(point, projection.basis.forward) > 0) {
+      const screen = globeProject(point, projection.basis, projection.cx, projection.cy, projection.radius);
+      ctx.shadowBlur = 16;
+      ctx.fillStyle = colorWithAlpha(palette.band.fast, 0.95);
+      ctx.beginPath();
+      ctx.arc(screen.x, screen.y, 2.3, 0, tau);
+      ctx.fill();
+    }
+    const aggregate = getCountryAggregates().byCode.get(selectedCode);
+    let badgeText = "无节点";
+    let badgeColor = palette.pending;
+    if (aggregate && aggregate.total > 0) {
+      badgeColor = palette.band[countryBand(aggregate)] || palette.pending;
+      badgeText = aggregate.avg_latency_ms ? `平均 ${aggregate.avg_latency_ms}ms` : aggregate.alive ? "待检测" : "不可用";
+    }
+    for (const ratio of [0.5, 0.42, 0.58, 0.34, 0.66]) {
+      const index = Math.round((surfacePoints.length - 1) * ratio);
+      const surfacePoint = surfacePoints[index];
+      if (dot3(surfacePoint, projection.basis.forward) <= 0.03) continue;
+      const badgePoint = globeProject(surfacePoint, projection.basis, projection.cx, projection.cy, projection.radius);
+      drawGlobeLatencyBadge(ctx, badgePoint, badgeText, badgeColor, palette);
+      break;
+    }
+    ctx.restore();
+  }
+
+  function addRoundRectPath(ctx, x, y, width, height, radius) {
+    const corner = Math.min(radius, width / 2, height / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + corner, y);
+    ctx.arcTo(x + width, y, x + width, y + height, corner);
+    ctx.arcTo(x + width, y + height, x, y + height, corner);
+    ctx.arcTo(x, y + height, x, y, corner);
+    ctx.arcTo(x, y, x + width, y, corner);
+    ctx.closePath();
+  }
+
+  function drawGlobeLatencyBadge(ctx, point, text, color, palette) {
+    ctx.save();
+    ctx.font = `600 9.5px ${palette.font}`;
+    const width = ctx.measureText(text).width;
+    const height = 18;
+    const x = point.x - width / 2;
+    const y = point.y - height / 2;
+    ctx.globalAlpha = 0.96;
+    ctx.fillStyle = colorWithAlpha(palette.ocean3, 0.9);
+    ctx.strokeStyle = colorWithAlpha(color, 0.8);
+    ctx.lineWidth = 1;
+    addRoundRectPath(ctx, x - 6, y, width + 12, height, 9);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, point.x, point.y + 0.5);
+    ctx.restore();
+  }
+
+  function drawGlobeDestination(ctx, projection, palette, now, tau) {
+    const selectedCode = String(state.nodeFilter.country || "").toUpperCase();
+    if (!selectedCode) return;
+    const target = globeConnectionTarget(selectedCode);
+    if (!target) return;
+    const point = globeProject(globeVector(target[1], target[0]), projection.basis, projection.cx, projection.cy, projection.radius);
+    if (point.z <= 0.005) return;
+    ctx.save();
+    ctx.strokeStyle = colorWithAlpha(palette.band.fast, 0.72);
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, 8 + Math.sin(now * 2.6) * 1.8, 0, tau);
+    ctx.stroke();
+    ctx.globalAlpha = 0.6;
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, 3.4, 0, tau);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawGlobeLocalMarker(ctx, projection, palette, now, tau) {
+    const local = getLocalAnchor();
+    const point = globeProject(globeVector(local.lon, local.lat), projection.basis, projection.cx, projection.cy, projection.radius);
+    if (point.z <= 0.005) return;
+    const color = palette.band.fast;
+    ctx.save();
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 14;
+    ctx.fillStyle = colorWithAlpha(color, 0.95);
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, 3, 0, tau);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.globalAlpha = 0.55;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, 7 + Math.sin(now * 2.2) * 1.4, 0, tau);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function labelBoxesIntersect(left, right) {
+    return left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top;
+  }
+
+  function drawGlobeNodeLabels(ctx, palette, items, width, height) {
+    if (!items.length) return;
+    const placed = [];
+    const markerBoxes = items.map((item) => ({
+      left: item.x - item.radius - 2,
+      right: item.x + item.radius + 2,
+      top: item.y - item.radius - 2,
+      bottom: item.y + item.radius + 2,
+    }));
+    const sorted = [...items].sort((left, right) => (
+      Number(right.priority || 0) - Number(left.priority || 0)
+      || Number(right.selected) - Number(left.selected)
+      || Number(right.hovered) - Number(left.hovered)
+      || right.x - left.x
+    ));
+    ctx.save();
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    for (const item of sorted) {
+      const label = String(item.text || "").trim();
+      if (!label) continue;
+      const selected = Boolean(item.selected);
+      const hovered = Boolean(item.hovered);
+      const font = `${selected ? 600 : 500} ${selected ? 10 : 9}px ${palette.font}`;
+      ctx.font = font;
+      const textWidth = ctx.measureText(label).width;
+      if (textWidth > width - 10) continue;
+      const textHeight = selected ? 13 : 12;
+      const gap = Math.max(5, item.radius * 0.6);
+      const dx = item.radius * 0.78 + gap;
+      const dy = item.radius * 0.78 + gap;
+      const candidates = [
+        { x: item.x + item.radius + gap, y: item.y },
+        { x: item.x - item.radius - gap - textWidth, y: item.y },
+        { x: item.x - textWidth / 2, y: item.y - item.radius - gap - textHeight * 0.6 },
+        { x: item.x - textWidth / 2, y: item.y + item.radius + gap + textHeight * 0.6 },
+        { x: item.x + dx, y: item.y - dy },
+        { x: item.x - dx - textWidth, y: item.y - dy },
+        { x: item.x + dx, y: item.y + dy },
+        { x: item.x - dx - textWidth, y: item.y + dy },
+        { x: item.x - textWidth / 2, y: item.y - item.radius - gap - textHeight * 1.2 },
+        { x: item.x - textWidth / 2, y: item.y + item.radius + gap + textHeight * 1.2 },
+      ];
+      let chosen = null;
+      for (const candidate of candidates) {
+        let x = candidate.x;
+        let y = candidate.y;
+        let box = {
+          left: x - 2,
+          right: x + textWidth + 2,
+          top: y - textHeight / 2 - 1,
+          bottom: y + textHeight / 2 + 1,
+        };
+        if (box.left < 3) {
+          x += 3 - box.left;
+          box = { ...box, left: 3, right: x + textWidth + 2 };
+        }
+        if (box.right > width - 3) {
+          x -= box.right - (width - 3);
+          box = { ...box, left: x - 2, right: width - 3 };
+        }
+        if (box.top < 3) {
+          y += 3 - box.top;
+          box = { ...box, top: 3, bottom: y + textHeight / 2 + 1 };
+        }
+        if (box.bottom > height - 3) {
+          y -= box.bottom - (height - 3);
+          box = { ...box, top: y - textHeight / 2 - 1, bottom: height - 3 };
+        }
+        if (box.left < 3 || box.right > width - 3 || box.top < 3 || box.bottom > height - 3) continue;
+        if (placed.some((other) => labelBoxesIntersect(box, other))) continue;
+        if (markerBoxes.some((marker) => labelBoxesIntersect(box, marker))) continue;
+        chosen = { x, y, box };
+        break;
+      }
+      if (!chosen && (selected || hovered || item.local)) {
+        const x = Math.min(width - 3 - textWidth, Math.max(3, item.x + item.radius + gap));
+        const y = Math.min(height - 3, Math.max(3, item.y));
+        chosen = {
+          x,
+          y,
+          box: { left: x - 2, right: x + textWidth + 2, top: y - textHeight / 2 - 1, bottom: y + textHeight / 2 + 1 },
+        };
+      }
+      if (!chosen) continue;
+      placed.push(chosen.box);
+      ctx.globalAlpha = item.dimmed ? 0.38 : 0.95;
+      ctx.font = font;
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = colorWithAlpha(palette.ocean3, 0.85);
+      ctx.strokeText(label, chosen.x, chosen.y);
+      ctx.fillStyle = palette.text;
+      ctx.fillText(label, chosen.x, chosen.y);
+    }
+    ctx.restore();
+  }
+
   function drawGlobe(runtime, timestamp) {
     const canvas = runtime.canvas;
     const rect = canvas.getBoundingClientRect();
@@ -2760,7 +3305,6 @@
     const selectedCode = String(state.nodeFilter.country || "").toUpperCase();
     const aggregates = getCountryAggregates();
     const nodes = state.radarNodes || [];
-    const showLabels = nodes.length <= 18 || view.zoom >= 1.8;
     const now = timestamp / 1000;
     const tau = Math.PI * 2;
 
@@ -2868,9 +3412,10 @@
       const selected = Boolean(selectedCode) && selectedCode === country.code;
       const hovered = Boolean(runtime.hoverCode) && runtime.hoverCode === country.code;
       const dimmed = runtime.activeFilter && !runtime.matching.has(country.code) && !selected;
+      const highlightColor = hasNodes ? color : palette.mid;
       if (selected || hovered) {
         ctx.globalAlpha = dimmed ? 0.28 : selected ? 0.58 : 0.4;
-        ctx.fillStyle = color;
+        ctx.fillStyle = highlightColor;
         ctx.fill(country.path, "evenodd");
       } else if (hasNodes) {
         ctx.globalAlpha = dimmed ? 0.16 : palette.landOpacity;
@@ -2885,9 +3430,9 @@
         ctx.fill(country.path, "evenodd");
       }
       if (!dimmed || selected) {
-        ctx.globalAlpha = selected ? 0.95 : hovered ? 0.8 : 0.26;
-        ctx.strokeStyle = selected || hovered ? color : palette.coast;
-        ctx.lineWidth = selected ? 1.3 : hovered ? 1 : 0.45;
+        ctx.globalAlpha = selected ? 0.95 : hovered ? 0.8 : 1;
+        ctx.strokeStyle = selected || hovered ? highlightColor : colorWithAlpha(palette.text, 0.18);
+        ctx.lineWidth = selected ? 1.3 : hovered ? 1 : 0.6;
         ctx.stroke(country.path);
       }
     }
@@ -2899,6 +3444,7 @@
     shade.addColorStop(1, "rgba(0, 0, 0, .18)");
     ctx.fillStyle = shade;
     ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
+    drawGlobeConnection(ctx, projection, palette, now, tau);
     ctx.restore();
 
     ctx.strokeStyle = colorWithAlpha(palette.mid, 0.42);
@@ -2906,8 +3452,10 @@
     ctx.beginPath();
     ctx.arc(cx, cy, radius - 0.5, 0, tau);
     ctx.stroke();
+    drawGlobeDestination(ctx, projection, palette, now, tau);
 
     runtime.nodeHits = [];
+    const labelItems = [];
     nodes.forEach((node, index) => {
       if (!Number.isFinite(node.lat) || !Number.isFinite(node.lon)) return;
       const vector = globeVector(node.lon, node.lat);
@@ -2955,21 +3503,37 @@
       ctx.beginPath();
       ctx.arc(point.x, point.y, Math.max(0.9, nodeRadius * 0.3), 0, tau);
       ctx.fill();
-      if (showLabels || hovered || selected) {
-        ctx.globalAlpha = (hovered || selected ? 0.95 : 0.72) * alpha;
-        ctx.font = `500 ${selected ? 11 : 10}px ${palette.mono}`;
-        ctx.textAlign = "left";
-        ctx.textBaseline = "middle";
-        const labelX = point.x + nodeRadius + 6;
-        const labelY = point.y + 0.5;
-        ctx.lineWidth = 2.4;
-        ctx.strokeStyle = colorWithAlpha(palette.ocean3, 0.82);
-        ctx.strokeText(node.label, labelX, labelY);
-        ctx.fillStyle = palette.text;
-        ctx.fillText(node.label, labelX, labelY);
-      }
+      labelItems.push({
+        x: point.x,
+        y: point.y,
+        radius: nodeRadius,
+        text: node.displayName || node.name || node.label,
+        color,
+        selected,
+        hovered,
+        dimmed,
+        priority: (selected ? 1000 : 0) + (hovered ? 500 : 0) + Math.min(100, Number(node.total) || 0),
+      });
     });
     ctx.globalAlpha = 1;
+    const local = getLocalAnchor();
+    const localPoint = globeProject(globeVector(local.lon, local.lat), basis, cx, cy, radius);
+    if (localPoint.z > 0.005) {
+      labelItems.push({
+        x: localPoint.x,
+        y: localPoint.y,
+        radius: 5,
+        text: local.name ? `本地 · ${local.name}` : "本地",
+        color: palette.band.fast,
+        selected: true,
+        hovered: false,
+        dimmed: false,
+        local: true,
+        priority: 2000,
+      });
+    }
+    drawGlobeNodeLabels(ctx, palette, labelItems, width, height);
+    drawGlobeLocalMarker(ctx, projection, palette, now, tau);
 
     const centerTarget = runtime.stage.querySelector("[data-globe-center]");
     const centerText = formatGlobeCenter(view.lat, view.lon);
@@ -3037,9 +3601,13 @@
     }
   }
 
-  function selectGlobeCode(code) {
-    state.nodeFilter.country = String(code || "").toUpperCase();
+  function selectGlobeCode(code, target) {
+    const value = String(code || "").toUpperCase();
+    state.nodeFilter.country = value;
     state.nodeFilter.limit = 500;
+    state.globeTarget = target && Number.isFinite(target.lat) && Number.isFinite(target.lon)
+      ? { code: value, lat: target.lat, lon: target.lon }
+      : null;
     renderHealthResults();
     applyMapFilterState();
   }
@@ -3158,7 +3726,14 @@
       if (runtime.pointers.size > 1) return;
       if (allowClick && !runtime.moved && runtime.drag) {
         const hit = globeHitTest(runtime, point.x, point.y);
-        if (hit?.code) selectGlobeCode(hit.code);
+        if (hit?.code) {
+          let target = runtime.projection ? globeScreenToLatLon(point.x, point.y, runtime.projection) : null;
+          if (hit.kind === "node") {
+            const node = (state.radarNodes || []).find((candidate) => candidate.label === hit.code);
+            if (node) target = { lat: node.lat, lon: node.lon };
+          }
+          selectGlobeCode(hit.code, target);
+        }
         hideRadarTooltip(tooltip);
       } else if (allowClick && runtime.moved && runtime.velocity) {
         runtime.inertia = { ...runtime.velocity };
@@ -3282,6 +3857,7 @@
       clearHover();
     });
 
+    ensureLocalAnchor();
     if (typeof ResizeObserver === "function") {
       runtime.observer = new ResizeObserver(() => {
         runtime.projection = null;
@@ -3567,6 +4143,7 @@
     state.nodeFilter.country = "";
     state.nodeFilter.status = "";
     state.nodeFilter.limit = 500;
+    state.globeTarget = null;
     const search = $("[data-health-search]");
     if (search) search.value = "";
     const source = $("[data-health-source]");
@@ -5730,6 +6307,7 @@
     if (action === "filter-country") {
       state.nodeFilter.country = String(target.dataset.code || "").toUpperCase();
       state.nodeFilter.limit = 500;
+      state.globeTarget = null;
       renderHealthResults();
       applyMapFilterState();
       return;
