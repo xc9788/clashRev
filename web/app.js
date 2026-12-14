@@ -1417,7 +1417,7 @@
     }
     const statusLabels = { active: "进行中", ok: "正常", quota: "配额用尽", auth_failed: "认证失败", upstream_error: "上游异常", error: "连接异常" };
     return `<div class="node-table-wrap"><table class="node-table proxy-log-table">
-      <thead><tr><th>时间</th><th>来源</th><th>用户</th><th>客户端</th><th>目标</th><th>协议</th><th>转发节点</th><th>状态</th><th>上行</th><th>下行</th><th>耗时</th></tr></thead>
+      <thead><tr><th>时间</th><th>来源</th><th>用户</th><th>客户端</th><th>目标</th><th>协议</th><th>转发节点</th><th>状态</th><th>错误</th><th>上行</th><th>下行</th><th>耗时</th></tr></thead>
       <tbody>${logs.map((entry) => `<tr title="${escAttr(entry.error || "")}">
         <td class="mono">${esc(fmtDateTime(entry.at))}</td>
         <td><span class="badge ${entry.source === "网关" ? "blue" : "muted"}">${esc(entry.source || "代理")}</span></td>
@@ -1427,6 +1427,7 @@
         <td><span class="badge muted">${esc(entry.protocol || "—")}</span></td>
         <td class="mono proxy-node-cell" title="${escAttr(entry.chain || "")}">${esc(entry.node || "—")}</td>
         <td><span class="badge ${entry.status === "active" ? "blue" : entry.status === "ok" ? "ok" : entry.status === "auth_failed" ? "warn" : "error"}">${esc(statusLabels[entry.status] || entry.status)}</span></td>
+        <td class="proxy-log-error ${entry.error ? "is-error" : ""}" title="${escAttr(entry.error || "")}">${esc(entry.error ? truncate(entry.error, 80) : "—")}</td>
         <td>${fmtBytes(entry.up || 0)}</td>
         <td>${fmtBytes(entry.down || 0)}</td>
         <td>${fmtNumber(entry.duration_ms || 0)} ms</td>
@@ -1880,6 +1881,7 @@
   function sourceCard(source) {
     const status = source.status || "pending";
     const isFile = source.kind === "file";
+    const refreshing = Boolean(source.refreshing);
     const displayURL = isFile ? `本地文件 · ${source.file_name || "已导入"}` : maskURL(source.url);
     const policy = isFile ? "本地快照" : (POLICY_LABELS[source.refresh_policy] || source.refresh_policy);
     const policyDetail = isFile ? "" : source.refresh_policy === "interval" ? ` · ${source.interval_minutes}m` : source.refresh_policy === "daily" ? ` · ${esc(source.daily_at)}` : "";
@@ -1894,7 +1896,7 @@
             <p title="${esc(isFile ? source.file_name || "已导入的订阅文件" : source.url)}">${esc(displayURL)}</p>
           </div>
           <div class="card-actions">
-            ${isFile ? "" : `<button class="icon-btn" data-action="refresh-source" data-id="${esc(source.id)}" title="立即刷新" type="button">${ICONS.refresh}</button>`}
+            ${isFile ? "" : `<button class="icon-btn" data-action="refresh-source" data-id="${esc(source.id)}" title="${refreshing ? "正在刷新，请等待本次拉取完成" : "立即刷新"}" type="button" ${refreshing ? "disabled" : ""}>${ICONS.refresh}</button>`}
             <button class="icon-btn" data-action="check-source" data-id="${esc(source.id)}" title="检测节点" type="button">${ICONS.pulse}</button>
             <button class="icon-btn" data-action="edit-source" data-id="${esc(source.id)}" title="${isFile ? "编辑或重新导入" : "编辑"}" type="button">${ICONS.edit}</button>
             <button class="icon-btn danger" data-action="delete-source" data-id="${esc(source.id)}" title="删除" type="button">${ICONS.trash}</button>
@@ -1902,6 +1904,7 @@
         </div>
         <div class="chip-row" style="margin-top:10px">
           ${statusBadge(status, SOURCE_STATUS_LABELS)}
+          ${refreshing ? `<span class="badge blue" title="开始于 ${escAttr(source.refresh_started_at ? relTime(source.refresh_started_at) : "刚刚")}">刷新中…</span>` : ""}
           <span class="badge">${esc(policy)}${policyDetail}</span>
           ${source.proxy ? `<span class="badge" title="拉取订阅时使用独立代理">代理拉取</span>` : ""}
           ${source.enabled ? "" : `<span class="badge">已停用</span>`}
@@ -6765,7 +6768,16 @@
       scheduleDataRefresh([2500, 7000]);
     } catch (error) {
       if (error instanceof UnauthorizedError) handleUnauthorized();
-      else toast(error.message, "error");
+      else {
+        toast(error.message, "error");
+        // Refresh the source card immediately so the new last_error and the
+        // next retry time are visible instead of the previous status.
+        try {
+          await loadData({ silent: true });
+        } catch (loadError) {
+          if (loadError instanceof UnauthorizedError) handleUnauthorized();
+        }
+      }
     } finally {
       setBusy(button, false);
     }
@@ -6792,7 +6804,11 @@
     try {
       const result = await api("/api/sources/refresh-all", { method: "POST" });
       await loadData({ silent: true });
-      toast(`已开始刷新 ${result.queued} 个订阅源`);
+      if (result.queued > 0) {
+        toast(`已开始刷新 ${result.queued} 个订阅源`);
+      } else {
+        toast("没有可刷新的订阅源，可能正在刷新中", "warn");
+      }
       scheduleDataRefresh([2500, 6000, 12000]);
     } catch (error) {
       if (error instanceof UnauthorizedError) handleUnauthorized();

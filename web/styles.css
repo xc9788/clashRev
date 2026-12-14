@@ -268,6 +268,8 @@ code, pre { font-family: var(--mono); }
 }
 .icon-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .icon-btn:hover { color: var(--text); border-color: var(--line); background: rgba(255, 255, 255, 0.055); }
+.icon-btn:disabled { opacity: .4; cursor: not-allowed; }
+.icon-btn:disabled:hover { color: inherit; border-color: inherit; background: inherit; }
 .icon-btn.danger:hover { color: var(--red); border-color: rgba(255, 123, 141, 0.3); background: var(--red-soft); }
 
 /* ---------------- common panels ---------------- */
@@ -1428,10 +1430,12 @@ details.advanced[open] summary { margin-bottom: 12px; }
 .proxy-chart-empty { padding: 40px 12px; text-align: center; color: var(--muted-2); font-size: 11px; }
 .proxy-log-filters { display: grid; grid-template-columns: minmax(150px, .8fr) minmax(130px, .6fr) minmax(200px, 1.4fr) auto; gap: 8px; align-items: center; margin-bottom: 10px; }
 .proxy-log-filters input, .proxy-log-filters select { width: 100%; }
-.proxy-log-table { min-width: 1040px; }
+.proxy-log-table { min-width: 1200px; }
 .proxy-log-table.traffic-detail-table { min-width: 960px; }
 .proxy-log-table td { white-space: nowrap; }
 .proxy-log-table td:nth-child(5) { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.proxy-log-table td.proxy-log-error { max-width: 260px; overflow: hidden; text-overflow: ellipsis; color: var(--muted-2); }
+.proxy-log-table td.proxy-log-error.is-error { color: var(--red); }
 .client-device { display: flex; flex-direction: column; gap: 1px; line-height: 1.35; }
 .client-device small { max-width: 210px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 10px; }
 .device-tag { margin-left: 6px; padding: 1px 5px; font-size: 9px; }

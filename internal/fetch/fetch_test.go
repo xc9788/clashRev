@@ -1,12 +1,16 @@
 package fetch
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -253,5 +257,70 @@ func TestUpstreamErrorOmitsBinaryBody(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "HTTP 502") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestProxyConnectFailureExplainsTunnel(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		if _, err := reader.ReadString('\n'); err != nil {
+			return
+		}
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil || line == "\r\n" || line == "\n" {
+				break
+			}
+		}
+		_, _ = conn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"))
+	}()
+
+	client := New(2*time.Second, 1<<20, "test")
+	_, err = client.FetchWithProxy(context.Background(), "https://subscription.invalid/sub?token=secret", nil, "", "", "http://"+listener.Addr().String())
+	if err == nil {
+		t.Fatal("expected the proxy CONNECT to fail")
+	}
+	message := err.Error()
+	if !strings.Contains(message, "隧道") || !strings.Contains(message, "502") {
+		t.Fatalf("error = %q, want the CONNECT failure and upstream status", message)
+	}
+	if strings.Contains(message, "secret") || strings.Contains(message, "subscription.invalid") {
+		t.Fatalf("error leaked the subscription URL: %q", message)
+	}
+}
+
+func TestFetchUsesOneConnectionPerPull(t *testing.T) {
+	var mu sync.Mutex
+	ports := map[string]struct{}{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		ports[r.RemoteAddr] = struct{}{}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/yaml")
+		_, _ = io.WriteString(w, "proxies:\n  - name: n\n    type: ss\n    server: 1.1.1.1\n    port: 443\n")
+	}))
+	defer server.Close()
+
+	client := New(3*time.Second, 1<<20, "test")
+	for i := 0; i < 2; i++ {
+		if _, err := client.Fetch(context.Background(), server.URL, nil, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	count := len(ports)
+	mu.Unlock()
+	if count != 2 {
+		t.Fatalf("subscription pulls shared %d TCP connection(s), want one per pull", count)
 	}
 }

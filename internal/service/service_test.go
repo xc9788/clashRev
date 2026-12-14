@@ -1297,3 +1297,63 @@ func TestWrapUpstreamKeepsProviderDetail(t *testing.T) {
 		t.Fatalf("provider status/body missing from message: %q", err.Error())
 	}
 }
+
+func TestRefreshSourceRejectsConcurrentFetch(t *testing.T) {
+	env := newTestEnv(t, "")
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once atomic.Bool
+	env.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if once.CompareAndSwap(false, true) {
+			close(started)
+		}
+		<-release
+		w.Header().Set("Content-Type", "text/yaml")
+		_, _ = io.WriteString(w, "proxies:\n  - name: n\n    type: ss\n    server: 1.1.1.1\n    port: 443\n")
+	}))
+	defer env.server.Close()
+
+	source, err := env.svc.CreateSource(SourceInput{
+		Name:          "slow",
+		URL:           env.server.URL,
+		RefreshPolicy: model.RefreshManual,
+		Enabled:       boolPtr(true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background refresh did not start")
+	}
+
+	if _, err := env.svc.RefreshSource(context.Background(), source.ID, true); !errors.Is(err, ErrConflict) {
+		t.Fatalf("concurrent refresh error = %v, want ErrConflict", err)
+	}
+	refreshing := false
+	for _, view := range env.svc.BootstrapData().Sources {
+		if view.ID == source.ID {
+			refreshing = view.Refreshing
+		}
+	}
+	if !refreshing {
+		t.Fatal("bootstrap did not expose the in-flight refresh")
+	}
+
+	close(release)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		view, err := env.svc.FindSource(source.ID)
+		if err == nil && view.LastSuccessAt != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("background refresh did not finish")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := env.svc.RefreshSource(context.Background(), source.ID, true); err != nil {
+		t.Fatalf("refresh after the first fetch finished: %v", err)
+	}
+}

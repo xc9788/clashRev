@@ -32,6 +32,11 @@ type SourceView struct {
 	AliveCount  int    `json:"alive_count"`
 	HealthTotal int    `json:"health_total"`
 	UsedBy      int    `json:"used_by"`
+	// Refreshing is true while a fetch for this source is in flight. It lets
+	// the console disable the refresh action and show progress even when the
+	// refresh was started by the scheduler or another tab.
+	Refreshing       bool       `json:"refreshing"`
+	RefreshStartedAt *time.Time `json:"refresh_started_at,omitempty"`
 }
 
 // ProfileView adds generated node statistics to a profile.
@@ -96,13 +101,18 @@ func (s *Service) BootstrapData() Bootstrap {
 	for _, source := range state.Sources {
 		sourceByID[source.ID] = source
 		alive, total := sourceHealthStats(source.ID, snapshots, state.Health)
-		sources = append(sources, SourceView{
+		view := SourceView{
 			Source:      source,
 			Status:      sourceStatus(source, now),
 			AliveCount:  alive,
 			HealthTotal: total,
 			UsedBy:      usedBy[source.ID],
-		})
+		}
+		if started, refreshing := s.refreshingAt(source.ID); refreshing {
+			view.Refreshing = true
+			view.RefreshStartedAt = &started
+		}
+		sources = append(sources, view)
 	}
 
 	profiles := make([]ProfileView, 0, len(state.Profiles))

@@ -14,8 +14,19 @@ import (
 // wrong or whose token was just renewed.
 func (s *Service) RefreshSource(ctx context.Context, id string, force bool) (model.Source, error) {
 	lock := s.sourceLock(id)
-	lock.Lock()
+	// Do not queue duplicate fetches behind the same source. A slow upstream
+	// can hold the lock for minutes; a second click should get an immediate
+	// "refreshing" answer instead of silently waiting and creating nothing in
+	// the forwarding log.
+	if !lock.TryLock() {
+		return model.Source{}, conflict("订阅源正在刷新，请等待本次刷新完成")
+	}
 	defer lock.Unlock()
+	s.markRefreshing(id)
+	defer s.clearRefreshing(id)
+	if err := ctx.Err(); err != nil {
+		return model.Source{}, err
+	}
 
 	source, err := s.FindSource(id)
 	if err != nil {

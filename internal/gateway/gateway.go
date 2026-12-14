@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -23,6 +24,12 @@ import (
 
 // maxGatewayLogs bounds the in-memory forwarding log ring.
 const maxGatewayLogs = 1000
+
+// defaultHandshakeTimeout bounds how long the upstream proxy may take to
+// answer a CONNECT request or a SOCKS5 handshake. Without it a dead node can
+// leave the client (and the live "active" log row) waiting indefinitely, which
+// makes a proxy/network failure indistinguishable from a slow subscription.
+const defaultHandshakeTimeout = 15 * time.Second
 
 // relayBufSize is the copy buffer used in each direction of a forwarded
 // connection. Buffers and handshake readers are pooled so a busy gateway does
@@ -64,6 +71,9 @@ type Options struct {
 	UpstreamAddr string
 	Auth         Authenticator
 	Logger       *slog.Logger
+	// HandshakeTimeout bounds how long the upstream proxy may take to
+	// establish a tunnel. Zero keeps defaultHandshakeTimeout.
+	HandshakeTimeout time.Duration
 	// OnLog receives a summary for every finished connection. It is invoked
 	// from the connection goroutine, so implementations must not block; the
 	// traffic recorder only enqueues.
@@ -180,6 +190,9 @@ func New(opts Options, logger *slog.Logger) *Server {
 	}
 	if opts.UpstreamAddr == "" {
 		opts.UpstreamAddr = "127.0.0.1:18786"
+	}
+	if opts.HandshakeTimeout <= 0 {
+		opts.HandshakeTimeout = defaultHandshakeTimeout
 	}
 	return &Server{opts: opts, log: logger, conns: map[net.Conn]struct{}{}, logIndex: map[int64]int{}}
 }
@@ -433,7 +446,16 @@ func (s *Server) handleHTTP(client net.Conn, reader *bufio.Reader, info *connInf
 	}
 	info.up.Add(int64(len(header)))
 	s.upBytes.Add(int64(len(header)))
-	s.relay(client, reader, upstream, username, info)
+	if isConnectRequest(requestLine) {
+		tunnel, ok := s.awaitTunnel(client, upstream, info)
+		if !ok {
+			return
+		}
+		// awaitTunnel validated the CONNECT reply; the tunnel may legitimately
+		// stay idle afterwards, so the relay must not impose a read deadline.
+		upstream = tunnel
+	}
+	s.relay(client, reader, upstream, username, info, 0)
 }
 
 func hasMethod(methods []byte, want byte) bool {
@@ -611,12 +633,21 @@ func (s *Server) handleSOCKS5(client net.Conn, reader *bufio.Reader, info *connI
 	defer upstream.Close()
 	// mihomo's mixed port does not require authentication on loopback; perform
 	// a fresh no-auth handshake and then forward the original CONNECT request.
+	_ = upstream.SetReadDeadline(time.Now().Add(s.opts.HandshakeTimeout))
 	if _, err := upstream.Write([]byte{0x05, 0x01, 0x00}); err != nil {
 		info.set("upstream_error", err.Error())
 		return
 	}
 	reply := make([]byte, 2)
-	if _, err := io.ReadFull(upstream, reply); err != nil || reply[0] != 0x05 || reply[1] != 0x00 {
+	if _, err := io.ReadFull(upstream, reply); err != nil {
+		if isTimeoutError(err) {
+			info.set("upstream_error", "上游代理 SOCKS 握手超时")
+		} else {
+			info.set("upstream_error", "mihomo SOCKS handshake failed: "+err.Error())
+		}
+		return
+	}
+	if reply[0] != 0x05 || reply[1] != 0x00 {
 		info.set("upstream_error", "mihomo SOCKS handshake failed")
 		return
 	}
@@ -624,10 +655,14 @@ func (s *Server) handleSOCKS5(client net.Conn, reader *bufio.Reader, info *connI
 		info.set("upstream_error", err.Error())
 		return
 	}
+	_ = upstream.SetReadDeadline(time.Time{})
 	info.up.Add(int64(len(request)))
 	s.upBytes.Add(int64(len(request)))
 	_ = client.SetDeadline(time.Time{})
-	s.relay(client, reader, upstream, username, info)
+	// mihomo's SOCKS reply is relayed to the client; the first-byte timeout
+	// keeps a stuck upstream node from leaving the connection "active"
+	// forever while still allowing a slow but working node to answer.
+	s.relay(client, reader, upstream, username, info, s.opts.HandshakeTimeout)
 }
 
 func readSOCKSRequest(reader *bufio.Reader) ([]byte, string, error) {
@@ -676,10 +711,72 @@ func readSOCKSRequest(reader *bufio.Reader) ([]byte, string, error) {
 	return raw, net.JoinHostPort(host, strconv.Itoa(port)), nil
 }
 
-func (s *Server) relay(client net.Conn, clientReader *bufio.Reader, upstream net.Conn, username string, info *connInfo) {
+func isConnectRequest(requestLine string) bool {
+	line := strings.ToUpper(strings.TrimSpace(requestLine))
+	return strings.HasPrefix(line, httpMethodConnect+" ")
+}
+
+// bufferedConn keeps bytes that the response parser already read into the
+// buffer. It lets the relay resume exactly where the CONNECT reply ended.
+type bufferedConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) {
+	return c.reader.Read(p)
+}
+
+// awaitTunnel reads the upstream proxy's CONNECT response before relaying. A
+// proxy that accepts the TCP connection but never answers (a dead node or a
+// blocked target) used to leave the client and the "active" log row hanging
+// forever; now the handshake is bounded and a non-2xx reply is reported as an
+// upstream error with the actual status.
+func (s *Server) awaitTunnel(client net.Conn, upstream net.Conn, info *connInfo) (net.Conn, bool) {
+	buffered := &bufferedConn{Conn: upstream, reader: bufio.NewReaderSize(upstream, 4096)}
+	_ = upstream.SetReadDeadline(time.Now().Add(s.opts.HandshakeTimeout))
+	response, err := http.ReadResponse(buffered.reader, &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		_ = upstream.SetReadDeadline(time.Time{})
+		if isTimeoutError(err) {
+			info.set("upstream_error", "上游代理建立隧道超时，目标可能被当前节点或网络阻断")
+			writeHTTPError(client, http.StatusGatewayTimeout, "Gateway Timeout", "")
+		} else {
+			info.set("upstream_error", "上游代理未返回隧道响应："+err.Error())
+			writeHTTPError(client, http.StatusBadGateway, "Bad Gateway", "")
+		}
+		return nil, false
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		// Do not read the body: a misbehaving proxy may never finish it. The
+		// status line is enough for the log, and closing the upstream socket
+		// (deferred in handleHTTP) releases the response.
+		_ = upstream.SetReadDeadline(time.Time{})
+		info.set("upstream_error", "上游代理建立隧道失败："+response.Status)
+		writeHTTPError(client, http.StatusBadGateway, "Bad Gateway", "")
+		return nil, false
+	}
+	_ = upstream.SetReadDeadline(time.Time{})
+	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		info.set("error", err.Error())
+		return nil, false
+	}
+	return buffered, true
+}
+
+func isTimeoutError(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func (s *Server) relay(client net.Conn, clientReader *bufio.Reader, upstream net.Conn, username string, info *connInfo, firstByteTimeout time.Duration) {
 	enforceQuota := s.authRequired()
 	type result struct{}
 	done := make(chan struct{}, 2)
+	waitingFirstByte := firstByteTimeout > 0
+	if waitingFirstByte {
+		_ = upstream.SetReadDeadline(time.Now().Add(firstByteTimeout))
+	}
 	copyDirection := func(dst net.Conn, src io.Reader, upload bool) {
 		defer func() { done <- result{} }()
 		buf := acquireRelayBuf()
@@ -687,6 +784,12 @@ func (s *Server) relay(client net.Conn, clientReader *bufio.Reader, upstream net
 		for {
 			n, err := src.Read(buf)
 			if n > 0 {
+				if !upload && waitingFirstByte {
+					// The upstream answered; a long-lived tunnel must not keep
+					// the handshake deadline.
+					waitingFirstByte = false
+					_ = upstream.SetReadDeadline(time.Time{})
+				}
 				if enforceQuota && !s.opts.Auth.AddUsage(username, int64(n)) {
 					info.set("quota", "流量配额已用尽")
 					return
@@ -704,6 +807,9 @@ func (s *Server) relay(client net.Conn, clientReader *bufio.Reader, upstream net
 				}
 			}
 			if err != nil {
+				if !upload && waitingFirstByte && isTimeoutError(err) {
+					info.set("upstream_error", "上游代理在限定时间内没有返回数据，目标可能无法访问")
+				}
 				return
 			}
 		}

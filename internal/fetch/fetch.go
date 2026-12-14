@@ -52,6 +52,18 @@ func (e *UpstreamError) Error() string {
 	return fmt.Sprintf("上游返回 HTTP %d：%s", e.Status, e.Body)
 }
 
+// ProxyConnectError reports a pull proxy that refused to open a CONNECT tunnel
+// to an HTTPS subscription. Go otherwise reduces the proxy's reply to its bare
+// reason phrase ("Bad Gateway"), which hides both the proxy hop and the status
+// behind the failure.
+type ProxyConnectError struct {
+	Status int
+}
+
+func (e *ProxyConnectError) Error() string {
+	return fmt.Sprintf("拉取代理建立隧道失败（HTTP %d）", e.Status)
+}
+
 // Client is a subscription HTTP client.
 type Client struct {
 	http     *http.Client
@@ -76,13 +88,24 @@ func New(timeout time.Duration, maxBytes int64, userAgent string) *Client {
 			Timeout:   minDuration(timeout, 10*time.Second),
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
-		ForceAttemptHTTP2:     true,
+		ForceAttemptHTTP2: true,
+		// Subscription pulls are infrequent, so a fresh tunnel per fetch is
+		// cheap. Keeping the connection alive would make a local proxy's
+		// forwarding log show one long-lived "active" row (idle keep-alive)
+		// and reuse it for later clicks, hiding individual refresh attempts.
+		DisableKeepAlives:     true,
 		MaxIdleConns:          32,
 		MaxIdleConnsPerHost:   8,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: timeout,
 		ExpectContinueTimeout: time.Second,
+	}
+	transport.OnProxyConnectResponse = func(_ context.Context, _ *url.URL, _ *http.Request, response *http.Response) error {
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			return &ProxyConnectError{Status: response.StatusCode}
+		}
+		return nil
 	}
 	return &Client{
 		http: &http.Client{
@@ -419,10 +442,21 @@ func friendlyHTTPError(err error, viaProxy bool) error {
 	if errors.As(err, &urlErr) {
 		err = urlErr.Err
 	}
+	var proxyErr *ProxyConnectError
+	if errors.As(err, &proxyErr) {
+		switch proxyErr.Status {
+		case http.StatusGatewayTimeout:
+			return errors.New("拉取代理建立隧道超时，当前节点可能无法访问订阅地址")
+		case http.StatusBadGateway:
+			return errors.New("拉取代理未能建立到订阅地址的隧道（上游 502），请检查节点是否可以访问该地址")
+		default:
+			return fmt.Errorf("拉取代理未能建立到订阅地址的隧道（上游 HTTP %d），请检查节点与网络", proxyErr.Status)
+		}
+	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		if viaProxy {
-			return errors.New("通过拉取代理请求订阅超时")
+			return errors.New("通过拉取代理请求订阅超时，请检查节点是否可以访问订阅地址")
 		}
 		return errors.New("拉取订阅超时")
 	}

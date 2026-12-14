@@ -469,7 +469,7 @@ GET /api/proxy/logs?page=1&page_size=50&source=网关&user=alice&status=active&q
 | `status` | `active`（进行中）/ `ok` / `quota` / `auth_failed` / `upstream_error` / `error` |
 | `q` | 在来源、用户、客户端、目标、协议、节点、状态、错误中模糊搜索 |
 
-响应包含 `logs`、`total`（匹配总数）、`page`、`page_size` 和 `count`。每条记录包含时间、来源（`代理` / `网关`）、用户、客户端 IP、目标 `host:port`、目标协议（`protocol`，如 `HTTPS` / `HTTP` / `QUIC` / `DNS` / `TCP`）、实际转发节点（`node`，mihomo 链路最后一跳）与完整链路（`chain`）、状态、上下行字节、耗时和错误；不含密码或 URL 查询参数。连接建立后会立即以 `active` 状态出现在列表中，透明网关用户固定为 `网关`；连接关闭后原地更新为最终 `status`、字节、耗时和错误，不会为同一连接新增第二行。显式代理会在内核暴露该连接时补齐实际节点，极短连接可能显示 `—`。进行中的 `duration_ms` 按当前时间实时计算；持久化流量记录仍只在连接关闭后写入。
+响应包含 `logs`、`total`（匹配总数）、`page`、`page_size` 和 `count`。每条记录包含时间、来源（`代理` / `网关`）、用户、客户端 IP、目标 `host:port`、目标协议（`protocol`，如 `HTTPS` / `HTTP` / `QUIC` / `DNS` / `TCP`）、实际转发节点（`node`，mihomo 链路最后一跳）与完整链路（`chain`）、状态、上下行字节、耗时和错误；不含密码或 URL 查询参数。连接建立后会立即以 `active` 状态出现在列表中，透明网关用户固定为 `网关`；连接关闭后原地更新为最终 `status`、字节、耗时和错误，不会为同一连接新增第二行。端口代理的 `CONNECT` / SOCKS5 上游握手默认最多等待 15 秒，超时或上游返回非 2xx 时同一行会变为 `upstream_error`，`error` 字段包含“建立隧道超时”或上游 HTTP 状态。显式代理会在内核暴露该连接时补齐实际节点，极短连接可能显示 `—`。进行中的 `duration_ms` 按当前时间实时计算；持久化流量记录仍只在连接关闭后写入。
 
 ```http
 DELETE /api/proxy/logs
@@ -905,7 +905,7 @@ DELETE /api/sources/{id}
 POST /api/sources/{id}/refresh
 ```
 
-同步执行一次强制拉取，返回更新后的 Source。过期源也可通过此接口强制尝试。`kind=file` 的本地文件源不支持在线刷新，返回 `400`，请改用“重新导入文件”。
+同步执行一次强制拉取，返回更新后的 Source。过期源也可通过此接口强制尝试。`kind=file` 的本地文件源不支持在线刷新，返回 `400`，请改用“重新导入文件”。同一个源已有拉取在进行时立即返回 `409`（`{"error":{"code":"conflict","message":"订阅源正在刷新，请等待本次刷新完成"}}`），不会排队或重复发起上游请求；`bootstrap` 中该源的 `refreshing` 为 `true`，并带 `refresh_started_at`，控制台据此显示“刷新中…”并禁用刷新按钮。
 
 ### 检测源节点
 
