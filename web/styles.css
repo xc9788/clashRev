@@ -1393,6 +1393,15 @@ details.advanced[open] summary { margin-bottom: 12px; }
 .proxy-mode-switch button.is-active { background: var(--mint-soft); color: var(--mint); }
 .proxy-port-row { display: flex; gap: 8px; align-items: center; }
 .proxy-port-row input { flex: 1; min-width: 0; }
+.proxy-rule-table-wrap { margin-top: 12px; border-top: 1px solid var(--line); border-radius: var(--radius); }
+.proxy-rule-table { min-width: 0; }
+.proxy-rule-table th, .proxy-rule-table td { padding: 9px 12px; }
+.proxy-rule-match { white-space: nowrap; }
+.proxy-rule-target { min-width: 190px; max-width: 340px; }
+.proxy-rule-actions { width: 52px; text-align: right; white-space: nowrap; }
+.proxy-rule-add { display: grid; grid-template-columns: minmax(220px, 1.4fr) minmax(200px, 1fr) auto; gap: 10px; align-items: center; margin-top: 14px; }
+.proxy-rule-add input { min-width: 0; }
+.proxy-rules-panel .form-note { margin-top: 10px; }
 .proxy-traffic-head { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
 .proxy-traffic-head > div { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255,255,255,.02); }
 .proxy-traffic-head small { display: block; color: var(--muted-2); font-size: 9.5px; }
@@ -1436,11 +1445,13 @@ details.advanced[open] summary { margin-bottom: 12px; }
 }
 @media (max-width: 760px) {
   .proxy-settings-grid, .proxy-log-filters, .traffic-filters { grid-template-columns: 1fr; }
+  .proxy-rule-add { grid-template-columns: 1fr; }
+  .proxy-rule-target { max-width: none; width: 100%; }
   .traffic-site-row { grid-template-columns: 90px minmax(60px, 1fr) auto; }
   .traffic-site-conns { display: none; }
   .proxy-traffic-head { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-.proxy-settings-panel, .proxy-traffic-panel, .proxy-log-panel, .proxy-history-panel { margin-top: 14px; }
+.proxy-settings-panel, .proxy-rules-panel, .proxy-traffic-panel, .proxy-log-panel, .proxy-history-panel { margin-top: 14px; }
 
 /* Proxy group/node selector */
 .proxy-group-panel { margin-top: 14px; }

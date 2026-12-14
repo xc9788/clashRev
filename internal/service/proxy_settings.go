@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"clashrev/internal/gateway"
@@ -12,19 +13,21 @@ import (
 
 // ProxySettingsView is the runtime-editable public proxy configuration.
 type ProxySettingsView struct {
-	ProfileID   string `json:"profile_id"`
-	ProfileName string `json:"profile_name,omitempty"`
-	Mode        string `json:"mode"`
-	Port        int    `json:"port"`
-	MinPort     int    `json:"min_port"`
-	MaxPort     int    `json:"max_port"`
+	ProfileID   string            `json:"profile_id"`
+	ProfileName string            `json:"profile_name,omitempty"`
+	Mode        string            `json:"mode"`
+	Port        int               `json:"port"`
+	MinPort     int               `json:"min_port"`
+	MaxPort     int               `json:"max_port"`
+	Rules       []model.ProxyRule `json:"rules"`
 }
 
 // ProxySettingsInput is the partial update payload. Nil fields are unchanged.
 type ProxySettingsInput struct {
-	ProfileID *string `json:"profile_id"`
-	Mode      *string `json:"mode"`
-	Port      *int    `json:"port"`
+	ProfileID *string            `json:"profile_id"`
+	Mode      *string            `json:"mode"`
+	Port      *int               `json:"port"`
+	Rules     *[]model.ProxyRule `json:"rules"`
 }
 
 // ProxySettings returns the current effective proxy configuration.
@@ -47,6 +50,7 @@ func (s *Service) ProxySettings() ProxySettingsView {
 		Port:      settings.Port,
 		MinPort:   model.ProxyPortMin,
 		MaxPort:   model.ProxyPortMax,
+		Rules:     append([]model.ProxyRule{}, settings.Rules...),
 	}
 	matched := false
 	if view.ProfileID != "" {
@@ -90,6 +94,7 @@ func (s *Service) UpdateProxySettings(input ProxySettingsInput) (ProxySettingsVi
 	s.mu.RUnlock()
 	mode := current.Mode
 	port := current.Port
+	rules := current.Rules
 	coreChanged := storedMode != "" && storedMode != current.Mode
 
 	if input.Mode != nil {
@@ -121,6 +126,16 @@ func (s *Service) UpdateProxySettings(input ProxySettingsInput) (ProxySettingsVi
 			return current, invalid("代理端口 %d 与 mihomo 内部端口冲突，请选择其他端口", port)
 		}
 	}
+	if input.Rules != nil {
+		normalized, err := normalizeProxyRuleList(*input.Rules)
+		if err != nil {
+			return current, invalid("%s", err.Error())
+		}
+		rules = normalized
+		if !slices.Equal(current.Rules, rules) {
+			coreChanged = true
+		}
+	}
 
 	if port != current.Port {
 		if err := s.rebindGateway(port); err != nil {
@@ -137,6 +152,7 @@ func (s *Service) UpdateProxySettings(input ProxySettingsInput) (ProxySettingsVi
 	s.state.Proxy.ProfileID = profileID
 	s.state.Proxy.Mode = mode
 	s.state.Proxy.Port = port
+	s.state.Proxy.Rules = append([]model.ProxyRule(nil), rules...)
 	s.persistLocked()
 	s.mu.Unlock()
 
