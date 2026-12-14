@@ -11,7 +11,7 @@
  *
  * The script has no npm dependencies. When no local source is supplied it
  * tries a few well-known cache paths and finally downloads the public-domain
- * Natural Earth GeoJSON. Antarctica is intentionally excluded: the radar is a
+ * Natural Earth GeoJSON. Antarctica is intentionally excluded: the globe is a
  * node map, not a polar projection, and 177 - 1 = 176 countries matches the
  * "176 国" contract.
  */
