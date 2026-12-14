@@ -185,6 +185,47 @@ func waitAddr(t *testing.T, server *Server) string {
 	return ""
 }
 
+func TestConnectionIsVisibleWhileActive(t *testing.T) {
+	server := New(Options{}, nil)
+	info := &connInfo{start: time.Now().Add(-time.Second), client: "192.168.1.20:5555", status: "ok"}
+	server.beginLog(info)
+
+	logs := server.Logs(LogFilter{Limit: 10})
+	if len(logs) != 1 {
+		t.Fatalf("active logs = %d, want 1", len(logs))
+	}
+	if logs[0].Status != "active" || logs[0].Target != "—" || logs[0].ID == 0 {
+		t.Fatalf("unexpected active row: %+v", logs[0])
+	}
+	activeID := logs[0].ID
+
+	info.user = "alice"
+	info.target = "example.test:443"
+	info.protocol = ProtocolHTTPS
+	info.up.Add(10)
+	info.down.Add(20)
+	server.syncLog(info)
+	logs = server.Logs(LogFilter{Limit: 10})
+	if len(logs) != 1 || logs[0].ID != activeID || logs[0].Target != "example.test:443" {
+		t.Fatalf("active row was not enriched in place: %+v", logs)
+	}
+	info.set("ok", "")
+	server.finishConnection(info)
+	logs = server.Logs(LogFilter{Limit: 10})
+	if len(logs) != 1 || logs[0].ID != activeID {
+		t.Fatalf("finish must update the same row: %+v", logs)
+	}
+	if logs[0].Status != "ok" || logs[0].Up != 10 || logs[0].Down != 20 || logs[0].User != "alice" {
+		t.Fatalf("unexpected final row: %+v", logs[0])
+	}
+	if filtered := server.Logs(LogFilter{Limit: 10, Source: "代理"}); len(filtered) != 1 {
+		t.Fatalf("source filter = %d, want 1", len(filtered))
+	}
+	if filtered := server.Logs(LogFilter{Limit: 10, Source: "网关"}); len(filtered) != 0 {
+		t.Fatalf("unexpected gateway rows: %+v", filtered)
+	}
+}
+
 func TestOnLogCallbackReceivesSummary(t *testing.T) {
 	upstream, stopUpstream := startFakeUpstream(t)
 	defer stopUpstream()

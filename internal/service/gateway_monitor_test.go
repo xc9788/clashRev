@@ -29,13 +29,20 @@ func TestObserveTransparentRecordsClosedConnection(t *testing.T) {
 		Chains: []string{"G", "n1"},
 	}}
 	s.observeTransparent(conns, "192.168.1.10", time.Now())
-	if got := len(s.transparent.logsCopy()); got != 0 {
-		t.Fatalf("active connection should not be logged yet, got %d", got)
+	active := s.transparent.logsCopy()
+	if len(active) != 1 {
+		t.Fatalf("active connection logs = %d, want 1", len(active))
+	}
+	if active[0].Status != "active" || active[0].Target != "example.com:443" {
+		t.Fatalf("unexpected active log entry: %+v", active[0])
 	}
 	s.observeTransparent(nil, "192.168.1.10", time.Now())
 	logs := s.transparent.logsCopy()
 	if len(logs) != 1 {
 		t.Fatalf("closed connection logs = %d, want 1", len(logs))
+	}
+	if logs[0].Status != "ok" {
+		t.Fatalf("closed connection status = %q, want ok", logs[0].Status)
 	}
 	if logs[0].Source != "网关" || logs[0].Client != "192.168.2.23" || logs[0].Target != "example.com:443" {
 		t.Fatalf("unexpected log entry: %+v", logs[0])
@@ -48,6 +55,36 @@ func TestObserveTransparentRecordsClosedConnection(t *testing.T) {
 	}
 	if snapshot := s.transparent.snapshot(); snapshot.Up != 100 || snapshot.Down != 200 || snapshot.Total != 1 {
 		t.Fatalf("unexpected snapshot: %+v", snapshot)
+	}
+}
+
+func TestObserveTransparentUpdatesActiveRow(t *testing.T) {
+	s := &Service{transparent: newTransparentMonitor()}
+	start := time.Now().Add(-2 * time.Second)
+	base := core.Connection{
+		ID:       "c1",
+		Start:    start,
+		Upload:   100,
+		Download: 200,
+		Metadata: core.ConnectionMetadata{
+			SourceIP:        "192.168.2.23",
+			Network:         "tcp",
+			Host:            "example.com",
+			DestinationPort: "443",
+		},
+		Chains: []string{"G", "n1"},
+	}
+	s.observeTransparent([]core.Connection{base}, "192.168.1.10", time.Now())
+	base.Upload = 150
+	base.Download = 260
+	s.observeTransparent([]core.Connection{base}, "192.168.1.10", time.Now())
+
+	logs := s.transparent.logsCopy()
+	if len(logs) != 1 {
+		t.Fatalf("active logs = %d, want 1", len(logs))
+	}
+	if logs[0].Status != "active" || logs[0].Up != 150 || logs[0].Down != 260 {
+		t.Fatalf("active row was not updated in place: %+v", logs[0])
 	}
 }
 
@@ -82,6 +119,10 @@ func TestFilterProxyLogsBySourceAndQuery(t *testing.T) {
 	got, total := filterProxyLogs(logs, gateway.LogFilter{Limit: 10, Query: "b.example"})
 	if len(got) != 1 || got[0].Source != "网关" || total != 1 {
 		t.Fatalf("unexpected filtered logs: %+v total=%d", got, total)
+	}
+	got, total = filterProxyLogs(logs, gateway.LogFilter{Limit: 10, Source: "代理"})
+	if len(got) != 1 || got[0].Source != "代理" || total != 1 {
+		t.Fatalf("unexpected source-filtered logs: %+v total=%d", got, total)
 	}
 }
 

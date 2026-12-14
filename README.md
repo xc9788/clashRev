@@ -256,7 +256,7 @@ ClashRev 不再在进程内解析节点，而是把节点写入外部 mihomo 配
 - **自定义分流规则**：规则模式下可在“本地代理 → 概览”维护一张本地分流表，每行填写域名或 IP（可带端口），并指定一个节点、策略组或 `DIRECT`。规则会插到内核规则最前面，因此可以覆盖局域网直连、SSH 直连和 GEO 规则；目标留空默认 `DIRECT`。只作用于本地代理，不会写入 `/sub/<token>` 输出订阅，也不会随客户端订阅下发；
 - **认证与配额**：在“本地代理”页添加账号，设置 `quota_gb` 和到期时间；账号变更、停用、配额降低会立即断开现有连接；
 - **节点选择与测速**：规则模式下提供类似 Clash 客户端的策略组/节点选择器；`Selector` 组未手动选择时使用组内第一项，手动选择会写入 mihomo 缓存并在内核重启后恢复；支持整组节点并发测速；`URLTest`/`Fallback`/`LoadBalance` 由内核自动选择；
-- **流量监控与转发日志**：实时显示上下行速率、累计流量、连接数曲线，并按用户/状态/关键字筛选每条转发连接的目标、目标协议、实际转发节点、流量、耗时与错误；日志和流量明细均支持服务端分页，避免一次性拉取过多数据；同网段客户端会补充 MAC 与主机名，跨路由 / NAT 的设备标注“非本网段”且不伪造 MAC；
+- **流量监控与转发日志**：实时显示上下行速率、累计流量、连接数曲线，并按来源（端口代理 / 透明网关）、用户、状态和关键字筛选每条转发连接的目标、目标协议、实际转发节点、流量、耗时与错误；连接建立即写入一条“进行中”记录，关闭后原地更新为最终状态、字节与错误；日志和流量明细均支持服务端分页，避免一次性拉取过多数据；同网段客户端会补充 MAC 与主机名，跨路由 / NAT 的设备标注“非本网段”且不伪造 MAC；
 - **流量记录（持久化）**：逐条连接的明细保存 24 小时，按小时聚合的站点流量保存 7 天；明细记录目标协议与实际转发节点并支持分页，可按客户端 IP、站点（抖音、B 站、腾讯、Google 等）筛选，站点规则内置并支持本地 JSON 与远端拉取，分类时自动合并 `data/mihomo/GeoSite.dat` 中同名分类；
 - 没有托管账号且未设置 `CLASHREV_CORE_AUTH` 时，代理不要求认证；
 - 如果只想本机使用，设置 `CLASHREV_CORE_ALLOW_LAN=false`、`CLASHREV_CORE_BIND_ADDRESS=127.0.0.1`；
@@ -324,7 +324,7 @@ CLASHREV_GATEWAY_TUN_STACK=mixed
   `AND,((NETWORK,udp),(DST-PORT,443)),📡 UDP 节点`（8443 同理）。这样 HTTP/3 始终走支持 UDP 的节点，TCP 仍按原策略组选路；只有**一个 UDP 节点都没有**时才把目标换成 `REJECT`，让浏览器立即回落 TCP。该组类型跟随输出配置的 `group_type`（`select`/`url-test`/`fallback`/`load-balance`/`smart`），在控制台预览与客户端菜单里都能看到。若确认节点虚标 UDP、需要把所有转发的 UDP/443 强制改成 TCP，可手动勾选「强制拒绝 QUIC」（`CLASHREV_GATEWAY_BLOCK_QUIC=true` / API `quic_block: true`），TPROXY 会在 `prerouting` 的 TPROXY 规则之前拒绝、TUN 会在独立 `forward` 链拒绝，仅影响经本机转发的流量。
 - **IPv6 与透明网关**：ClashRev 只接管 IPv4。入口网卡存在全局/ULA IPv6 时，控制台和体检报告会提示“IPv6 会绕过网关”；勾选「阻断局域网 IPv6」（或设置 `CLASHREV_GATEWAY_IPV6_BLOCK=true`）会额外安装 `table ip6 clashrev`，丢弃该网卡转发的 IPv6（链路本地/组播放行），让支持 AAAA 的国内站点回落到 IPv4 经网关转发。该 ip6 表单独下发，容器或内核不支持 IPv6 netfilter 时只告警，不会回滚 IPv4 转发规则。该开关默认关闭，只影响经本机转发的流量，不影响本机自身 IPv6。
 - 网关模式启用且未显式设置 `CLASHREV_ADDR` 时，控制台默认监听 `0.0.0.0:8787`，因此 `http://<网关IP>:8787` 和本机 `http://127.0.0.1:8787` 都可访问；非回环监听仍强制要求 `CLASHREV_ADMIN_TOKEN`。如果 `.env` 里显式写了 `CLASHREV_ADDR=127.0.0.1:8787`，需要改成 `0.0.0.0:8787` 或具体网关 IP，否则只能本机访问。
-- 控制台“本地代理 → 透明网关”会显示解析到的 IP、网卡/网段、TPROXY/DNS 端口、防火墙状态和错误；“转发日志”中来源为“网关”的记录就是透明流量，连接关闭后落一条明细；“流量记录”会按站点/客户端累计。实时曲线按秒更新，进行中的连接不会提前写入明细。
+- 控制台“本地代理 → 透明网关”会显示解析到的 IP、网卡/网段、TPROXY/DNS 端口、防火墙状态和错误；“转发日志”中来源为“网关”的记录就是透明流量，连接建立后即出现并标记“进行中”，关闭后更新为最终状态；显式代理连接同理（来源“代理”）。实时曲线按秒更新；“流量记录”只在连接关闭后落持久化明细，避免进行中的连接重复累计。
 
 ### TUN 模式（推荐 Docker / macvlan）
 
@@ -615,7 +615,7 @@ CLASHREV_PUBLIC_BASE_URL='https://sub.example.com'
 | `GET` | `/api/proxy/groups` | 内核当前策略组、当前选择和节点 |
 | `PUT` | `/api/proxy/groups/{name}` | 切换 `Selector` 组的节点 |
 | `POST` | `/api/proxy/groups/{name}/test` | 整组节点并发测速 |
-| `GET` | `/api/proxy/logs` | 转发连接日志，分页（`page/page_size`），支持 `user/status/q`；含目标协议与实际转发节点 |
+| `GET` | `/api/proxy/logs` | 转发连接日志，分页（`page/page_size`），支持 `source/user/status/q`；连接建立即出现，关闭后原地更新；含目标协议与实际转发节点 |
 | `DELETE` | `/api/proxy/logs` | 清空内存中的转发日志 |
 | `GET` | `/api/proxy/traffic` | 持久化流量明细，分页（`page/page_size`），支持 `ip/site/user/status/from/to`；含目标协议与实际转发节点 |
 | `GET` | `/api/proxy/traffic/summary` | 7 天站点/客户端/按天汇总，`group_by=site\|ip\|day` |

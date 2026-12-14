@@ -97,6 +97,11 @@ type TrafficStats struct {
 
 // LogEntry is one forwarded connection/request summary. Targets are reduced to
 // host:port and never include credentials or URL query strings.
+//
+// A row is inserted as soon as the connection is accepted with Status
+// "active" and updated in place when the handshake reveals the target and when
+// the connection closes. This lets the console show live connections without
+// creating a second row for the same connection.
 type LogEntry struct {
 	ID         int64     `json:"id"`
 	At         time.Time `json:"at"`
@@ -133,6 +138,7 @@ type LogEntry struct {
 type LogFilter struct {
 	Offset int
 	Limit  int
+	Source string
 	User   string
 	Status string
 	Query  string
@@ -161,7 +167,8 @@ type Server struct {
 	lastDown   int64
 
 	logMu     sync.Mutex
-	logs      []LogEntry // ring buffer; logNext is the oldest slot once full
+	logs      []*LogEntry // ring buffer; logNext is the oldest slot once full
+	logIndex  map[int64]int
 	logNext   int
 	nextLogID int64
 }
@@ -174,7 +181,7 @@ func New(opts Options, logger *slog.Logger) *Server {
 	if opts.UpstreamAddr == "" {
 		opts.UpstreamAddr = "127.0.0.1:18786"
 	}
-	return &Server{opts: opts, log: logger, conns: map[net.Conn]struct{}{}}
+	return &Server{opts: opts, log: logger, conns: map[net.Conn]struct{}{}, logIndex: map[int64]int{}}
 }
 
 // Start binds the public port and serves until ctx is cancelled or Close is
@@ -297,6 +304,9 @@ type connInfo struct {
 	mu       sync.Mutex
 	status   string
 	err      string
+	// entry is the live log row for this connection. It is guarded by
+	// Server.logMu and updated in place so the row keeps its position and ID.
+	entry *LogEntry
 }
 
 func (c *connInfo) set(status, err string) {
@@ -308,6 +318,7 @@ func (c *connInfo) set(status, err string) {
 
 func (s *Server) handle(conn net.Conn) {
 	info := &connInfo{start: time.Now(), client: conn.RemoteAddr().String(), status: "ok"}
+	s.beginLog(info)
 	s.totalConn.Add(1)
 	defer s.finishConnection(info)
 
@@ -335,6 +346,7 @@ func (s *Server) handle(conn net.Conn) {
 		info.user = "anonymous"
 		info.target = "raw"
 		info.protocol = "TCP"
+		s.syncLog(info)
 		_ = conn.SetDeadline(time.Time{})
 		s.rawForward(conn, reader, info)
 		return
@@ -395,6 +407,7 @@ func (s *Server) handleHTTP(client net.Conn, reader *bufio.Reader, info *connInf
 	}
 	info.target = parseHTTPTarget(requestLine)
 	info.protocol = classifyHTTPProtocol(requestLine, info.target)
+	s.syncLog(info)
 	username := "anonymous"
 	if s.authRequired() {
 		username, err = s.authenticateHTTP(headers)
@@ -405,6 +418,7 @@ func (s *Server) handleHTTP(client net.Conn, reader *bufio.Reader, info *connInf
 		}
 	}
 	info.user = username
+	s.syncLog(info)
 	upstream, err := net.DialTimeout("tcp", s.opts.UpstreamAddr, 5*time.Second)
 	if err != nil {
 		info.set("upstream_error", err.Error())
@@ -588,6 +602,7 @@ func (s *Server) handleSOCKS5(client net.Conn, reader *bufio.Reader, info *connI
 	}
 	info.target = target
 	info.protocol = ProtocolForTarget(target)
+	s.syncLog(info)
 	upstream, err := net.DialTimeout("tcp", s.opts.UpstreamAddr, 5*time.Second)
 	if err != nil {
 		info.set("upstream_error", err.Error())
@@ -701,6 +716,49 @@ func (s *Server) relay(client net.Conn, clientReader *bufio.Reader, upstream net
 	<-done
 }
 
+// beginLog inserts the live row for a newly accepted connection. The row is
+// visible immediately with status "active"; syncLog enriches it once the
+// target is known, and finishConnection replaces it with the final status.
+func (s *Server) beginLog(info *connInfo) {
+	entry := &LogEntry{
+		At:       info.start,
+		Source:   "代理",
+		User:     logUser(info.user),
+		Client:   info.client,
+		Target:   logTarget(info.target),
+		Protocol: info.protocol,
+		Status:   "active",
+	}
+	s.logMu.Lock()
+	s.nextLogID++
+	entry.ID = s.nextLogID
+	info.entry = entry
+	s.storeLogLocked(entry)
+	s.logMu.Unlock()
+}
+
+// syncLog updates the live row without changing its ID or position. It is
+// called after the proxy handshake reveals the user/target and never from the
+// per-byte relay path.
+func (s *Server) syncLog(info *connInfo) {
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	entry := info.entry
+	if entry == nil {
+		return
+	}
+	entry.User = logUser(info.user)
+	entry.Target = logTarget(info.target)
+	entry.Protocol = info.protocol
+	entry.Up = info.up.Load()
+	entry.Down = info.down.Load()
+	entry.DurationMS = time.Since(info.start).Milliseconds()
+	if entry.DurationMS < 0 {
+		entry.DurationMS = 0
+	}
+	s.storeOrUpdateLogLocked(entry)
+}
+
 func (s *Server) finishConnection(info *connInfo) {
 	info.mu.Lock()
 	status := info.status
@@ -709,43 +767,83 @@ func (s *Server) finishConnection(info *connInfo) {
 	if status == "" {
 		status = "ok"
 	}
-	user := info.user
-	if user == "" {
-		user = "anonymous"
-	}
-	target := info.target
-	if target == "" {
-		target = "—"
-	}
+	target := logTarget(info.target)
 	protocol := info.protocol
 	if protocol == "" && target != "—" && target != "raw" {
 		protocol = ProtocolForTarget(target)
 	}
 	duration := time.Since(info.start).Milliseconds()
+	if duration < 0 {
+		duration = 0
+	}
 	s.logMu.Lock()
-	s.nextLogID++
-	entry := LogEntry{
-		ID:         s.nextLogID,
-		At:         info.start,
-		Source:     "代理",
-		User:       user,
-		Client:     info.client,
-		Target:     target,
-		Protocol:   protocol,
-		Status:     status,
-		DurationMS: duration,
-		Up:         info.up.Load(),
-		Down:       info.down.Load(),
-		Error:      errText,
+	entry := info.entry
+	if entry == nil {
+		// Direct callers (notably tests) may finish a connection that never
+		// went through beginLog. Keep the historical append-only behaviour.
+		s.nextLogID++
+		entry = &LogEntry{ID: s.nextLogID, At: info.start, Source: "代理"}
+		info.entry = entry
+	}
+	entry.User = logUser(info.user)
+	entry.Client = info.client
+	entry.Target = target
+	entry.Protocol = protocol
+	entry.Status = status
+	entry.DurationMS = duration
+	entry.Up = info.up.Load()
+	entry.Down = info.down.Load()
+	entry.Error = errText
+	s.storeOrUpdateLogLocked(entry)
+	s.logMu.Unlock()
+	s.emitLog(*entry)
+}
+
+// storeLogLocked appends one row to the bounded ring. The caller holds logMu.
+func (s *Server) storeLogLocked(entry *LogEntry) {
+	if s.logIndex == nil {
+		s.logIndex = map[int64]int{}
 	}
 	if len(s.logs) < maxGatewayLogs {
+		s.logIndex[entry.ID] = len(s.logs)
 		s.logs = append(s.logs, entry)
-	} else {
-		s.logs[s.logNext] = entry
-		s.logNext = (s.logNext + 1) % maxGatewayLogs
+		return
 	}
-	s.logMu.Unlock()
-	s.emitLog(entry)
+	if old := s.logs[s.logNext]; old != nil {
+		delete(s.logIndex, old.ID)
+	}
+	s.logs[s.logNext] = entry
+	s.logIndex[entry.ID] = s.logNext
+	s.logNext = (s.logNext + 1) % maxGatewayLogs
+}
+
+// storeOrUpdateLogLocked updates a row in place when it is still in the ring,
+// otherwise inserts it again (the row may have been evicted while active).
+func (s *Server) storeOrUpdateLogLocked(entry *LogEntry) {
+	if entry == nil {
+		return
+	}
+	if index, ok := s.logIndex[entry.ID]; ok && index >= 0 && index < len(s.logs) {
+		if current := s.logs[index]; current != nil && current.ID == entry.ID {
+			s.logs[index] = entry
+			return
+		}
+	}
+	s.storeLogLocked(entry)
+}
+
+func logUser(user string) string {
+	if user == "" {
+		return "anonymous"
+	}
+	return user
+}
+
+func logTarget(target string) string {
+	if target == "" {
+		return "—"
+	}
+	return target
 }
 
 func (s *Server) emitLog(entry LogEntry) {
@@ -806,7 +904,8 @@ func (s *Server) Stats() TrafficStats {
 	}
 }
 
-// Logs returns newest-first forwarded connection summaries.
+// Logs returns newest-first forwarded connection summaries, including active
+// connections. Active rows carry Status "active" until finishConnection runs.
 func (s *Server) Logs(filter LogFilter) []LogEntry {
 	limit := filter.Limit
 	if limit <= 0 {
@@ -816,10 +915,16 @@ func (s *Server) Logs(filter LogFilter) []LogEntry {
 		limit = 1000
 	}
 	query := strings.ToLower(strings.TrimSpace(filter.Query))
+	source := strings.TrimSpace(filter.Source)
 	user := strings.TrimSpace(filter.User)
 	status := strings.TrimSpace(filter.Status)
 	s.logMu.Lock()
-	snapshot := append([]LogEntry(nil), s.logs...)
+	snapshot := make([]LogEntry, 0, len(s.logs))
+	for _, entry := range s.logs {
+		if entry != nil {
+			snapshot = append(snapshot, *entry)
+		}
+	}
 	next := s.logNext
 	s.logMu.Unlock()
 	full := len(snapshot) == maxGatewayLogs
@@ -832,6 +937,9 @@ func (s *Server) Logs(filter LogFilter) []LogEntry {
 			index = len(snapshot) - 1 - i
 		}
 		entry := snapshot[index]
+		if source != "" && entry.Source != source {
+			continue
+		}
 		if user != "" && entry.User != user {
 			continue
 		}
@@ -839,7 +947,7 @@ func (s *Server) Logs(filter LogFilter) []LogEntry {
 			continue
 		}
 		if query != "" {
-			haystack := strings.ToLower(entry.User + " " + entry.Client + " " + entry.Target + " " + entry.Status + " " + entry.Error)
+			haystack := strings.ToLower(entry.Source + " " + entry.User + " " + entry.Client + " " + entry.Target + " " + entry.Status + " " + entry.Error)
 			if !strings.Contains(haystack, query) {
 				continue
 			}
@@ -854,6 +962,7 @@ func (s *Server) ClearLogs() {
 	s.logMu.Lock()
 	s.logs = nil
 	s.logNext = 0
+	s.logIndex = map[int64]int{}
 	s.logMu.Unlock()
 }
 

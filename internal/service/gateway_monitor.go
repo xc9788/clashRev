@@ -15,17 +15,21 @@ import (
 )
 
 // transparentMonitor turns mihomo's live /connections list into the same
-// log/traffic records the explicit 18787 gateway already produces. It only
-// observes; it never sits in the forwarding path.
+// log/traffic records the explicit 18787 gateway already produces. A row is
+// inserted on first sight with status "active", refreshed on every poll, and
+// marked "ok" once mihomo no longer reports it. It only observes; it never sits
+// in the forwarding path.
 type transparentMonitor struct {
-	mu    sync.Mutex
-	seen  map[string]*transparentConn
-	logs  []gateway.LogEntry
-	next  int64
-	up    int64
-	down  int64
-	total int64
-	activ int64
+	mu       sync.Mutex
+	seen     map[string]*transparentConn
+	logs     []*gateway.LogEntry
+	logIndex map[int64]int
+	nextSlot int
+	next     int64
+	up       int64
+	down     int64
+	total    int64
+	activ    int64
 
 	// routes remembers the kernel's outbound chain per destination host for
 	// loopback connections (the explicit 18787 proxy). It lets the explicit
@@ -48,6 +52,7 @@ type transparentConn struct {
 	chain    string
 	up       int64
 	down     int64
+	entry    *gateway.LogEntry
 }
 
 // routeInfo is the kernel's actual egress path for one destination host.
@@ -65,8 +70,9 @@ const routeTTL = 30 * time.Second
 
 func newTransparentMonitor() transparentMonitor {
 	return transparentMonitor{
-		seen:   map[string]*transparentConn{},
-		routes: map[string]routeInfo{},
+		seen:     map[string]*transparentConn{},
+		logIndex: map[int64]int{},
+		routes:   map[string]routeInfo{},
 	}
 }
 
@@ -116,7 +122,8 @@ func (s *Service) observeTransparent(conns []core.Connection, gatewayIP string, 
 	current := make(map[string]*transparentConn, len(conns))
 	var closed []gateway.LogEntry
 
-	s.transparent.mu.Lock()
+	monitor := &s.transparent
+	monitor.mu.Lock()
 	for _, conn := range conns {
 		source := strings.TrimSpace(conn.Metadata.SourceIP)
 		if source == "" || isLoopbackIP(source) || (gatewayIP != "" && source == gatewayIP) {
@@ -134,32 +141,57 @@ func (s *Service) observeTransparent(conns []core.Connection, gatewayIP string, 
 		if down < 0 {
 			down = 0
 		}
-		existing, ok := s.transparent.seen[conn.ID]
+		existing, ok := monitor.seen[conn.ID]
 		if !ok {
+			start := conn.Start
+			if start.IsZero() {
+				start = now
+			}
 			node, chain := chainSummary(conn.Chains)
+			protocol := gateway.ClassifyProtocol(conn.Metadata.Network, conn.Metadata.DestinationPort)
+			ident := s.clientIdentity(source)
+			entry := &gateway.LogEntry{
+				ID:          monitor.next + 1,
+				At:          start,
+				Source:      "网关",
+				User:        "网关",
+				Client:      source,
+				ClientMAC:   ident.MAC,
+				ClientName:  ident.Name,
+				ClientScope: deviceScope(ident),
+				Target:      target,
+				Protocol:    protocol,
+				Node:        node,
+				Chain:       chain,
+				Status:      "active",
+				DurationMS:  liveDuration(start, now),
+				Up:          up,
+				Down:        down,
+			}
+			monitor.next++
 			existing = &transparentConn{
-				start:    conn.Start,
+				start:    start,
 				sourceIP: source,
 				target:   target,
-				protocol: gateway.ClassifyProtocol(conn.Metadata.Network, conn.Metadata.DestinationPort),
+				protocol: protocol,
 				node:     node,
 				chain:    chain,
 				up:       up,
 				down:     down,
+				entry:    entry,
 			}
-			if existing.start.IsZero() {
-				existing.start = now
-			}
-			s.transparent.up += up
-			s.transparent.down += down
-			s.transparent.seen[conn.ID] = existing
+			monitor.storeLogLocked(entry)
+			monitor.up += up
+			monitor.down += down
+			monitor.total++
+			monitor.seen[conn.ID] = existing
 		} else {
 			if up > existing.up {
-				s.transparent.up += up - existing.up
+				monitor.up += up - existing.up
 				existing.up = up
 			}
 			if down > existing.down {
-				s.transparent.down += down - existing.down
+				monitor.down += down - existing.down
 				existing.down = down
 			}
 			existing.target = target
@@ -169,53 +201,118 @@ func (s *Service) observeTransparent(conns []core.Connection, gatewayIP string, 
 			if existing.protocol == "" {
 				existing.protocol = gateway.ClassifyProtocol(conn.Metadata.Network, conn.Metadata.DestinationPort)
 			}
+			monitor.refreshLogLocked(existing, now)
 		}
 		current[conn.ID] = existing
 	}
-	for id, item := range s.transparent.seen {
+	for id, item := range monitor.seen {
 		if _, ok := current[id]; ok {
 			continue
 		}
-		ident := s.clientIdentity(item.sourceIP)
-		entry := gateway.LogEntry{
-			ID:          s.transparent.next,
-			At:          item.start,
-			Source:      "网关",
-			User:        "网关",
-			Client:      item.sourceIP,
-			ClientMAC:   ident.MAC,
-			ClientName:  ident.Name,
-			ClientScope: deviceScope(ident),
-			Target:      item.target,
-			Protocol:    item.protocol,
-			Node:        item.node,
-			Chain:       item.chain,
-			Status:      "ok",
-			DurationMS:  now.Sub(item.start).Milliseconds(),
-			Up:          item.up,
-			Down:        item.down,
+		entry := item.entry
+		if entry == nil {
+			// Defensive: rows created by older code paths still get a final
+			// record instead of being dropped.
+			ident := s.clientIdentity(item.sourceIP)
+			monitor.next++
+			entry = &gateway.LogEntry{
+				ID:          monitor.next,
+				At:          item.start,
+				Source:      "网关",
+				User:        "网关",
+				Client:      item.sourceIP,
+				ClientMAC:   ident.MAC,
+				ClientName:  ident.Name,
+				ClientScope: deviceScope(ident),
+				Target:      item.target,
+				Protocol:    item.protocol,
+				Node:        item.node,
+				Chain:       item.chain,
+			}
+			item.entry = entry
 		}
-		s.transparent.next++
-		if entry.DurationMS < 0 {
-			entry.DurationMS = 0
-		}
-		s.transparent.logs = append(s.transparent.logs, entry)
-		if len(s.transparent.logs) > 1000 {
-			s.transparent.logs = append([]gateway.LogEntry(nil), s.transparent.logs[len(s.transparent.logs)-1000:]...)
-		}
-		s.transparent.total++
-		closed = append(closed, entry)
-		delete(s.transparent.seen, id)
+		entry.Target = item.target
+		entry.Protocol = item.protocol
+		entry.Node = item.node
+		entry.Chain = item.chain
+		entry.Up = item.up
+		entry.Down = item.down
+		entry.Status = "ok"
+		entry.DurationMS = liveDuration(item.start, now)
+		monitor.updateLogLocked(entry)
+		closed = append(closed, *entry)
+		delete(monitor.seen, id)
 	}
-	s.transparent.activ = int64(len(current))
-	s.transparent.sampleLocked(now)
-	s.transparent.mu.Unlock()
+	monitor.activ = int64(len(current))
+	monitor.sampleLocked(now)
+	monitor.mu.Unlock()
 
 	// The traffic store only enqueues, but keep it outside the monitor lock so
-	// a slow SQLite writer can never delay the next poll.
+	// a slow SQLite writer can never delay the next poll. Active rows are only
+	// persisted here, when the connection is known to be finished.
 	for _, entry := range closed {
 		s.recordTraffic(entry)
 	}
+}
+
+// refreshLogLocked updates the live row of an observed connection. The caller
+// holds transparentMonitor.mu.
+func (m *transparentMonitor) refreshLogLocked(item *transparentConn, now time.Time) {
+	if item == nil || item.entry == nil {
+		return
+	}
+	entry := item.entry
+	entry.Target = item.target
+	entry.Protocol = item.protocol
+	entry.Node = item.node
+	entry.Chain = item.chain
+	entry.Up = item.up
+	entry.Down = item.down
+	entry.DurationMS = liveDuration(item.start, now)
+	m.updateLogLocked(entry)
+}
+
+func liveDuration(start, now time.Time) int64 {
+	value := now.Sub(start).Milliseconds()
+	if value < 0 {
+		return 0
+	}
+	return value
+}
+
+// storeLogLocked appends one live row to the transparent monitor's bounded
+// ring. The caller holds transparentMonitor.mu.
+func (m *transparentMonitor) storeLogLocked(entry *gateway.LogEntry) {
+	if m.logIndex == nil {
+		m.logIndex = map[int64]int{}
+	}
+	if len(m.logs) < 1000 {
+		m.logIndex[entry.ID] = len(m.logs)
+		m.logs = append(m.logs, entry)
+		return
+	}
+	old := m.logs[m.nextSlot]
+	if old != nil {
+		delete(m.logIndex, old.ID)
+	}
+	m.logs[m.nextSlot] = entry
+	m.logIndex[entry.ID] = m.nextSlot
+	m.nextSlot = (m.nextSlot + 1) % 1000
+}
+
+// updateLogLocked replaces a row in place when it is still present, otherwise
+// re-inserts it (an active row can be evicted while the connection continues).
+func (m *transparentMonitor) updateLogLocked(entry *gateway.LogEntry) {
+	if entry == nil {
+		return
+	}
+	if index, ok := m.logIndex[entry.ID]; ok && index >= 0 && index < len(m.logs) {
+		if current := m.logs[index]; current != nil && current.ID == entry.ID {
+			m.logs[index] = entry
+			return
+		}
+	}
+	m.storeLogLocked(entry)
 }
 
 // observeRoutes indexes the actual kernel chain for loopback connections. Those
@@ -350,12 +447,20 @@ func (m *transparentMonitor) snapshot() transparentSnapshot {
 func (m *transparentMonitor) logsCopy() []gateway.LogEntry {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return append([]gateway.LogEntry(nil), m.logs...)
+	out := make([]gateway.LogEntry, 0, len(m.logs))
+	for _, entry := range m.logs {
+		if entry != nil {
+			out = append(out, *entry)
+		}
+	}
+	return out
 }
 
 func (m *transparentMonitor) clearLogs() {
 	m.mu.Lock()
 	m.logs = nil
+	m.nextSlot = 0
+	m.logIndex = map[int64]int{}
 	m.mu.Unlock()
 }
 

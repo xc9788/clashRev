@@ -294,7 +294,7 @@
     proxyPage: 1,
     proxyPageSize: 50,
     proxyLoading: false,
-    proxyFilters: { user: "", status: "", q: "" },
+    proxyFilters: { source: "", user: "", status: "", q: "" },
     trafficSummary: [],
     trafficLogs: [],
     trafficLogsTotal: 0,
@@ -600,6 +600,11 @@
         if ((rules[index].target || "DIRECT") === event.target.value) return;
         rules[index] = { ...rules[index], target: event.target.value };
         updateProxySettings({ rules }, "规则目标已更新");
+      }
+      if (event.target.matches("[data-proxy-log-source]")) {
+        state.proxyFilters.source = event.target.value;
+        state.proxyPage = 1;
+        loadProxyMonitor({ silent: true });
       }
       if (event.target.matches("[data-proxy-log-status]")) {
         state.proxyFilters.status = event.target.value;
@@ -1060,17 +1065,20 @@
     return `
       <section class="panel proxy-log-panel">
         <div class="panel-head">
-          <div><h3>转发日志</h3><p>显式代理与透明网关的连接明细，可按来源、状态和目标筛选</p></div>
+          <div><h3>转发日志</h3><p>显式代理与透明网关的连接明细，连接建立即出现，关闭后更新最终状态</p></div>
           <button class="btn btn-small btn-ghost" data-action="clear-proxy-logs" type="button">${ICONS.trash} 清空</button>
         </div>
         <div class="panel-body">
           <div class="proxy-log-filters">
+            <select data-proxy-log-source aria-label="按来源筛选">
+              ${[["", "全部来源"], ["代理", "端口代理"], ["网关", "透明网关"]].map(([value, label]) => `<option value="${value}" ${state.proxyFilters.source === value ? "selected" : ""}>${label}</option>`).join("")}
+            </select>
             <input type="search" data-proxy-log-user placeholder="按用户筛选（网关 / 账号）" value="${escAttr(state.proxyFilters.user)}" autocomplete="off">
             <select data-proxy-log-status aria-label="按状态筛选">
-              ${[["", "全部状态"], ["ok", "转发正常"], ["quota", "配额用尽"], ["auth_failed", "认证失败"], ["upstream_error", "上游异常"], ["error", "连接异常"]].map(([value, label]) => `<option value="${value}" ${state.proxyFilters.status === value ? "selected" : ""}>${label}</option>`).join("")}
+              ${[["", "全部状态"], ["active", "进行中"], ["ok", "转发正常"], ["quota", "配额用尽"], ["auth_failed", "认证失败"], ["upstream_error", "上游异常"], ["error", "连接异常"]].map(([value, label]) => `<option value="${value}" ${state.proxyFilters.status === value ? "selected" : ""}>${label}</option>`).join("")}
             </select>
             <input type="search" data-proxy-log-q placeholder="搜索来源 / 目标 / 协议 / 节点 / 客户端 / MAC / 错误" value="${escAttr(state.proxyFilters.q)}" autocomplete="off">
-            <span class="form-note">自动刷新，保留最近 1000 条</span>
+            <span class="form-note">连接建立即出现 · 自动刷新 · 保留最近 1000 条</span>
           </div>
           <div id="proxy-log-body">${proxyLogsTemplate()}</div>
         </div>
@@ -1405,9 +1413,9 @@
   function proxyLogsTemplate() {
     const logs = state.proxyLogs || [];
     if (!logs.length) {
-      return `<div class="table-empty">暂无转发记录。发起一次代理或透明网关请求后会显示来源、用户、目标、协议、转发节点、流量和耗时。</div>`;
+      return `<div class="table-empty">暂无转发记录。发起一次代理或透明网关请求后会立即出现“进行中”记录，连接关闭后更新为最终状态、流量和耗时。</div>`;
     }
-    const statusLabels = { ok: "正常", quota: "配额用尽", auth_failed: "认证失败", upstream_error: "上游异常", error: "连接异常" };
+    const statusLabels = { active: "进行中", ok: "正常", quota: "配额用尽", auth_failed: "认证失败", upstream_error: "上游异常", error: "连接异常" };
     return `<div class="node-table-wrap"><table class="node-table proxy-log-table">
       <thead><tr><th>时间</th><th>来源</th><th>用户</th><th>客户端</th><th>目标</th><th>协议</th><th>转发节点</th><th>状态</th><th>上行</th><th>下行</th><th>耗时</th></tr></thead>
       <tbody>${logs.map((entry) => `<tr title="${escAttr(entry.error || "")}">
@@ -1418,7 +1426,7 @@
         <td class="mono">${esc(entry.target || "—")}</td>
         <td><span class="badge muted">${esc(entry.protocol || "—")}</span></td>
         <td class="mono proxy-node-cell" title="${escAttr(entry.chain || "")}">${esc(entry.node || "—")}</td>
-        <td><span class="badge ${entry.status === "ok" ? "ok" : entry.status === "auth_failed" ? "warn" : "error"}">${esc(statusLabels[entry.status] || entry.status)}</span></td>
+        <td><span class="badge ${entry.status === "active" ? "blue" : entry.status === "ok" ? "ok" : entry.status === "auth_failed" ? "warn" : "error"}">${esc(statusLabels[entry.status] || entry.status)}</span></td>
         <td>${fmtBytes(entry.up || 0)}</td>
         <td>${fmtBytes(entry.down || 0)}</td>
         <td>${fmtNumber(entry.duration_ms || 0)} ms</td>
@@ -1638,6 +1646,7 @@
         page: String(state.proxyPage || 1),
         page_size: String(state.proxyPageSize || 50),
       });
+      if (state.proxyFilters.source) params.set("source", state.proxyFilters.source);
       if (state.proxyFilters.user) params.set("user", state.proxyFilters.user);
       if (state.proxyFilters.status) params.set("status", state.proxyFilters.status);
       if (state.proxyFilters.q) params.set("q", state.proxyFilters.q);
