@@ -30,7 +30,11 @@ const (
 	// through this group so a non-UDP node selected for TCP cannot black-hole
 	// captcha widgets and other HTTP/3 resources.
 	groupUDP = "📡 UDP 节点"
-	testURL  = "http://www.gstatic.com/generate_204"
+	// testURL is used by client-side proxy groups. Keep HTTP for backward
+	// compatibility: some clients/networks cannot validate or reach the HTTPS
+	// endpoint. ClashRev's own TLS-aware health probe uses
+	// CLASHREV_CORE_TEST_URL (HTTPS by default) to rank nodes.
+	testURL = "http://www.gstatic.com/generate_204"
 
 	maxGroupNameRunes = 48
 	maxCustomGroups   = 20
@@ -511,10 +515,15 @@ func buildGroups(profile model.Profile, nodes []model.Node) (groupSet, error) {
 		Tolerance: 50,
 		Lazy:      true,
 	}
+	// A Clash fallback group picks the first member that passes its own
+	// health check. Ordering it by the smart quality score (rather than only
+	// the profile's latency/name sort) keeps low-latency but intermittently
+	// failing nodes behind stable ones without changing membership or type.
+	fallbackNames := nodeNames(orderGroupNodes(nodes, model.GroupTypeFallback))
 	fallback := outputGroup{
 		Name:     groupFallback,
 		Type:     "fallback",
-		Proxies:  allNames,
+		Proxies:  fallbackNames,
 		URL:      testURL,
 		Interval: 300,
 		Lazy:     true,
@@ -585,10 +594,12 @@ func normalizedGroupType(value string) string {
 	}
 }
 
-// orderGroupNodes applies the smart quality order to a dimension bucket while
-// preserving the profile's normal sort for the other group types.
+// orderGroupNodes applies the smart quality order to dimension/custom/manual
+// buckets for group types whose member order changes which outbound is picked
+// (smart renders as fallback; fallback itself also chooses the first healthy
+// member). Other group types keep the profile's normal sort.
 func orderGroupNodes(nodes []model.Node, groupType string) []model.Node {
-	if groupType != model.GroupTypeSmart || len(nodes) < 2 {
+	if (groupType != model.GroupTypeSmart && groupType != model.GroupTypeFallback) || len(nodes) < 2 {
 		return nodes
 	}
 	ordered := append([]model.Node(nil), nodes...)

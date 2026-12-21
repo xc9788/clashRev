@@ -241,7 +241,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, version string
 		} else {
 			s.traffic = trafficStore
 		}
-		s.checker = core.NewProber(manager, tcpProber, cfg.CoreTestURL, cfg.CoreTestTimeout, cfg.CoreConcurrency, logger)
+		s.checker = core.NewProber(manager, tcpProber, cfg.CoreTestURL, cfg.CoreTestTimeout, cfg.CoreConcurrency, cfg.CoreTestSamples, logger)
 	}
 	if cfg.CoreEnabled && cfg.CoreAllowLAN && cfg.CoreAuth == "" && len(s.state.ProxyUsers) == 0 {
 		logger.Warn("局域网代理未配置账号，任何设备都可直接使用", "port", s.cfg.CoreMixedPort)
@@ -844,6 +844,10 @@ func (s *Service) probeAndStore(ctx context.Context, candidates []health.Candida
 		result.Successes = previous.Successes
 		result.TotalLatencyMS = previous.TotalLatencyMS
 		result.LastSuccessAt = previous.LastSuccessAt
+		result.ProbeAttempts = previous.ProbeAttempts
+		result.ProbeFailures = previous.ProbeFailures
+		result.TLSProbeAttempts = previous.TLSProbeAttempts
+		result.TLSHandshakeFailures = previous.TLSHandshakeFailures
 		result.Record()
 		s.state.Health[fingerprint] = result
 		s.recordHealthLocked(fingerprint, result)

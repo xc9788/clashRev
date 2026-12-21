@@ -140,7 +140,8 @@ candidate{ fingerprint, proxy map }
 ```
 
 - 所有源节点都会写入内核配置：当前输出配置的节点保留原名，其他源节点使用 `__probe_<fingerprint>` 别名，仅用于检测，不被策略组引用。
-- 真实检测使用 `CLASHREV_CORE_TEST_URL`（默认 gstatic 204）和 `CLASHREV_CORE_TEST_TIMEOUT`。
+- 真实检测使用 `CLASHREV_CORE_TEST_URL`（默认 `https://www.gstatic.com/generate_204`，使每次探测覆盖真实 TLS 握手）和 `CLASHREV_CORE_TEST_TIMEOUT`。无法访问该 HTTPS 地址或必须跳过证书校验的环境，可显式设置回 `http://www.gstatic.com/generate_204`。
+- 每个节点每轮按 `CLASHREV_CORE_TEST_SAMPLES`（默认 3，范围 1–8）做小并发多次探测，统计失败次数与 HTTPS/TLS 路径失败次数，写入 Health 样本与累计计数；智能评分会对偶发握手失败/连接重置显著降权。mihomo 的 `/delay` 控制器只能返回成功延迟或失败，无法区分具体 TLS 错误类型，因此 HTTPS 探测中的失败尝试统一计入 TLS 路径失败。
 - 并发上限 `CLASHREV_CORE_CONCURRENCY`（默认 16）。
 - 真实检测覆盖 Hysteria2/TUIC/WireGuard 等 UDP-only 协议。
 - 结果写入 `state.Health[fingerprint]`，并用 `method` 区分真实检测与 TCP 回退。

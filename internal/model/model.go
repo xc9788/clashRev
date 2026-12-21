@@ -274,6 +274,21 @@ type HealthSample struct {
 	At        time.Time `json:"at"`
 	Alive     bool      `json:"alive"`
 	LatencyMS int64     `json:"latency_ms,omitempty"`
+	// Attempts is the number of real probe requests made in this sampling
+	// round. Older state files omit it; a zero value means one legacy
+	// attempt whose failure is inferred from Alive.
+	Attempts int `json:"attempts,omitempty"`
+	// Failures counts failed attempts in this round (timeouts, resets and
+	// TLS handshake failures). Intermittent failures can therefore be
+	// recorded even when at least one attempt succeeded and Alive is true.
+	Failures int `json:"failures,omitempty"`
+	// TLSProbe marks rounds whose test URL used HTTPS and therefore made a
+	// real TLS handshake. It scopes the TLS failure-rate denominator.
+	TLSProbe bool `json:"tls_probe,omitempty"`
+	// TLSFailures is the subset of Failures observed on an HTTPS probe.
+	// mihomo's /delay endpoint exposes only success/failure, so every failed
+	// HTTPS attempt is treated as a TLS-path/connection-reset failure.
+	TLSFailures int `json:"tls_failures,omitempty"`
 }
 
 // Health is the cached result of a node liveness probe plus a small recent
@@ -295,6 +310,22 @@ type Health struct {
 	Successes      int            `json:"successes,omitempty"`
 	TotalLatencyMS int64          `json:"total_latency_ms,omitempty"`
 	LastSuccessAt  *time.Time     `json:"last_success_at,omitempty"`
+
+	// Attempts/Failures/TLSProbe/TLSFailures describe the latest sampling
+	// round. Record copies them into Samples; zero Attempts preserves
+	// compatibility with state written before multi-attempt probing.
+	Attempts    int  `json:"attempts,omitempty"`
+	Failures    int  `json:"failures,omitempty"`
+	TLSProbe    bool `json:"tls_probe,omitempty"`
+	TLSFailures int  `json:"tls_failures,omitempty"`
+
+	// Cumulative attempt counters let the score use a long-lived failure
+	// signal even after the recent sample window rolls over. They are
+	// additive JSON fields, so old state files simply load as zero.
+	ProbeAttempts        int `json:"probe_attempts,omitempty"`
+	ProbeFailures        int `json:"probe_failures,omitempty"`
+	TLSProbeAttempts     int `json:"tls_probe_attempts,omitempty"`
+	TLSHandshakeFailures int `json:"tls_handshake_failures,omitempty"`
 }
 
 // Checked reports whether this health record contains a probe result.
@@ -306,6 +337,24 @@ func (h *Health) Record() {
 	if h.CheckedAt == nil || h.Unverified {
 		return
 	}
+	attempts := h.Attempts
+	if attempts <= 0 {
+		// Legacy single-attempt health records: Alive decides success.
+		attempts = 1
+	}
+	failures := h.Failures
+	if h.Attempts <= 0 {
+		if h.Alive {
+			failures = 0
+		} else {
+			failures = 1
+		}
+	}
+	failures = clampCount(failures, attempts)
+	tlsFailures := 0
+	if h.TLSProbe {
+		tlsFailures = clampCount(h.TLSFailures, failures)
+	}
 	h.Checks++
 	if h.Alive {
 		h.Successes++
@@ -313,14 +362,62 @@ func (h *Health) Record() {
 		at := *h.CheckedAt
 		h.LastSuccessAt = &at
 	}
+	h.ProbeAttempts += attempts
+	h.ProbeFailures += failures
+	if h.TLSProbe {
+		h.TLSProbeAttempts += attempts
+		h.TLSHandshakeFailures += tlsFailures
+	}
 	h.Samples = append(h.Samples[:len(h.Samples):len(h.Samples)], HealthSample{
-		At:        *h.CheckedAt,
-		Alive:     h.Alive,
-		LatencyMS: h.LatencyMS,
+		At:          *h.CheckedAt,
+		Alive:       h.Alive,
+		LatencyMS:   h.LatencyMS,
+		Attempts:    attempts,
+		Failures:    failures,
+		TLSProbe:    h.TLSProbe,
+		TLSFailures: tlsFailures,
 	})
 	if len(h.Samples) > HealthSampleLimit {
 		h.Samples = append([]HealthSample(nil), h.Samples[len(h.Samples)-HealthSampleLimit:]...)
 	}
+}
+
+func clampCount(value, limit int) int {
+	if value < 0 {
+		return 0
+	}
+	if value > limit {
+		return limit
+	}
+	return value
+}
+
+func (s HealthSample) attemptCount() int {
+	if s.Attempts > 0 {
+		return s.Attempts
+	}
+	return 1
+}
+
+func (s HealthSample) failureCount() int {
+	if s.Attempts > 0 {
+		return clampCount(s.Failures, s.Attempts)
+	}
+	if s.Alive {
+		return 0
+	}
+	return 1
+}
+
+func (s HealthSample) tlsFailureCount() int {
+	if s.TLSFailures <= 0 {
+		return 0
+	}
+	return clampCount(s.TLSFailures, s.failureCount())
+}
+
+func (s HealthSample) probedTLS() bool {
+	return s.TLSProbe || s.TLSFailures > 0
 }
 
 // SuccessRate is the lifetime TCP probe success rate.
@@ -350,6 +447,87 @@ func (h Health) RecentSuccessRate() float64 {
 		}
 	}
 	return float64(alive) / float64(len(h.Samples)-start)
+}
+
+// RecentFailureRate is the failed-attempt ratio over the most recent samples.
+// Unlike RecentSuccessRate (which only sees fully dead rounds), this catches a
+// node that repeatedly loses a few handshakes while still answering others.
+func (h Health) RecentFailureRate() float64 {
+	if len(h.Samples) > 0 {
+		start := len(h.Samples) - 12
+		if start < 0 {
+			start = 0
+		}
+		attempts, failures := 0, 0
+		for _, sample := range h.Samples[start:] {
+			attempts += sample.attemptCount()
+			failures += sample.failureCount()
+		}
+		if attempts > 0 {
+			return float64(failures) / float64(attempts)
+		}
+	}
+	if h.ProbeAttempts > 0 {
+		return float64(clampCount(h.ProbeFailures, h.ProbeAttempts)) / float64(h.ProbeAttempts)
+	}
+	if h.Checks > 0 {
+		return 1 - float64(h.Successes)/float64(h.Checks)
+	}
+	if h.Checked() && !h.Alive {
+		return 1
+	}
+	return 0
+}
+
+// RecentTLSFailureRate is the failed TLS-path attempt ratio over the recent
+// HTTPS probe samples. HTTP-only probes do not contribute to the denominator,
+// so switching a test URL does not water down the TLS signal.
+func (h Health) RecentTLSFailureRate() float64 {
+	if len(h.Samples) > 0 {
+		start := len(h.Samples) - 12
+		if start < 0 {
+			start = 0
+		}
+		attempts, failures := 0, 0
+		for _, sample := range h.Samples[start:] {
+			if !sample.probedTLS() {
+				continue
+			}
+			attempts += sample.attemptCount()
+			failures += sample.tlsFailureCount()
+		}
+		if attempts > 0 {
+			return float64(failures) / float64(attempts)
+		}
+	}
+	if h.TLSProbeAttempts > 0 {
+		return float64(clampCount(h.TLSHandshakeFailures, h.TLSProbeAttempts)) / float64(h.TLSProbeAttempts)
+	}
+	return 0
+}
+
+// LifetimeFailureRate is the failed-attempt ratio since the record was
+// created, falling back to legacy round counters for old state files.
+func (h Health) LifetimeFailureRate() float64 {
+	if h.ProbeAttempts > 0 {
+		return float64(clampCount(h.ProbeFailures, h.ProbeAttempts)) / float64(h.ProbeAttempts)
+	}
+	if h.Checks > 0 {
+		return 1 - float64(h.Successes)/float64(h.Checks)
+	}
+	if h.Checked() && !h.Alive {
+		return 1
+	}
+	return 0
+}
+
+// LifetimeTLSFailureRate is the failed TLS-path attempt ratio since the
+// record was created. Legacy states without TLS counters return zero.
+func (h Health) LifetimeTLSFailureRate() float64 {
+	if h.TLSProbeAttempts <= 0 {
+		return 0
+	}
+	return float64(clampCount(h.TLSHandshakeFailures, h.TLSProbeAttempts)) / float64(h.TLSProbeAttempts)
 }
 
 // LatencyPercentile returns a latency percentile in milliseconds.
@@ -399,7 +577,26 @@ func (h Health) ConsecutiveFailures() int {
 }
 
 // SmartScore estimates node quality. Lower is better: a stable node with a low
-// median latency and low jitter ranks before a fast but flapping node.
+// median latency and low jitter ranks before a fast but flapping node. Weights
+// are deliberately large enough that a 1% intermittent TLS reset on a 40ms
+// node outweighs a stable 80ms node:
+//
+//	1% * (12000 recent failure + 8000 recent TLS failure
+//	      + 3000 lifetime failure + 2000 lifetime TLS failure) = 250 points.
+//
+// The recent window dominates so a node that recovers rises again; the
+// lifetime terms keep a chronically flaky node penalized across windows.
+const (
+	smartRecentFailureWeight      = 12000
+	smartRecentTLSFailureWeight   = 8000
+	smartLifetimeFailureWeight    = 3000
+	smartLifetimeTLSFailureWeight = 2000
+	smartRecentSuccessWeight      = 4000
+	smartLifetimeSuccessWeight    = 1500
+	smartConsecutiveFailureWeight = 1500
+	smartDeadPenalty              = 8000
+)
+
 func (h Health) SmartScore() int64 {
 	if h.Unverified {
 		return 1 << 40
@@ -415,15 +612,19 @@ func (h Health) SmartScore() int64 {
 		base = 5000
 	}
 	score := base
-	score += int64((1 - h.RecentSuccessRate()) * 4000)
-	score += int64((1 - h.SuccessRate()) * 1500)
+	score += int64(h.RecentFailureRate() * smartRecentFailureWeight)
+	score += int64(h.RecentTLSFailureRate() * smartRecentTLSFailureWeight)
+	score += int64(h.LifetimeFailureRate() * smartLifetimeFailureWeight)
+	score += int64(h.LifetimeTLSFailureRate() * smartLifetimeTLSFailureWeight)
+	score += int64((1 - h.RecentSuccessRate()) * smartRecentSuccessWeight)
+	score += int64((1 - h.SuccessRate()) * smartLifetimeSuccessWeight)
 	if p95 := h.P95LatencyMS(); p95 > base {
 		score += (p95 - base) / 2
 	}
 	if !h.Alive {
-		score += 8000
+		score += smartDeadPenalty
 	}
-	score += int64(h.ConsecutiveFailures()) * 500
+	score += int64(h.ConsecutiveFailures()) * smartConsecutiveFailureWeight
 	return score
 }
 

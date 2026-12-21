@@ -1111,6 +1111,69 @@ func TestHealthHistoryIsRecorded(t *testing.T) {
 	}
 }
 
+type fixedHealthProber struct {
+	result model.Health
+}
+
+func (p fixedHealthProber) Check(_ context.Context, candidates []health.Candidate) map[string]model.Health {
+	results := make(map[string]model.Health, len(candidates))
+	for _, candidate := range candidates {
+		results[candidate.Fingerprint] = p.result
+	}
+	return results
+}
+
+func (p fixedHealthProber) CheckEach(_ context.Context, candidates []health.Candidate, onResult func(health.Candidate, model.Health)) map[string]model.Health {
+	results := make(map[string]model.Health, len(candidates))
+	for _, candidate := range candidates {
+		results[candidate.Fingerprint] = p.result
+		if onResult != nil {
+			onResult(candidate, p.result)
+		}
+	}
+	return results
+}
+
+func TestHealthProbeStoresAttemptAndTLSMetrics(t *testing.T) {
+	env := newTestEnv(t, "")
+	now := time.Now()
+	env.svc.checker = fixedHealthProber{result: model.Health{
+		Alive:       true,
+		CheckedAt:   &now,
+		Method:      "mihomo",
+		LatencyMS:   50,
+		Attempts:    3,
+		Failures:    1,
+		TLSProbe:    true,
+		TLSFailures: 1,
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	candidate := health.Candidate{Fingerprint: "tls-node"}
+	env.svc.probeAndStore(ctx, []health.Candidate{candidate}, false)
+	env.svc.probeAndStore(ctx, []health.Candidate{candidate}, false)
+
+	env.svc.mu.RLock()
+	record := env.svc.state.Health["tls-node"]
+	env.svc.mu.RUnlock()
+	if record.Checks != 2 || record.Successes != 2 {
+		t.Fatalf("round counters=%#v", record)
+	}
+	if record.ProbeAttempts != 6 || record.ProbeFailures != 2 ||
+		record.TLSProbeAttempts != 6 || record.TLSHandshakeFailures != 2 {
+		t.Fatalf("cumulative attempt counters=%#v", record)
+	}
+	if len(record.Samples) != 2 {
+		t.Fatalf("samples=%d", len(record.Samples))
+	}
+	for _, sample := range record.Samples {
+		if sample.Attempts != 3 || sample.Failures != 1 ||
+			!sample.TLSProbe || sample.TLSFailures != 1 {
+			t.Fatalf("sample=%#v", sample)
+		}
+	}
+}
+
 func TestReportIncludesLeaderboardAndCemetery(t *testing.T) {
 	env := newTestEnv(t, "")
 	content := `proxies:
