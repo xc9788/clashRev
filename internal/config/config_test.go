@@ -47,3 +47,36 @@ func TestValidate(t *testing.T) {
 		t.Fatal("expected concurrency error")
 	}
 }
+
+func TestCoreTestURLDefaultsToHTTPSWithSamples(t *testing.T) {
+	t.Setenv("CLASHREV_CORE_TEST_URL", "")
+	t.Setenv("CLASHREV_CORE_TEST_SAMPLES", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.CoreTestURL != "https://www.gstatic.com/generate_204" {
+		t.Fatalf("CoreTestURL=%q", cfg.CoreTestURL)
+	}
+	if cfg.CoreTestSamples != 3 {
+		t.Fatalf("CoreTestSamples=%d", cfg.CoreTestSamples)
+	}
+}
+
+func TestCoreTestURLHttpOverrideAndSampleBounds(t *testing.T) {
+	t.Setenv("CLASHREV_CORE_TEST_URL", "http://www.gstatic.com/generate_204")
+	t.Setenv("CLASHREV_CORE_TEST_SAMPLES", "1")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.CoreTestURL != "http://www.gstatic.com/generate_204" || cfg.CoreTestSamples != 1 {
+		t.Fatalf("override not preserved: url=%q samples=%d", cfg.CoreTestURL, cfg.CoreTestSamples)
+	}
+	for _, value := range []string{"0", "9", "many"} {
+		t.Setenv("CLASHREV_CORE_TEST_SAMPLES", value)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "CLASHREV_CORE_TEST_SAMPLES") {
+			t.Fatalf("samples=%q error=%v", value, err)
+		}
+	}
+}

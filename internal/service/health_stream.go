@@ -109,6 +109,10 @@ func (s *Service) CheckFilterStream(ctx context.Context, filter NodeFilter, emit
 			result.Successes = previous.Successes
 			result.TotalLatencyMS = previous.TotalLatencyMS
 			result.LastSuccessAt = previous.LastSuccessAt
+			result.ProbeAttempts = previous.ProbeAttempts
+			result.ProbeFailures = previous.ProbeFailures
+			result.TLSProbeAttempts = previous.TLSProbeAttempts
+			result.TLSHandshakeFailures = previous.TLSHandshakeFailures
 			result.Record()
 			s.state.Health[item.fingerprint] = result
 			s.recordHealthLocked(item.fingerprint, result)

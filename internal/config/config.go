@@ -49,6 +49,7 @@ type Config struct {
 	CoreAuth           string
 	CoreProfile        string
 	CoreTestURL        string
+	CoreTestSamples    int
 	CoreConcurrency    int
 	CoreTestTimeout    time.Duration
 	GeoAutoUpdate      bool
@@ -97,18 +98,24 @@ func Load() (Config, error) {
 		OnDemandTimeout:    loader.duration("CLASHREV_ON_DEMAND_TIMEOUT", 10*time.Second),
 		TrustProxy:         loader.boolean("CLASHREV_TRUST_PROXY", false),
 
-		CoreEnabled:        loader.boolean("CLASHREV_CORE_ENABLED", true),
-		CoreMixedPort:      loader.integer("CLASHREV_CORE_MIXED_PORT", 18787),
-		CoreInternalPort:   loader.integer("CLASHREV_CORE_INTERNAL_PORT", 18786),
-		CoreMode:           env("CLASHREV_CORE_MODE", "rule"),
-		CoreBindAddress:    env("CLASHREV_CORE_BIND_ADDRESS", "0.0.0.0"),
-		CoreBinary:         strings.TrimSpace(os.Getenv("CLASHREV_MIHOMO_BIN")),
-		CoreDownloadBase:   env("CLASHREV_MIHOMO_DOWNLOAD_BASE", "https://github.com/MetaCubeX/mihomo/releases/download"),
-		CoreAutoDownload:   loader.boolean("CLASHREV_MIHOMO_AUTO_DOWNLOAD", true),
-		CoreAllowLAN:       loader.boolean("CLASHREV_CORE_ALLOW_LAN", true),
-		CoreAuth:           strings.TrimSpace(os.Getenv("CLASHREV_CORE_AUTH")),
-		CoreProfile:        strings.TrimSpace(os.Getenv("CLASHREV_CORE_PROFILE")),
-		CoreTestURL:        env("CLASHREV_CORE_TEST_URL", "http://www.gstatic.com/generate_204"),
+		CoreEnabled:      loader.boolean("CLASHREV_CORE_ENABLED", true),
+		CoreMixedPort:    loader.integer("CLASHREV_CORE_MIXED_PORT", 18787),
+		CoreInternalPort: loader.integer("CLASHREV_CORE_INTERNAL_PORT", 18786),
+		CoreMode:         env("CLASHREV_CORE_MODE", "rule"),
+		CoreBindAddress:  env("CLASHREV_CORE_BIND_ADDRESS", "0.0.0.0"),
+		CoreBinary:       strings.TrimSpace(os.Getenv("CLASHREV_MIHOMO_BIN")),
+		CoreDownloadBase: env("CLASHREV_MIHOMO_DOWNLOAD_BASE", "https://github.com/MetaCubeX/mihomo/releases/download"),
+		CoreAutoDownload: loader.boolean("CLASHREV_MIHOMO_AUTO_DOWNLOAD", true),
+		CoreAllowLAN:     loader.boolean("CLASHREV_CORE_ALLOW_LAN", true),
+		CoreAuth:         strings.TrimSpace(os.Getenv("CLASHREV_CORE_AUTH")),
+		CoreProfile:      strings.TrimSpace(os.Getenv("CLASHREV_CORE_PROFILE")),
+		// Default to HTTPS so each real probe includes a TLS handshake and
+		// intermittent handshake failures are observable. Environments that
+		// cannot reach the HTTPS endpoint, or must skip certificate checks,
+		// can keep using the existing HTTP override:
+		// CLASHREV_CORE_TEST_URL=http://www.gstatic.com/generate_204
+		CoreTestURL:        env("CLASHREV_CORE_TEST_URL", "https://www.gstatic.com/generate_204"),
+		CoreTestSamples:    loader.integer("CLASHREV_CORE_TEST_SAMPLES", 3),
 		CoreConcurrency:    loader.integer("CLASHREV_CORE_CONCURRENCY", 16),
 		CoreTestTimeout:    loader.duration("CLASHREV_CORE_TEST_TIMEOUT", 5*time.Second),
 		GeoAutoUpdate:      loader.boolean("CLASHREV_GEO_AUTO_UPDATE", true),
@@ -213,6 +220,9 @@ func (c Config) Validate() error {
 		}
 		if c.CoreTestTimeout <= 0 {
 			return errors.New("CLASHREV_CORE_TEST_TIMEOUT must be positive")
+		}
+		if c.CoreTestSamples < 1 || c.CoreTestSamples > 8 {
+			return errors.New("CLASHREV_CORE_TEST_SAMPLES must be between 1 and 8")
 		}
 		if !strings.HasPrefix(c.CoreTestURL, "http://") && !strings.HasPrefix(c.CoreTestURL, "https://") {
 			return errors.New("CLASHREV_CORE_TEST_URL must start with http:// or https://")

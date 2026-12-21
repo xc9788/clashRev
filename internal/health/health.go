@@ -119,7 +119,9 @@ func (c *Checker) probe(ctx context.Context, candidate Candidate) (model.Health,
 		return model.Health{}, false
 	}
 	now := time.Now()
-	health := model.Health{CheckedAt: &now, Method: "tcp"}
+	// A TCP probe is one attempt; record it explicitly so new health files
+	// share the same multi-attempt schema as the mihomo prober.
+	health := model.Health{CheckedAt: &now, Method: "tcp", Attempts: 1}
 	typ := strings.ToLower(strings.TrimSpace(candidate.Type))
 	if IsUDPOnly(typ) {
 		health.Unverified = true
@@ -128,6 +130,7 @@ func (c *Checker) probe(ctx context.Context, candidate Candidate) (model.Health,
 	}
 	if candidate.Server == "" || candidate.Port < 1 || candidate.Port > 65535 {
 		health.Error = "服务器地址无效"
+		health.Failures = 1
 		return health, true
 	}
 	host := strings.TrimSpace(candidate.Server)
@@ -144,6 +147,7 @@ func (c *Checker) probe(ctx context.Context, candidate Candidate) (model.Health,
 			return model.Health{}, false
 		}
 		health.Error = probeError(err)
+		health.Failures = 1
 		return health, true
 	}
 	_ = conn.Close()

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,25 +18,53 @@ import (
 	"clashrev/internal/model"
 )
 
+// defaultProbeURL uses HTTPS so each real probe exercises a TLS handshake.
+// Deployments that cannot reach this endpoint (or need to skip certificate
+// verification) can keep using the original HTTP URL through
+// CLASHREV_CORE_TEST_URL.
+const defaultProbeURL = "https://www.gstatic.com/generate_204"
+
+// NodeDelayResult is the outcome of one mihomo /proxies/<name>/delay request.
+// StatusCode is 0 when the controller itself could not be reached. Body holds
+// the clipped controller error body for non-200 responses.
+type NodeDelayResult struct {
+	DelayMS    int64
+	StatusCode int
+	Body       string
+}
+
+// ProbeController is the subset of mihomo controller operations needed by the
+// prober. *Manager implements it; tests can substitute an in-process fake.
+type ProbeController interface {
+	Running() bool
+	ProbeName(fingerprint string) string
+	ProbeDelay(ctx context.Context, name, testURL string, timeout time.Duration) (NodeDelayResult, error)
+}
+
 // Prober checks nodes through the running mihomo controller. It falls back to
 // the TCP checker when the kernel is unavailable or a node is not present in
 // the current kernel config.
 type Prober struct {
-	Manager     *Manager
-	TCP         *health.Checker
-	TestURL     string
-	Timeout     time.Duration
+	Manager ProbeController
+	TCP     *health.Checker
+	TestURL string
+	Timeout time.Duration
+	// Concurrency bounds the number of nodes probed at once.
 	Concurrency int
-	Log         *slog.Logger
+	// Samples is the number of real requests made per node per round. Running
+	// several attempts catches intermittent TLS handshake failures and resets
+	// that a single HTTP 204 request would miss.
+	Samples int
+	Log     *slog.Logger
 }
 
 // NewProber builds a kernel-backed prober.
-func NewProber(manager *Manager, tcp *health.Checker, testURL string, timeout time.Duration, concurrency int, logger *slog.Logger) *Prober {
+func NewProber(manager ProbeController, tcp *health.Checker, testURL string, timeout time.Duration, concurrency, samples int, logger *slog.Logger) *Prober {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if testURL == "" {
-		testURL = "http://www.gstatic.com/generate_204"
+	if strings.TrimSpace(testURL) == "" {
+		testURL = defaultProbeURL
 	}
 	if timeout <= 0 {
 		timeout = 5 * time.Second
@@ -46,7 +75,21 @@ func NewProber(manager *Manager, tcp *health.Checker, testURL string, timeout ti
 	if concurrency > 64 {
 		concurrency = 64
 	}
-	return &Prober{Manager: manager, TCP: tcp, TestURL: testURL, Timeout: timeout, Concurrency: concurrency, Log: logger}
+	if samples < 1 {
+		samples = 3
+	}
+	if samples > 8 {
+		samples = 8
+	}
+	return &Prober{
+		Manager:     manager,
+		TCP:         tcp,
+		TestURL:     testURL,
+		Timeout:     timeout,
+		Concurrency: concurrency,
+		Samples:     samples,
+		Log:         logger,
+	}
 }
 
 // Check implements health.Prober.
@@ -106,6 +149,21 @@ func (p *Prober) CheckEach(ctx context.Context, candidates []health.Candidate, o
 	return results
 }
 
+type attemptKind int
+
+const (
+	attemptSuccess attemptKind = iota
+	attemptFailure
+	attemptFallback
+)
+
+type attemptOutcome struct {
+	kind        attemptKind
+	delayMS     int64
+	errorMsg    string
+	fallbackMsg string
+}
+
 func (p *Prober) probe(ctx context.Context, candidate health.Candidate) (model.Health, bool) {
 	if ctx.Err() != nil {
 		return model.Health{}, false
@@ -124,62 +182,181 @@ func (p *Prober) probe(ctx context.Context, candidate health.Candidate) (model.H
 		p.Log.Warn("健康检测未找到内核代理名，回退 TCP", "fingerprint", candidate.Fingerprint, "running", p.Manager.Running())
 		return p.tcpProbe(ctx, candidate)
 	}
-	query := "?url=" + url.QueryEscape(p.TestURL) + "&timeout=" + strconv.FormatInt(p.Timeout.Milliseconds(), 10)
-	requestURL := "http://" + p.Manager.controller + "/proxies/" + url.PathEscape(name) + "/delay" + query
-	probeCtx, cancel := context.WithTimeout(ctx, p.Timeout+time.Second)
+
+	attempts := p.Samples
+	if attempts < 1 {
+		attempts = 1
+	}
+	tlsProbe := isTLSProbeURL(p.TestURL)
+	outcomes := make([]attemptOutcome, attempts)
+	var wg sync.WaitGroup
+	for i := 0; i < attempts; i++ {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			outcomes[index] = p.probeAttempt(ctx, name)
+		}(i)
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return model.Health{}, false
+	}
+
+	for _, outcome := range outcomes {
+		if outcome.kind != attemptFallback {
+			continue
+		}
+		fallback, ok := p.tcpProbe(ctx, candidate)
+		if ok && fallback.Error == "" {
+			fallback.Error = outcome.fallbackMsg
+		}
+		return fallback, ok
+	}
+
+	successes := make([]int64, 0, attempts)
+	failures := 0
+	tlsFailures := 0
+	lastError := ""
+	for _, outcome := range outcomes {
+		switch outcome.kind {
+		case attemptSuccess:
+			successes = append(successes, outcome.delayMS)
+		case attemptFailure:
+			failures++
+			if tlsProbe {
+				tlsFailures++
+			}
+			lastError = outcome.errorMsg
+		}
+	}
+
+	result := model.Health{
+		CheckedAt:   &now,
+		Method:      "mihomo",
+		Attempts:    attempts,
+		Failures:    failures,
+		TLSProbe:    tlsProbe,
+		TLSFailures: tlsFailures,
+	}
+	if len(successes) > 0 {
+		result.Alive = true
+		result.LatencyMS = medianLatency(successes)
+		if failures > 0 {
+			if tlsProbe {
+				result.Error = fmt.Sprintf("%d 次 HTTPS 探测中 %d 次握手/连接失败", attempts, failures)
+			} else {
+				result.Error = fmt.Sprintf("%d 次探测中 %d 次失败", attempts, failures)
+			}
+		}
+		return result, true
+	}
+	if lastError == "" {
+		lastError = "真实代理检测失败"
+	}
+	result.Error = lastError
+	return result, true
+}
+
+func (p *Prober) probeAttempt(ctx context.Context, name string) attemptOutcome {
+	response, err := p.Manager.ProbeDelay(ctx, name, p.TestURL, p.Timeout)
+	if err != nil {
+		if ctx.Err() != nil {
+			return attemptOutcome{kind: attemptFailure, errorMsg: "探测已取消"}
+		}
+		if response.StatusCode == http.StatusOK {
+			return attemptOutcome{kind: attemptFailure, errorMsg: err.Error()}
+		}
+		return attemptOutcome{kind: attemptFallback, fallbackMsg: "内核控制器不可达，已回退 TCP"}
+	}
+	switch {
+	case response.StatusCode == http.StatusOK:
+		if response.DelayMS <= 0 {
+			return attemptOutcome{kind: attemptFailure, errorMsg: "mihomo 返回 0ms"}
+		}
+		return attemptOutcome{kind: attemptSuccess, delayMS: response.DelayMS}
+	case response.StatusCode == http.StatusNotFound:
+		return attemptOutcome{kind: attemptFallback, fallbackMsg: "节点不在当前内核配置中，已回退 TCP"}
+	default:
+		// mihomo's /delay endpoint reports only success vs failure; it does
+		// not distinguish a TLS handshake error from a reset or timeout. For
+		// an HTTPS test URL every failed attempt is therefore counted as a
+		// TLS-path/connection failure (see model.HealthSample.TLSFailures).
+		return attemptOutcome{
+			kind:     attemptFailure,
+			errorMsg: fmt.Sprintf("真实代理检测失败: HTTP %d %s", response.StatusCode, clip(response.Body, 160)),
+		}
+	}
+}
+
+func isTLSProbeURL(testURL string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(testURL)), "https://")
+}
+
+func medianLatency(values []int64) int64 {
+	if len(values) == 0 {
+		return 0
+	}
+	sorted := append([]int64(nil), values...)
+	slices.Sort(sorted)
+	return sorted[len(sorted)/2]
+}
+
+// ProbeDelay performs one mihomo controller delay request. It is exported via
+// ProbeController so Prober can be unit tested with a fake controller.
+func (m *Manager) ProbeDelay(ctx context.Context, name, testURL string, timeout time.Duration) (NodeDelayResult, error) {
+	if strings.TrimSpace(testURL) == "" {
+		testURL = defaultProbeURL
+	}
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	query := url.Values{}
+	query.Set("url", testURL)
+	query.Set("timeout", strconv.FormatInt(timeout.Milliseconds(), 10))
+	requestURL := "http://" + m.controller + "/proxies/" + url.PathEscape(name) + "/delay?" + query.Encode()
+	probeCtx, cancel := context.WithTimeout(ctx, timeout+time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, requestURL, nil)
 	if err != nil {
-		return p.tcpProbe(ctx, candidate)
+		return NodeDelayResult{}, err
 	}
-	req.Header.Set("Authorization", "Bearer "+p.Manager.secret)
-	client := &http.Client{Timeout: p.Timeout + time.Second}
+	req.Header.Set("Authorization", "Bearer "+m.secret)
+	client := &http.Client{Timeout: timeout + time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return model.Health{}, false
-		}
-		fallback, ok := p.tcpProbe(ctx, candidate)
-		if ok && fallback.Error == "" {
-			fallback.Error = "内核控制器不可达，已回退 TCP"
-		}
-		return fallback, ok
+		return NodeDelayResult{}, err
 	}
 	defer resp.Body.Close()
-	var payload struct {
-		Delay int64 `json:"delay"`
-	}
 	if resp.StatusCode == http.StatusOK {
-		if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-			return model.Health{CheckedAt: &now, Method: "mihomo", Error: "mihomo 返回格式错误: " + err.Error()}, true
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if readErr != nil {
+			return NodeDelayResult{StatusCode: resp.StatusCode}, readErr
 		}
-		if payload.Delay <= 0 {
-			return model.Health{CheckedAt: &now, Method: "mihomo", Error: "mihomo 返回 0ms"}, true
+		var payload struct {
+			Delay int64 `json:"delay"`
 		}
-		return model.Health{Alive: true, CheckedAt: &now, Method: "mihomo", LatencyMS: payload.Delay}, true
-	}
-	if resp.StatusCode == http.StatusNotFound {
-		p.Log.Warn("健康检测代理名不在内核中，回退 TCP", "name", name)
-		fallback, ok := p.tcpProbe(ctx, candidate)
-		if ok && fallback.Error == "" {
-			fallback.Error = "节点不在当前内核配置中，已回退 TCP"
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return NodeDelayResult{StatusCode: resp.StatusCode, Body: string(body)}, fmt.Errorf("mihomo 返回格式错误: %w", err)
 		}
-		return fallback, ok
+		return NodeDelayResult{DelayMS: payload.Delay, StatusCode: resp.StatusCode}, nil
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-	return model.Health{
-		CheckedAt: &now,
-		Method:    "mihomo",
-		Error:     fmt.Sprintf("真实代理检测失败: HTTP %d %s", resp.StatusCode, clip(string(body), 160)),
-	}, true
+	return NodeDelayResult{StatusCode: resp.StatusCode, Body: string(body)}, nil
 }
 
 func (p *Prober) tcpProbe(ctx context.Context, candidate health.Candidate) (model.Health, bool) {
 	if p.TCP == nil {
 		now := time.Now()
-		return model.Health{CheckedAt: &now, Error: "没有可用的探测实现"}, true
+		return model.Health{CheckedAt: &now, Attempts: 1, Failures: 1, Error: "没有可用的探测实现"}, true
 	}
-	return p.TCP.Probe(ctx, candidate)
+	result, ok := p.TCP.Probe(ctx, candidate)
+	if ok && !result.Unverified && result.Attempts <= 0 {
+		result.Attempts = 1
+		if !result.Alive {
+			result.Failures = 1
+		}
+	}
+	return result, ok
 }
 
 // Running reports whether the kernel controller is available.

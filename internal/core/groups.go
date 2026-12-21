@@ -96,7 +96,7 @@ func (m *Manager) TestGroup(ctx context.Context, group, testURL string, timeout 
 		return nil, fmt.Errorf("mihomo 内核未运行")
 	}
 	if testURL == "" {
-		testURL = "http://www.gstatic.com/generate_204"
+		testURL = defaultProbeURL
 	}
 	if timeout <= 0 {
 		timeout = 5 * time.Second

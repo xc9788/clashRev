@@ -490,7 +490,8 @@ socks5h://user:password@127.0.0.1:1080
 | `CLASHREV_CORE_ALLOW_LAN` | `true` | 是否允许局域网访问代理网关 |
 | `CLASHREV_CORE_AUTH` | 空 | 可选的静态认证 `user:pass`，逗号分隔多个；托管账号优先 |
 | `CLASHREV_CORE_PROFILE` | 空 | 固定使用的输出配置 ID 或名称；空为第一个启用配置 |
-| `CLASHREV_CORE_TEST_URL` | gstatic 204 | 真实检测使用的测试地址 |
+| `CLASHREV_CORE_TEST_URL` | `https://www.gstatic.com/generate_204` | 真实检测使用的测试地址；默认 HTTPS 以覆盖 TLS 握手，无法访问或需跳过证书校验时可显式改回 `http://www.gstatic.com/generate_204` |
+| `CLASHREV_CORE_TEST_SAMPLES` | `3` | 每轮每个节点的真实探测次数，1–8；多次采样统计 TLS 握手/连接失败率并参与智能排序 |
 | `CLASHREV_CORE_CONCURRENCY` | `16` | 真实检测并发，1–64 |
 | `CLASHREV_CORE_TEST_TIMEOUT` | `5s` | 单节点真实检测超时 |
 | `CLASHREV_MIHOMO_BIN` | 空 | 外部 mihomo 路径；空则使用 `data/mihomo/bin/mihomo` 并自动下载 |
