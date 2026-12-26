@@ -39,6 +39,29 @@ func TestParseYAML(t *testing.T) {
 	}
 }
 
+func TestParsePreservesProxyGroups(t *testing.T) {
+	result, err := Parse([]byte(`proxies:
+  - name: node-a
+    type: ss
+    server: example.com
+    port: 443
+proxy-groups:
+  - name: 原机场选择
+    type: select
+    proxies: [node-a]
+    filter: "香港"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.ProxyGroups) != 1 || result.ProxyGroups[0]["name"] != "原机场选择" {
+		t.Fatalf("proxy groups were not preserved: %#v", result.ProxyGroups)
+	}
+	if result.ProxyGroups[0]["filter"] != "香港" {
+		t.Fatalf("unknown upstream group fields were lost: %#v", result.ProxyGroups[0])
+	}
+}
+
 func TestParseBase64WrappedYAML(t *testing.T) {
 	encoded := base64.StdEncoding.EncodeToString([]byte(sampleYAML))
 	result, err := Parse([]byte(encoded))

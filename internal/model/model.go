@@ -262,11 +262,12 @@ func (p *Profile) NormalizeGrouping() bool {
 
 // Snapshot is the last successfully fetched payload of a source. It is stored
 // separately from state.json so that changing a subscription never rewrites
-// the (potentially large) proxy arrays.
+// the (potentially large) proxy and group arrays.
 type Snapshot struct {
-	SourceID  string           `json:"source_id"`
-	FetchedAt time.Time        `json:"fetched_at"`
-	Proxies   []map[string]any `json:"proxies"`
+	SourceID    string           `json:"source_id"`
+	FetchedAt   time.Time        `json:"fetched_at"`
+	Proxies     []map[string]any `json:"proxies"`
+	ProxyGroups []map[string]any `json:"proxy_groups,omitempty"`
 }
 
 // HealthSample is one compact probe result kept for quality trends.
@@ -767,13 +768,16 @@ type Country struct {
 
 // Node is a proxy enriched with source and region metadata.
 type Node struct {
-	Name        string         `json:"name"`
-	SourceID    string         `json:"source_id"`
-	SourceName  string         `json:"source_name"`
-	Fingerprint string         `json:"fingerprint"`
-	Country     Country        `json:"country"`
-	Health      Health         `json:"health"`
-	Proxy       map[string]any `json:"-"`
+	Name string `json:"name"`
+	// OriginalName is the upstream display name used to relink preserved
+	// proxy-groups after de-duplication or collision renaming.
+	OriginalName string         `json:"-"`
+	SourceID     string         `json:"source_id"`
+	SourceName   string         `json:"source_name"`
+	Fingerprint  string         `json:"fingerprint"`
+	Country      Country        `json:"country"`
+	Health       Health         `json:"health"`
+	Proxy        map[string]any `json:"-"`
 }
 
 // NodeSummary is the API-safe projection of a node.

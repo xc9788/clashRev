@@ -24,7 +24,7 @@ func (s *Service) SimulateProfile(ctx context.Context, id string, query model.Ru
 		s.ensureHealth(ctx, collection.Nodes)
 		s.applyHealth(collection.Nodes)
 	}
-	result, err := builder.Build(profile, collection.Nodes)
+	result, err := builder.Build(profile, collection.Nodes, collection.SourceGroups)
 	if err != nil {
 		return nil, invalid("%s", err.Error())
 	}

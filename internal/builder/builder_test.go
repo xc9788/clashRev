@@ -566,6 +566,38 @@ func TestBuildBySourceAndProtocol(t *testing.T) {
 	}
 }
 
+func TestBuildBySourcePreservesUpstreamGroupsWithWrapper(t *testing.T) {
+	node := node("香港 01", "ss", "hk.example.com", 443, true, 30, "HK")
+	node.SourceID, node.SourceName, node.OriginalName = "s-a", "机场 A", "香港 01"
+	profile := model.Profile{GroupBy: []string{model.GroupBySource}, GroupType: model.GroupTypeSelect}
+	upstream := map[string][]map[string]any{
+		"s-a": {{"name": "机场默认", "type": "select", "proxies": []any{"香港 01"}, "filter": "香港"}},
+	}
+	result, err := Build(profile, []model.Node{node}, upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc outputConfig
+	if err := yaml.Unmarshal(result.YAML, &doc); err != nil {
+		t.Fatal(err)
+	}
+	groups := map[string]outputGroup{}
+	for _, group := range doc.ProxyGroups {
+		groups[group.Name] = group
+	}
+	inner, ok := groups["机场默认"]
+	if !ok || !slices.Equal(inner.Proxies, []string{"香港 01"}) {
+		t.Fatalf("upstream group was not preserved: %#v", groups)
+	}
+	if !strings.Contains(string(result.YAML), "filter: 香港") {
+		t.Fatalf("upstream group fields were not preserved: %s", result.YAML)
+	}
+	wrapper, ok := groups["📦 机场 A"]
+	if !ok || !slices.Equal(wrapper.Proxies, []string{"机场默认"}) {
+		t.Fatalf("source wrapper did not point to upstream group: %#v", wrapper)
+	}
+}
+
 func TestBuildGroupTypeURLTest(t *testing.T) {
 	nodes := []model.Node{
 		node("🇭🇰 香港 01", "ss", "hk.example.com", 443, true, 30, "HK"),

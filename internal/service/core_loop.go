@@ -92,7 +92,7 @@ func (s *Service) rebuildCore(ctx context.Context) {
 		if snapshot == nil {
 			continue
 		}
-		data = append(data, builder.SourceData{Source: source, Proxies: snapshot.Proxies})
+		data = append(data, builder.SourceData{Source: source, Proxies: snapshot.Proxies, ProxyGroups: snapshot.ProxyGroups})
 	}
 	collection, err := builder.Collect(profile, data)
 	if err != nil {
@@ -105,7 +105,7 @@ func (s *Service) rebuildCore(ctx context.Context) {
 	// make the runtime decision. Output subscriptions still honor OnlyAlive.
 	kernelProfile := profile
 	kernelProfile.OnlyAlive = false
-	result, err := builder.Build(kernelProfile, collection.Nodes)
+	result, err := builder.Build(kernelProfile, collection.Nodes, collection.SourceGroups)
 	if err != nil {
 		s.core.SetError(fmt.Errorf("生成本地代理配置失败: %w", err))
 		return

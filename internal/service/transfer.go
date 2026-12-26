@@ -49,6 +49,7 @@ type BundleSource struct {
 	Headers         map[string]string `json:"headers,omitempty"`
 	Proxy           string            `json:"proxy,omitempty"`
 	Proxies         []map[string]any  `json:"proxies,omitempty"`
+	ProxyGroups     []map[string]any  `json:"proxy_groups,omitempty"`
 }
 
 // BundleImportResult summarizes a batch restore. Imported + Skipped + Failed
@@ -95,6 +96,7 @@ func (s *Service) ExportSources() SourceBundle {
 		}
 		if snapshot := snapshots[source.ID]; snapshot != nil {
 			entry.Proxies = snapshot.Proxies
+			entry.ProxyGroups = snapshot.ProxyGroups
 		}
 		bundle.Sources = append(bundle.Sources, entry)
 	}
@@ -245,9 +247,9 @@ func (s *Service) prepareBundleSource(entry BundleSource, now time.Time) (prepar
 		// A URL source can still be restored immediately from the embedded
 		// snapshot; a later background refresh will replace it on success.
 		if len(entry.Proxies) > 0 {
-			if proxies, err := parseBundleProxies(entry.Proxies); err == nil && len(proxies) > 0 {
-				item.snapshot = &model.Snapshot{SourceID: source.ID, FetchedAt: now, Proxies: proxies}
-				item.source.ProxyCount = len(proxies)
+			if parsed, err := parseBundleSnapshot(entry.Proxies, entry.ProxyGroups); err == nil && parsed != nil && len(parsed.Proxies) > 0 {
+				item.snapshot = &model.Snapshot{SourceID: source.ID, FetchedAt: now, Proxies: parsed.Proxies, ProxyGroups: parsed.ProxyGroups}
+				item.source.ProxyCount = len(parsed.Proxies)
 				item.source.LastFetchAt = &now
 				item.source.LastSuccessAt = &now
 			}
@@ -263,10 +265,14 @@ func (s *Service) prepareBundleSource(entry BundleSource, now time.Time) (prepar
 		if len([]rune(name)) > 80 {
 			return preparedBundleSource{}, invalid("订阅源名称不能超过 80 个字符")
 		}
-		proxies, err := parseBundleProxies(entry.Proxies)
+		parsed, err := parseBundleSnapshot(entry.Proxies, entry.ProxyGroups)
 		if err != nil {
 			return preparedBundleSource{}, invalid("节点快照无效：%s", err.Error())
 		}
+		if parsed == nil {
+			return preparedBundleSource{}, invalid("节点快照无效：订阅源没有节点")
+		}
+		proxies := parsed.Proxies
 		if len(proxies) == 0 {
 			return preparedBundleSource{}, invalid("本地文件源没有节点快照")
 		}
@@ -287,7 +293,7 @@ func (s *Service) prepareBundleSource(entry BundleSource, now time.Time) (prepar
 		}
 		return preparedBundleSource{
 			source:   source,
-			snapshot: &model.Snapshot{SourceID: source.ID, FetchedAt: now, Proxies: proxies},
+			snapshot: &model.Snapshot{SourceID: source.ID, FetchedAt: now, Proxies: proxies, ProxyGroups: parsed.ProxyGroups},
 		}, nil
 
 	default:
@@ -296,10 +302,21 @@ func (s *Service) prepareBundleSource(entry BundleSource, now time.Time) (prepar
 }
 
 func parseBundleProxies(proxies []map[string]any) ([]map[string]any, error) {
+	parsed, err := parseBundleSnapshot(proxies, nil)
+	if err != nil {
+		return nil, err
+	}
+	if parsed == nil {
+		return nil, nil
+	}
+	return parsed.Proxies, nil
+}
+
+func parseBundleSnapshot(proxies, proxyGroups []map[string]any) (*parser.Result, error) {
 	if len(proxies) == 0 {
 		return nil, nil
 	}
-	document, err := yaml.Marshal(map[string]any{"proxies": proxies})
+	document, err := yaml.Marshal(map[string]any{"proxies": proxies, "proxy-groups": proxyGroups})
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +324,7 @@ func parseBundleProxies(proxies []map[string]any) ([]map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parsed.Proxies, nil
+	return parsed, nil
 }
 
 func proxiesHash(proxies []map[string]any) string {

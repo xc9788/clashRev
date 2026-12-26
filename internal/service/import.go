@@ -65,9 +65,10 @@ func (s *Service) ImportSource(input FileSourceInput) (model.Source, error) {
 		ProxyCount:      len(parsed.Proxies),
 	}
 	snapshot := model.Snapshot{
-		SourceID:  source.ID,
-		FetchedAt: now,
-		Proxies:   parsed.Proxies,
+		SourceID:    source.ID,
+		FetchedAt:   now,
+		Proxies:     parsed.Proxies,
+		ProxyGroups: parsed.ProxyGroups,
 	}
 	if err := s.store.SaveSnapshot(snapshot); err != nil {
 		return model.Source{}, fmt.Errorf("保存订阅文件快照失败: %w", err)
@@ -117,9 +118,10 @@ func (s *Service) ReplaceSourceFile(id string, input FileSourceInput) (model.Sou
 
 	now := s.now()
 	snapshot := model.Snapshot{
-		SourceID:  id,
-		FetchedAt: now,
-		Proxies:   parsed.Proxies,
+		SourceID:    id,
+		FetchedAt:   now,
+		Proxies:     parsed.Proxies,
+		ProxyGroups: parsed.ProxyGroups,
 	}
 	if err := s.store.SaveSnapshot(snapshot); err != nil {
 		return model.Source{}, fmt.Errorf("保存订阅文件快照失败: %w", err)

@@ -618,6 +618,7 @@ func (s *Service) sourceDataLocked(profile model.Profile) []builder.SourceData {
 			data := builder.SourceData{Source: source}
 			if snap := s.snapshots[id]; snap != nil {
 				data.Proxies = snap.Proxies
+				data.ProxyGroups = snap.ProxyGroups
 			}
 			out = append(out, data)
 		}

@@ -64,7 +64,7 @@ func (s *Service) buildSubscription(ctx context.Context, profile model.Profile) 
 		s.ensureHealth(ctx, collection.Nodes)
 		s.applyHealth(collection.Nodes)
 	}
-	result, err := builder.Build(profile, collection.Nodes)
+	result, err := builder.Build(profile, collection.Nodes, collection.SourceGroups)
 	if err != nil {
 		return nil, err
 	}

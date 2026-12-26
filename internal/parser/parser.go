@@ -20,13 +20,15 @@ const MaxProxies = 10000
 
 // Result contains accepted proxies and non-fatal diagnostics.
 type Result struct {
-	Proxies  []map[string]any
-	Skipped  int
-	Warnings []string
+	Proxies     []map[string]any
+	ProxyGroups []map[string]any
+	Skipped     int
+	Warnings    []string
 }
 
 type clashDocument struct {
 	Proxies        []map[string]any `yaml:"proxies"`
+	ProxyGroups    []map[string]any `yaml:"proxy-groups"`
 	ProxyProviders map[string]any   `yaml:"proxy-providers"`
 }
 
@@ -42,11 +44,11 @@ func Parse(body []byte) (*Result, error) {
 		return nil, errors.New("上游返回了 HTML 页面而不是 Clash 配置（可能是登录页或错误页）")
 	}
 
-	proxies, err := decodeProxies(body)
+	proxies, proxyGroups, err := decodeDocument(body)
 	if err != nil {
 		decoded, decErr := decodeBase64Body(body)
 		if decErr == nil && len(decoded) > 0 {
-			proxies, err = decodeProxies(decoded)
+			proxies, proxyGroups, err = decodeDocument(decoded)
 			if err != nil && looksLikeURIList(decoded) {
 				return nil, errors.New("检测到 base64 节点列表，但当前版本仅支持 Clash YAML；请使用机场提供的 Clash 订阅")
 			}
@@ -60,6 +62,7 @@ func Parse(body []byte) (*Result, error) {
 	}
 
 	result := &Result{}
+	result.ProxyGroups = cloneMaps(proxyGroups)
 	for _, raw := range proxies {
 		proxy, reason := normalizeProxy(raw)
 		if reason != "" {
@@ -84,15 +87,38 @@ func Parse(body []byte) (*Result, error) {
 	return result, nil
 }
 
-func decodeProxies(body []byte) ([]map[string]any, error) {
+func decodeDocument(body []byte) ([]map[string]any, []map[string]any, error) {
 	var doc clashDocument
 	if err := yaml.Unmarshal(body, &doc); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(doc.Proxies) == 0 && len(doc.ProxyProviders) > 0 {
-		return nil, errors.New("该订阅只包含 proxy-providers，没有内联 proxies；暂不支持 provider 格式")
+		return nil, nil, errors.New("该订阅只包含 proxy-providers，没有内联 proxies；暂不支持 provider 格式")
 	}
-	return doc.Proxies, nil
+	return doc.Proxies, doc.ProxyGroups, nil
+}
+
+func decodeProxies(body []byte) ([]map[string]any, error) {
+	proxies, _, err := decodeDocument(body)
+	return proxies, err
+}
+
+func cloneMaps(values []map[string]any) []map[string]any {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(values))
+	for _, value := range values {
+		if value == nil {
+			continue
+		}
+		copyValue := make(map[string]any, len(value))
+		for key, item := range value {
+			copyValue[key] = item
+		}
+		out = append(out, copyValue)
+	}
+	return out
 }
 
 func normalizeProxy(raw map[string]any) (map[string]any, string) {

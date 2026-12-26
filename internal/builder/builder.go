@@ -64,17 +64,21 @@ func init() {
 
 // SourceData couples a source with its last known-good proxies.
 type SourceData struct {
-	Source  model.Source
-	Proxies []map[string]any
+	Source      model.Source
+	Proxies     []map[string]any
+	ProxyGroups []map[string]any
 }
 
 // Collection is the deduplicated, filtered node set before health selection.
 type Collection struct {
-	Nodes       []model.Node
-	RawCount    int
-	Filtered    int
-	Duplicates  int
-	SourceNames []string
+	Nodes []model.Node
+	// SourceGroups contains the upstream proxy-groups keyed by source ID. It
+	// is used only when the source grouping dimension is enabled.
+	SourceGroups map[string][]map[string]any
+	RawCount     int
+	Filtered     int
+	Duplicates   int
+	SourceNames  []string
 }
 
 // Collect merges sources and applies include/exclude regex filters. Health is
@@ -96,7 +100,7 @@ func Collect(profile model.Profile, sources []SourceData) (*Collection, error) {
 		}
 	}
 
-	collection := &Collection{}
+	collection := &Collection{SourceGroups: make(map[string][]map[string]any)}
 	seen := make(map[string]struct{})
 	usedNames := make(map[string]struct{})
 	for _, source := range sources {
@@ -104,6 +108,9 @@ func Collect(profile model.Profile, sources []SourceData) (*Collection, error) {
 			continue
 		}
 		collection.SourceNames = append(collection.SourceNames, source.Source.Name)
+		if len(source.ProxyGroups) > 0 {
+			collection.SourceGroups[source.Source.ID] = cloneMaps(source.ProxyGroups)
+		}
 		for _, proxy := range source.Proxies {
 			collection.RawCount++
 			name := proxyName(proxy)
@@ -124,12 +131,13 @@ func Collect(profile model.Profile, sources []SourceData) (*Collection, error) {
 			uniqueName := uniqueNodeName(name, usedNames)
 			usedNames[uniqueName] = struct{}{}
 			collection.Nodes = append(collection.Nodes, model.Node{
-				Name:        uniqueName,
-				SourceID:    source.Source.ID,
-				SourceName:  source.Source.Name,
-				Fingerprint: fingerprint,
-				Country:     region.Infer(uniqueName),
-				Proxy:       cloneProxy(proxy, uniqueName),
+				Name:         uniqueName,
+				OriginalName: name,
+				SourceID:     source.Source.ID,
+				SourceName:   source.Source.Name,
+				Fingerprint:  fingerprint,
+				Country:      region.Infer(uniqueName),
+				Proxy:        cloneProxy(proxy, uniqueName),
 			})
 		}
 	}
@@ -188,8 +196,11 @@ func Fingerprint(proxy map[string]any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Build renders a profile. Nodes are expected to have health attached.
-func Build(profile model.Profile, nodes []model.Node) (*model.BuildResult, error) {
+// Build renders a profile. Nodes are expected to have health attached. The
+// optional sourceGroups map carries preserved
+// upstream proxy-groups keyed by source ID. Omitting it retains the historical
+// node-only behavior for callers that construct nodes directly.
+func Build(profile model.Profile, nodes []model.Node, sourceGroups ...map[string][]map[string]any) (*model.BuildResult, error) {
 	selected := make([]model.Node, 0, len(nodes))
 	for _, node := range nodes {
 		if profile.OnlyAlive && !node.Health.Alive {
@@ -217,7 +228,11 @@ func Build(profile model.Profile, nodes []model.Node) (*model.BuildResult, error
 		result.Warnings = append(result.Warnings, "当前没有符合条件且存活的节点，已生成仅直连的兜底配置")
 	}
 
-	groups, err := buildGroups(profile, selected)
+	var preserved map[string][]map[string]any
+	if len(sourceGroups) > 0 {
+		preserved = sourceGroups[0]
+	}
+	groups, err := buildGroups(profile, selected, preserved)
 	if err != nil {
 		return nil, err
 	}
@@ -262,13 +277,31 @@ type outputConfig struct {
 }
 
 type outputGroup struct {
-	Name      string   `yaml:"name"`
-	Type      string   `yaml:"type"`
-	Proxies   []string `yaml:"proxies"`
-	URL       string   `yaml:"url,omitempty"`
-	Interval  int      `yaml:"interval,omitempty"`
-	Tolerance int      `yaml:"tolerance,omitempty"`
-	Lazy      bool     `yaml:"lazy,omitempty"`
+	// Raw stores an upstream group map so fields unknown to this builder are
+	// emitted unchanged. The canonical fields below are rewritten as needed.
+	Raw       map[string]any `yaml:"-"`
+	Name      string         `yaml:"name"`
+	Type      string         `yaml:"type"`
+	Proxies   []string       `yaml:"proxies"`
+	URL       string         `yaml:"url,omitempty"`
+	Interval  int            `yaml:"interval,omitempty"`
+	Tolerance int            `yaml:"tolerance,omitempty"`
+	Lazy      bool           `yaml:"lazy,omitempty"`
+}
+
+func (group outputGroup) MarshalYAML() (any, error) {
+	if group.Raw == nil {
+		// Returning an alias avoids changing the existing generated YAML shape.
+		type plain outputGroup
+		return plain(group), nil
+	}
+	value := cloneMap(group.Raw)
+	value["name"] = group.Name
+	value["type"] = group.Type
+	if _, exists := value["proxies"]; exists || len(group.Proxies) > 0 {
+		value["proxies"] = append([]string(nil), group.Proxies...)
+	}
+	return value, nil
 }
 
 type groupSet struct {
@@ -280,7 +313,7 @@ type groupSet struct {
 	udpGroup string
 }
 
-func buildGroups(profile model.Profile, nodes []model.Node) (groupSet, error) {
+func buildGroups(profile model.Profile, nodes []model.Node, sourceGroups map[string][]map[string]any) (groupSet, error) {
 	set := groupSet{}
 	allNames := nodeNames(nodes)
 	if len(nodes) == 0 {
@@ -339,6 +372,8 @@ func buildGroups(profile model.Profile, nodes []model.Node) (groupSet, error) {
 
 	var generated []outputGroup
 	var summaries []model.GroupSummary
+	var preservedOutput []outputGroup
+	var preservedSummaries []model.GroupSummary
 	add := func(group outputGroup, summary model.GroupSummary) {
 		generated = append(generated, group)
 		summaries = append(summaries, summary)
@@ -386,14 +421,27 @@ func buildGroups(profile model.Profile, nodes []model.Node) (groupSet, error) {
 				return key, "📦 " + label
 			})
 			for _, bucket := range buckets {
-				names := nodeNames(orderGroupNodes(bucket.nodes, groupType))
+				ordered := orderGroupNodes(bucket.nodes, groupType)
+				names := nodeNames(ordered)
+				inner, innerNames := preservedSourceGroups(bucket.nodes, sourceGroups[bucket.nodes[0].SourceID], usedNames)
+				preservedOutput = append(preservedOutput, inner...)
+				for _, innerGroup := range inner {
+					preservedSummaries = append(preservedSummaries, model.GroupSummary{
+						Name: innerGroup.Name, Type: innerGroup.Type, Dimension: model.GroupBySource,
+						Nodes: innerGroup.Proxies,
+					})
+				}
+				wrapperMembers := names
+				if len(innerNames) > 0 {
+					wrapperMembers = innerNames
+				}
 				name := uniqueGroupName(bucket.label, usedNames)
-				group := applyGroupType(outputGroup{Name: name, Proxies: names}, groupType)
+				group := applyGroupType(outputGroup{Name: name, Proxies: wrapperMembers}, groupType)
 				add(group, model.GroupSummary{
 					Name:      name,
 					Type:      group.Type,
 					Dimension: model.GroupBySource,
-					Nodes:     names,
+					Nodes:     wrapperMembers,
 				})
 			}
 		case model.GroupByProtocol:
@@ -554,9 +602,156 @@ func buildGroups(profile model.Profile, nodes []model.Node) (groupSet, error) {
 		set.output = append(set.output, udpOutput)
 		set.summaries = append(set.summaries, udpSummary)
 	}
+	set.output = append(set.output, preservedOutput...)
+	set.summaries = append(set.summaries, preservedSummaries...)
 	set.output = append(set.output, generated...)
 	set.summaries = append(set.summaries, summaries...)
 	return set, nil
+}
+
+// preservedSourceGroups relinks one source's upstream groups to the selected
+// and possibly renamed nodes. Group names are made unique against all output
+// nodes and generated groups, while all unknown group fields remain in Raw.
+func preservedSourceGroups(nodes []model.Node, rawGroups []map[string]any, usedNames map[string]struct{}) ([]outputGroup, []string) {
+	if len(rawGroups) == 0 || len(nodes) == 0 {
+		return nil, nil
+	}
+	nodeNamesByOriginal := make(map[string]string, len(nodes)*2)
+	for _, node := range nodes {
+		original := strings.TrimSpace(node.OriginalName)
+		if original == "" {
+			original = node.Name
+		}
+		if _, exists := nodeNamesByOriginal[original]; !exists {
+			nodeNamesByOriginal[original] = node.Name
+		}
+		nodeNamesByOriginal[node.Name] = node.Name
+	}
+
+	groupNames := make(map[string]string, len(rawGroups))
+	valid := make([]map[string]any, 0, len(rawGroups))
+	for _, raw := range rawGroups {
+		if raw == nil {
+			continue
+		}
+		original := strings.TrimSpace(anyString(raw["name"]))
+		if original == "" {
+			continue
+		}
+		name := uniqueGroupName(original, usedNames)
+		if _, exists := groupNames[original]; !exists {
+			groupNames[original] = name
+		}
+		valid = append(valid, raw)
+	}
+	if len(valid) == 0 {
+		return nil, nil
+	}
+
+	groups := make([]outputGroup, 0, len(valid))
+	for _, raw := range valid {
+		originalName := strings.TrimSpace(anyString(raw["name"]))
+		name := groupNames[originalName]
+		typ := strings.TrimSpace(anyString(raw["type"]))
+		if typ == "" {
+			typ = model.GroupTypeSelect
+		}
+		members := relinkSourceMembers(raw["proxies"], nodeNamesByOriginal, groupNames)
+		groups = append(groups, outputGroup{
+			Raw:     cloneMap(raw),
+			Name:    name,
+			Type:    typ,
+			Proxies: members,
+		})
+	}
+	names := make([]string, 0, len(groups))
+	for _, group := range groups {
+		names = append(names, group.Name)
+	}
+	return groups, names
+}
+
+func relinkSourceMembers(raw any, nodes, groups map[string]string) []string {
+	values, ok := raw.([]any)
+	if !ok {
+		if stringsList, ok := raw.([]string); ok {
+			values = make([]any, len(stringsList))
+			for i, value := range stringsList {
+				values[i] = value
+			}
+		} else {
+			return nil
+		}
+	}
+	result := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		member := strings.TrimSpace(anyString(value))
+		if member == "" {
+			continue
+		}
+		if renamed, ok := groups[member]; ok {
+			member = renamed
+		} else if renamed, ok := nodes[member]; ok {
+			member = renamed
+		} else if !isBuiltInProxyTarget(member) {
+			continue
+		}
+		if _, ok := seen[member]; ok {
+			continue
+		}
+		seen[member] = struct{}{}
+		result = append(result, member)
+	}
+	return result
+}
+
+func isBuiltInProxyTarget(value string) bool {
+	switch strings.ToUpper(strings.TrimSpace(value)) {
+	case "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL":
+		return true
+	default:
+		return false
+	}
+}
+
+func anyString(value any) string {
+	if value == nil {
+		return ""
+	}
+	switch typed := value.(type) {
+	case string:
+		return typed
+	case fmt.Stringer:
+		return typed.String()
+	default:
+		return fmt.Sprint(typed)
+	}
+}
+
+func cloneMaps(values []map[string]any) []map[string]any {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(values))
+	for _, value := range values {
+		if value == nil {
+			continue
+		}
+		out = append(out, cloneMap(value))
+	}
+	return out
+}
+
+func cloneMap(value map[string]any) map[string]any {
+	if value == nil {
+		return nil
+	}
+	out := make(map[string]any, len(value))
+	for key, item := range value {
+		out[key] = item
+	}
+	return out
 }
 
 type nodeBucket struct {

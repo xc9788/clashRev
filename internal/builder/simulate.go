@@ -26,7 +26,7 @@ func Simulate(profile model.Profile, nodes []model.Node, query model.RuleQuery) 
 		return nil, err
 	}
 
-	groupsSet, err := buildGroups(profile, nodes)
+	groupsSet, err := buildGroups(profile, nodes, nil)
 	if err != nil {
 		return nil, err
 	}

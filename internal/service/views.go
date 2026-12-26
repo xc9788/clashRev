@@ -152,7 +152,7 @@ func (s *Service) profileView(profile model.Profile, sources map[string]model.So
 		if !source.Enabled {
 			continue
 		}
-		data = append(data, builder.SourceData{Source: source, Proxies: snapshotProxies(snapshots[id])})
+		data = append(data, builder.SourceData{Source: source, Proxies: snapshotProxies(snapshots[id]), ProxyGroups: snapshotProxyGroups(snapshots[id])})
 	}
 	view := ProfileView{
 		Profile:          profile,
@@ -278,6 +278,13 @@ func snapshotProxies(snapshot *model.Snapshot) []map[string]any {
 		return nil
 	}
 	return snapshot.Proxies
+}
+
+func snapshotProxyGroups(snapshot *model.Snapshot) []map[string]any {
+	if snapshot == nil {
+		return nil
+	}
+	return snapshot.ProxyGroups
 }
 
 // NodeInventory is the response for the node health table.

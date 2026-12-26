@@ -71,9 +71,10 @@ func (s *Service) RefreshSource(ctx context.Context, id string, force bool) (mod
 	}
 
 	snapshot := model.Snapshot{
-		SourceID:  id,
-		FetchedAt: fetchedAt,
-		Proxies:   parsed.Proxies,
+		SourceID:    id,
+		FetchedAt:   fetchedAt,
+		Proxies:     parsed.Proxies,
+		ProxyGroups: parsed.ProxyGroups,
 	}
 	if err := s.store.SaveSnapshot(snapshot); err != nil {
 		return s.recordFailure(id, fmt.Errorf("保存节点快照失败: %w", err))
