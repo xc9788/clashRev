@@ -598,6 +598,32 @@ func TestBuildBySourcePreservesUpstreamGroupsWithWrapper(t *testing.T) {
 	}
 }
 
+func TestBuildBySourceRenamesUpstreamBuiltinGroupCollision(t *testing.T) {
+	node := node("香港 01", "ss", "hk.example.com", 443, true, 30, "HK")
+	node.SourceID, node.SourceName, node.OriginalName = "s-a", "机场 A", "香港 01"
+	profile := model.Profile{GroupBy: []string{model.GroupBySource}, GroupType: model.GroupTypeSelect}
+	upstream := map[string][]map[string]any{
+		"s-a": {{"name": groupAuto, "type": "select", "proxies": []any{"香港 01"}}},
+	}
+	result, err := Build(profile, []model.Node{node}, upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc outputConfig
+	if err := yaml.Unmarshal(result.YAML, &doc); err != nil {
+		t.Fatal(err)
+	}
+	names := groupNames(doc.ProxyGroups)
+	if !slices.Contains(names, groupAuto) || !slices.Contains(names, groupAuto+" 2") {
+		t.Fatalf("built-in group collision was not resolved: %v", names)
+	}
+	for _, group := range doc.ProxyGroups {
+		if group.Name == "📦 机场 A" && !slices.Equal(group.Proxies, []string{groupAuto + " 2"}) {
+			t.Fatalf("source wrapper points at the wrong group: %#v", group)
+		}
+	}
+}
+
 func TestBuildGroupTypeURLTest(t *testing.T) {
 	nodes := []model.Node{
 		node("🇭🇰 香港 01", "ss", "hk.example.com", 443, true, 30, "HK"),

@@ -345,6 +345,12 @@ func buildGroups(profile model.Profile, nodes []model.Node, sourceGroups map[str
 	for _, node := range nodes {
 		usedNames[node.Name] = struct{}{}
 	}
+	// The four built-in groups are emitted with fixed names below. Reserve
+	// them before importing upstream groups so an airport cannot create a
+	// duplicate Clash group such as another "♻️ 自动选择".
+	for _, name := range []string{groupMain, groupLocalNetwork, groupAuto, groupFallback} {
+		usedNames[name] = struct{}{}
+	}
 
 	// QUIC/HTTP3 only works when the selected outbound actually carries UDP.
 	// Build a dedicated group with the nodes that declare UDP support so the
