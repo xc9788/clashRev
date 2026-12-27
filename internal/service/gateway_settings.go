@@ -6,6 +6,7 @@ import (
 	"net"
 	"strings"
 
+	"clashrev/internal/core"
 	"clashrev/internal/model"
 	"clashrev/internal/netgate"
 )
@@ -13,7 +14,8 @@ import (
 // GatewaySettingsView is the configured gateway plus its live status.
 type GatewaySettingsView struct {
 	model.GatewaySettings
-	Status netgate.Status `json:"status"`
+	Status netgate.Status   `json:"status"`
+	QUIC   *core.QUICStatus `json:"quic,omitempty"`
 }
 
 // GatewaySettingsInput is the partial update payload used by the console.
@@ -123,7 +125,11 @@ func (s *Service) GatewaySettings() GatewaySettingsView {
 		gw = *s.state.Gateway
 	}
 	s.mu.RUnlock()
-	return GatewaySettingsView{GatewaySettings: gw, Status: s.GatewayStatus()}
+	view := GatewaySettingsView{GatewaySettings: gw, Status: s.GatewayStatus()}
+	if s.core != nil && view.Status.Running && !gw.BlockQUICEnabled() {
+		view.QUIC = s.core.QUICStatus()
+	}
+	return view
 }
 
 // UpdateGatewaySettings validates and persists operator changes, then

@@ -483,6 +483,8 @@ DELETE /api/proxy/logs
 GET /api/gateway
 ```
 
+网关完成 HTTP/3 探测后，`settings.quic` 返回最近的 `checked_at`、候选主出口 `primary`、通过探测的出口 `node`、请求耗时 `delay_ms` 和尝试次数 `attempts`。当轮全部失败时省略 `node` 和 `delay_ms`，自动规则回退到 UDP 分组。开启强制拒绝 QUIC 时省略 `settings.quic`。
+
 ```json
 {
   "gateway": {
