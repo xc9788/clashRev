@@ -135,8 +135,10 @@ func (s *Service) GatewaySettings() GatewaySettingsView {
 // UpdateGatewaySettings validates and persists operator changes, then
 // reconfigures mihomo and the host forwarding rules.
 func (s *Service) UpdateGatewaySettings(ctx context.Context, input GatewaySettingsInput) (GatewaySettingsView, error) {
-	current := s.GatewaySettings().GatewaySettings
-	next := current
+	s.gatewayCfgMu.Lock()
+	defer s.gatewayCfgMu.Unlock()
+	old := s.GatewaySettings().GatewaySettings
+	next := old
 	if input.Enabled != nil {
 		next.Enabled = *input.Enabled
 	}
@@ -180,14 +182,12 @@ func (s *Service) UpdateGatewaySettings(ctx context.Context, input GatewaySettin
 		return s.GatewaySettings(), fmt.Errorf("透明网关需要启用 mihomo 内核")
 	}
 
-	s.gatewayCfgMu.Lock()
-	defer s.gatewayCfgMu.Unlock()
-
-	s.mu.Lock()
-	old := current
-	if s.state.Gateway != nil {
-		old = *s.state.Gateway
+	if s.core != nil && old.BlockQUICEnabled() != next.BlockQUICEnabled() {
+		if err := s.core.SetQUICBlocked(ctx, next.BlockQUICEnabled()); err != nil {
+			return s.GatewaySettings(), fmt.Errorf("恢复默认站点选路失败: %w", err)
+		}
 	}
+	s.mu.Lock()
 	s.state.Gateway = &next
 	s.cfg.GatewayEnabled = next.Enabled
 	s.cfg.GatewayMode = next.Mode
@@ -223,6 +223,7 @@ func (s *Service) UpdateGatewaySettings(ctx context.Context, input GatewaySettin
 			s.cfg.GatewayBlockQUIC = old.BlockQUICEnabled()
 			s.persistLocked()
 			s.mu.Unlock()
+			_ = s.core.SetQUICBlocked(ctx, old.BlockQUICEnabled())
 			_ = s.core.SetGateway(ctx, old.Enabled, old.Mode, old.IP, old.TProxyPort, old.DNSPort, old.TUNDevice, old.TUNStack)
 			return s.GatewaySettings(), err
 		}

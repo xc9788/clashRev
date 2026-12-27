@@ -1133,11 +1133,24 @@
     const quic = running && !quicBlock && settings.quic;
     let quicSummary = "";
     if (quic) {
-      const path = quic.primary === quic.node ? "与主出口一致" : "UDP 备用出口";
+      const path = quic.shared ? "TCP 与 QUIC 共用出口" : "独立 UDP 出口";
       const result = quic.node
-        ? `${path} · ${quic.node} · ${quic.delay_ms} ms`
+        ? `${path} · ${quic.node}`
         : `${quic.attempts} 个候选均未通过，已回退到 UDP 节点组`;
-      quicSummary = `<div class="gateway-quic"><small>HTTP/3 探测 · Cloudflare · ${esc(fmtDateTime(quic.checked_at))}</small><b>${esc(result)}</b></div>`;
+      const metric = (ms, hits) => hits ? `${Number(ms)} ms · ${Number(hits)}/3` : "无响应";
+      const sites = quic.sites?.length ? `
+        <table class="quic-sites">
+          <thead><tr><th>站点</th><th>TCP</th><th>HTTP/3</th><th>策略</th></tr></thead>
+          <tbody>${quic.sites.map(site => `
+            <tr><td>${esc(site.name)}</td>
+              <td>${metric(site.tcp_ms, site.tcp_hits)}</td>
+              <td>${metric(site.http3_ms, site.http3_hits)}</td>
+              <td>${site.fallback ? "回落 TCP" : "允许 QUIC"}</td></tr>`).join("")}</tbody>
+        </table>` : "";
+      quicSummary = `<div class="gateway-quic">
+        <small>出口探测 · ${esc(fmtDateTime(quic.checked_at))}${sites ? " · 首字节中位耗时与成功次数" : ""}</small>
+        <b>${esc(result)}${!sites && quic.delay_ms ? ` · Cloudflare ${Number(quic.delay_ms)} ms` : ""}</b>
+        ${sites}</div>`;
     }
     const ipv6 = Array.isArray(status.ipv6) ? status.ipv6 : [];
     const summary = enabled ? `
@@ -1213,7 +1226,7 @@
             </label>
             <label class="gateway-toggle-row">
               <input type="checkbox" data-gateway-quic-block ${quicBlock ? "checked" : ""}>
-              <span><b>强制拒绝 QUIC（HTTP/3）</b><small>勾选后拒绝转发的 UDP/443，暂停 HTTP/3 探测。关闭时，默认规则下的自动 UDP 分组会优先验证主出口，失败后尝试备用节点。手动选择的 UDP 节点优先。</small></span>
+              <span><b>强制拒绝 QUIC（HTTP/3）</b><small>勾选后拒绝转发的 UDP/443，暂停自动优选。关闭后，默认规则会优先在当前自动策略组内寻找 TCP 和 QUIC 共用出口，并按站点实测结果决定是否回落 TCP。手动选点优先。</small></span>
             </label>
             <div class="panel-actions">
               <button class="btn btn-small btn-primary" data-action="save-gateway" type="button">${ICONS.check} 保存并应用</button>

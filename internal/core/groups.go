@@ -89,6 +89,11 @@ func (m *Manager) SelectNode(ctx context.Context, group, node string) error {
 	if internalQUICGroup(group) || internalQUICGroup(node) {
 		return fmt.Errorf("QUIC 探测与选路由网关管理")
 	}
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+	if err := m.resetQUIC(ctx); err != nil {
+		return err
+	}
 	return m.selectNode(ctx, group, node)
 }
 
