@@ -22,14 +22,14 @@ import (
 )
 
 const (
-	groupMain         = "🚀 节点选择"
+	groupMain         = model.MainGroupName
 	groupLocalNetwork = "🏠 本地网络"
 	groupAuto         = "♻️ 自动选择"
 	groupFallback     = "🔯 故障转移"
 	// groupUDP collects nodes that declare UDP support. QUIC/HTTP3 is relayed
 	// through this group so a non-UDP node selected for TCP cannot black-hole
 	// captcha widgets and other HTTP/3 resources.
-	groupUDP = "📡 UDP 节点"
+	groupUDP = model.UDPGroupName
 	// testURL is used by client-side proxy groups. Keep HTTP for backward
 	// compatibility: some clients/networks cannot validate or reach the HTTPS
 	// endpoint. ClashRev's own TLS-aware health probe uses
@@ -42,17 +42,19 @@ const (
 )
 
 var reservedGroupNames = map[string]struct{}{
-	groupMain:         {},
-	groupLocalNetwork: {},
-	groupAuto:         {},
-	groupFallback:     {},
-	groupUDP:          {},
-	"DIRECT":          {},
-	"REJECT":          {},
-	"REJECT-DROP":     {},
-	"PASS":            {},
-	"COMPATIBLE":      {},
-	"GLOBAL":          {},
+	groupMain:            {},
+	groupLocalNetwork:    {},
+	groupAuto:            {},
+	groupFallback:        {},
+	groupUDP:             {},
+	model.QUICProbeGroup: {},
+	model.QUICRouteGroup: {},
+	"DIRECT":             {},
+	"REJECT":             {},
+	"REJECT-DROP":        {},
+	"PASS":               {},
+	"COMPATIBLE":         {},
+	"GLOBAL":             {},
 }
 
 func init() {
@@ -348,7 +350,7 @@ func buildGroups(profile model.Profile, nodes []model.Node, sourceGroups map[str
 	// The four built-in groups are emitted with fixed names below. Reserve
 	// them before importing upstream groups so an airport cannot create a
 	// duplicate Clash group such as another "♻️ 自动选择".
-	for _, name := range []string{groupMain, groupLocalNetwork, groupAuto, groupFallback} {
+	for _, name := range []string{groupMain, groupLocalNetwork, groupAuto, groupFallback, model.QUICProbeGroup, model.QUICRouteGroup} {
 		usedNames[name] = struct{}{}
 	}
 

@@ -68,7 +68,7 @@ func (m *Manager) selectorSnapshot(ctx context.Context) map[string]string {
 	}
 	choices := make(map[string]string, len(proxies))
 	for name, item := range proxies {
-		if item.Type == "Selector" && item.Now != "" {
+		if item.Type == "Selector" && item.Now != "" && !internalQUICGroup(name) {
 			choices[name] = item.Now
 		}
 	}

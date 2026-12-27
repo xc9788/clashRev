@@ -56,14 +56,15 @@ func (m *Manager) Groups(ctx context.Context) ([]ProxyGroup, error) {
 	}
 	groups := make([]ProxyGroup, 0, 16)
 	for name, info := range payload.Proxies {
-		if len(info.All) == 0 || !isGroupType(info.Type) {
+		if len(info.All) == 0 || !isGroupType(info.Type) || internalQUICGroup(name) {
 			continue
 		}
-		group := ProxyGroup{Name: name, Type: info.Type, Now: info.Now, All: append([]string(nil), info.All...)}
-		if group.Now == "" && len(group.All) > 0 {
-			group.Now = group.All[0]
-		}
-		for _, member := range group.All {
+		group := ProxyGroup{Name: name, Type: info.Type, Now: info.Now, All: make([]string, 0, len(info.All))}
+		for _, member := range info.All {
+			if internalQUICGroup(member) {
+				continue
+			}
+			group.All = append(group.All, member)
 			node := ProxyNode{Name: member}
 			if memberInfo, ok := payload.Proxies[member]; ok {
 				node.Type = memberInfo.Type
@@ -74,6 +75,9 @@ func (m *Manager) Groups(ctx context.Context) ([]ProxyGroup, error) {
 			}
 			group.Nodes = append(group.Nodes, node)
 		}
+		if group.Now == "" && len(group.All) > 0 {
+			group.Now = group.All[0]
+		}
 		groups = append(groups, group)
 	}
 	sortGroups(groups)
@@ -82,6 +86,13 @@ func (m *Manager) Groups(ctx context.Context) ([]ProxyGroup, error) {
 
 // SelectNode switches a selector group to the given member.
 func (m *Manager) SelectNode(ctx context.Context, group, node string) error {
+	if internalQUICGroup(group) || internalQUICGroup(node) {
+		return fmt.Errorf("QUIC 探测与选路由网关管理")
+	}
+	return m.selectNode(ctx, group, node)
+}
+
+func (m *Manager) selectNode(ctx context.Context, group, node string) error {
 	if !m.isRunning() {
 		return fmt.Errorf("mihomo 内核未运行")
 	}

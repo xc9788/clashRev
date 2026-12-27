@@ -52,6 +52,12 @@ const (
 	// the UDP-capable group so QUIC/HTTP3 can bypass TCP-only nodes.
 	GroupByUDP = "udp"
 
+	// Shared by the subscription builder and the managed gateway's QUIC rules.
+	MainGroupName  = "🚀 节点选择"
+	UDPGroupName   = "📡 UDP 节点"
+	QUICProbeGroup = "__clashrev_quic_probe"
+	QUICRouteGroup = "⚡ QUIC 优选"
+
 	// GroupType* is the Clash proxy-group type used for generated groups.
 	GroupTypeSelect      = "select"
 	GroupTypeURLTest     = "url-test"

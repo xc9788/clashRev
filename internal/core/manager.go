@@ -90,6 +90,8 @@ type Manager struct {
 	// reload) instead of restarting mihomo on every subscription refresh.
 	appliedSig        string
 	appliedGatewaySig string
+	quicAddr          string
+	quicStatus        *QUICStatus // protected by mu
 
 	gatewayMu         sync.RWMutex
 	gatewayEnabled    bool
@@ -235,6 +237,9 @@ func (m *Manager) Apply(ctx context.Context, raw []byte, profile model.Profile, 
 	configSig := configSignature(rendered)
 	gatewaySig := m.gatewaySignature()
 	m.mu.Lock()
+	if configSig != m.appliedSig {
+		m.quicStatus = nil
+	}
 	m.lastRaw = append([]byte(nil), raw...)
 	m.lastName = profile
 	m.names = cloneNames(probeNames)
@@ -367,6 +372,12 @@ func (m *Manager) writeConfig(raw []byte) ([]byte, error) {
 		mode = model.ProxyModeRule
 	}
 	cfg["mode"] = mode
+	if gatewayEnabled && mode == model.ProxyModeRule {
+		m.configureQUIC(cfg)
+	}
+	if cfg["tunnels"] == nil {
+		m.quicAddr = ""
+	}
 	cfg["log-level"] = "warning"
 	cfg["ipv6"] = false
 	cfg["geodata-mode"] = false
@@ -387,7 +398,8 @@ func (m *Manager) writeConfig(raw []byte) ([]byte, error) {
 	// still restart it, and without this option each restart would silently
 	// reset the main selector back to the first member (🏠 本地网络),
 	// discarding the user's choice.
-	cfg["profile"] = map[string]any{"store-selected": true, "store-fake-ip": false}
+	// Downstream routers may keep DNS answers across a gateway restart.
+	cfg["profile"] = map[string]any{"store-selected": true, "store-fake-ip": gatewayEnabled}
 	delete(cfg, "authentication")
 	rendered, err := yaml.Marshal(cfg)
 	if err != nil {

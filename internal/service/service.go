@@ -362,6 +362,9 @@ func (s *Service) Start(ctx context.Context) {
 			// Start the observer even when gateway mode is currently off: the
 			// console can enable it later without restarting the process.
 			go s.transparentLoop(ctx)
+			if s.core != nil {
+				go s.quicLoop(ctx)
+			}
 		}
 	})
 }

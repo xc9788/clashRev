@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"clashrev/internal/core"
 	"clashrev/internal/gateway"
+	"clashrev/internal/model"
 	"clashrev/internal/netgate"
 )
 
@@ -75,6 +77,25 @@ func newTransparentMonitor() transparentMonitor {
 		seen:     map[string]*transparentConn{},
 		logIndex: map[int64]int{},
 		routes:   map[string]routeInfo{},
+	}
+}
+
+func (s *Service) quicLoop(ctx context.Context) {
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			status := s.netgate.Status()
+			if status.Running && !status.BlockQUIC {
+				if err := s.core.RefreshQUIC(ctx); err != nil && ctx.Err() == nil {
+					s.log.Debug("网关 HTTP/3 探测未完成", "error", err)
+				}
+			}
+			timer.Reset(30 * time.Second)
+		}
 	}
 }
 
@@ -339,7 +360,7 @@ func (m *transparentMonitor) observeRoutes(conns []core.Connection, now time.Tim
 		m.routes = map[string]routeInfo{}
 	}
 	for _, conn := range conns {
-		if !isLoopbackIP(conn.Metadata.SourceIP) {
+		if !isLoopbackIP(conn.Metadata.SourceIP) || slices.Contains(conn.Chains, model.QUICProbeGroup) {
 			continue
 		}
 		key := routeHost(conn.Metadata.Host, conn.Metadata.DestinationIP)

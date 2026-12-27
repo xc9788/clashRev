@@ -1130,6 +1130,15 @@
     const tunStack = settings.tun_stack || "mixed";
     const ipv6Block = Boolean(settings.ipv6_block ?? status.ipv6_block);
     const quicBlock = Boolean(settings.quic_block ?? status.quic_block ?? false);
+    const quic = running && !quicBlock && settings.quic;
+    let quicSummary = "";
+    if (quic) {
+      const path = quic.primary === quic.node ? "与主出口一致" : "UDP 备用出口";
+      const result = quic.node
+        ? `${path} · ${quic.node} · ${quic.delay_ms} ms`
+        : `${quic.attempts} 个候选均未通过，已回退到 UDP 节点组`;
+      quicSummary = `<div class="gateway-quic"><small>HTTP/3 探测 · Cloudflare · ${esc(fmtDateTime(quic.checked_at))}</small><b>${esc(result)}</b></div>`;
+    }
     const ipv6 = Array.isArray(status.ipv6) ? status.ipv6 : [];
     const summary = enabled ? `
       <div class="gateway-summary">
@@ -1137,6 +1146,7 @@
         <div><small>网卡 / 网段</small><b class="mono">${esc(status.interface || settings.interface || "自动")} · ${esc(status.cidr || "—")}</b></div>
         <div><small>模式 / DNS</small><b>${mode === "tun" ? "TUN" : "TPROXY"} · ${esc(String(dnsPort))}</b></div>
         <div><small>TPROXY / 防火墙</small><b class="mono">${esc(String(tproxyPort))} · ${firewall === "off" ? "关闭" : "nftables 放行"}</b></div>
+        ${quicSummary}
       </div>` : `<div class="table-empty">透明网关当前未启用。打开下面的开关并保存后，程序会立即解析本机 IP、重载 mihomo 并安装转发规则。</div>`;
     return `
       <section class="panel proxy-gateway-panel">
@@ -1203,7 +1213,7 @@
             </label>
             <label class="gateway-toggle-row">
               <input type="checkbox" data-gateway-quic-block ${quicBlock ? "checked" : ""}>
-              <span><b>强制拒绝 QUIC（HTTP/3）</b><small>默认关闭。QUIC 默认会自动走「📡 UDP 节点」组补偿，只有该组为空时才拒绝并让浏览器回落 TCP。仅当所有节点都声明支持 UDP 但实际仍不可用（节点虚标 UDP）时，才建议勾选此项把所有转发的 UDP/443 强制改成 TCP。</small></span>
+              <span><b>强制拒绝 QUIC（HTTP/3）</b><small>勾选后拒绝转发的 UDP/443，暂停 HTTP/3 探测。关闭时，默认规则下的自动 UDP 分组会优先验证主出口，失败后尝试备用节点。手动选择的 UDP 节点优先。</small></span>
             </label>
             <div class="panel-actions">
               <button class="btn btn-small btn-primary" data-action="save-gateway" type="button">${ICONS.check} 保存并应用</button>

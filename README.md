@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/xc9788/clashRev/actions/workflows/ci.yml/badge.svg)](https://github.com/xc9788/clashRev/actions/workflows/ci.yml)
 [![Docker Pulls](https://img.shields.io/docker/pulls/cx9788/clashrev)](https://hub.docker.com/r/cx9788/clashrev)
-[![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![License](https://img.shields.io/badge/license-MIT-46e3b1)](LICENSE)
 
 > 本地优先的 Clash 订阅编排器。把多个带 token 的 Clash 订阅聚合成一条稳定地址，只输出存活节点，并按国家/地区自动分组。
@@ -57,7 +57,7 @@ ClashRev 是一个 **纯 Go、单二进制、可本地部署** 的订阅转换�
 
 ## 快速开始
 
-要求：Go 1.22+。ClashRev 自身只依赖 `gopkg.in/yaml.v3`。官方 Docker 镜像已内置 mihomo，离线也能启动；裸机运行首次启动会从 GitHub Releases 下载，离线时可用 `CLASHREV_MIHOMO_BIN` 指定已有二进制。国内构建可设置 `GOPROXY=https://goproxy.cn,direct`；下载 mihomo 也可配置镜像。
+要求：Go 1.25+。官方 Docker 镜像已内置 mihomo，离线也能启动；裸机运行首次启动会从 GitHub Releases 下载，离线时可用 `CLASHREV_MIHOMO_BIN` 指定已有二进制。国内构建可设置 `GOPROXY=https://goproxy.cn,direct`；下载 mihomo 也可配置镜像。
 
 ```bash
 git clone <this-repo> clashRev
@@ -320,8 +320,9 @@ CLASHREV_GATEWAY_TUN_STACK=mixed
 - 主机通过 DHCP 获取地址也可以，程序会读取网卡上的实际 IPv4；但建议在主路由做 **DHCP 静态保留**，否则租约变化后网关地址会漂移。也可以用 `CLASHREV_GATEWAY_IP` 指定固定地址。多网卡/VPN/TUN 环境程序会优先物理私网地址并避开 docker/veth/tun/tailscale 等虚拟网卡；仍建议用 `CLASHREV_GATEWAY_INTERFACE` 明确指定入口网卡。
 - 下游路由器的 WAN/默认网关指向该 IP，DNS 也指向它；下游 LAN 客户端保持 DHCP 自动获取。程序按入口网卡透明接管，不按源网段过滤；下游路由器对客户端做 NAT 时不同网段也可用。若下游路由器不做 NAT 且 LAN 与主机不同网段，需要额外添加回程路由（程序不自动添加）。
 - 默认只操作专用的 `inet clashrev` 表：`prerouting` 做 TPROXY、`dns_redirect` 把 53 重定向到 mihomo DNS、`postrouting` 只对公网目标做源地址伪装（TUN 模式下跳过 TUN 设备，不伪装下游客户端）；所有链 `policy accept`，不会阻断局域网或管理流量。设置 `CLASHREV_GATEWAY_FIREWALL=off` 可完全不改防火墙（包括不写 `ip_forward`），由外部系统自行配置 TPROXY 与转发。
-- **QUIC（HTTP/3）的 UDP 节点补偿**：QUIC 走 UDP，节点如果只支持 TCP 就会黑洞，浏览器未必会为人机验证（Cloudflare Turnstile 等）、部分 CDN 子资源重试 TCP，表现就是“某网站的人机验证加载不出来”。ClashRev 会在生成配置时自动建立 **`📡 UDP 节点`** 组，只收录 `udp: true` 的节点以及 Hysteria/Hysteria2/TUIC/WireGuard 这类 UDP-only 节点，并在默认规则末尾、`MATCH` 之前插入
-  `AND,((NETWORK,udp),(DST-PORT,443)),📡 UDP 节点`（8443 同理）。这样 HTTP/3 始终走支持 UDP 的节点，TCP 仍按原策略组选路；只有**一个 UDP 节点都没有**时才把目标换成 `REJECT`，让浏览器立即回落 TCP。该组类型跟随输出配置的 `group_type`（`select`/`url-test`/`fallback`/`load-balance`/`smart`），在控制台预览与客户端菜单里都能看到。若确认节点虚标 UDP、需要把所有转发的 UDP/443 强制改成 TCP，可手动勾选「强制拒绝 QUIC」（`CLASHREV_GATEWAY_BLOCK_QUIC=true` / API `quic_block: true`），TPROXY 会在 `prerouting` 的 TPROXY 规则之前拒绝、TUN 会在独立 `forward` 链拒绝，仅影响经本机转发的流量。
+- **QUIC（HTTP/3）选路**。输出订阅将声明支持 UDP 的节点放入 `📡 UDP 节点` 组。优先应用自定义和直连规则，然后将 UDP/443、8443 转给该组。有代理但没有 UDP 节点时，使用 `REJECT` 让客户端回落 TCP。「强制拒绝 QUIC」会在入口网卡拒绝转发的 UDP/443，暂停网关探测。
+- **网关 HTTP/3 探测**。在规则模式、默认 `MATCH` 目标和自动 UDP 分组下，关闭「强制拒绝 QUIC」后，网关先验证主出口，主出口不在 UDP 组内或探测失败时再尝试备用节点。每轮最多测试 3 个节点，逐个向 `https://www.cloudflare.com/` 发送 HTTP/3 HEAD 请求，单次超时 3 秒。首个成功节点用于后续命中自动补偿规则的连接。全部失败时恢复原 UDP 分组。控制台「本地代理 → 透明网关」显示最近一次结果。网关约每 30 秒检查主出口变化，成功结果最多复用 3 分钟。
+- **DNS 缓存**。开启透明网关后，mihomo 把 fake-ip 和域名的映射保存在 `cache.db`，重启后可继续识别下级路由器和终端缓存的地址。
 - **IPv6 与透明网关**：ClashRev 只接管 IPv4。入口网卡存在全局/ULA IPv6 时，控制台和体检报告会提示“IPv6 会绕过网关”；勾选「阻断局域网 IPv6」（或设置 `CLASHREV_GATEWAY_IPV6_BLOCK=true`）会额外安装 `table ip6 clashrev`，丢弃该网卡转发的 IPv6（链路本地/组播放行），让支持 AAAA 的国内站点回落到 IPv4 经网关转发。该 ip6 表单独下发，容器或内核不支持 IPv6 netfilter 时只告警，不会回滚 IPv4 转发规则。该开关默认关闭，只影响经本机转发的流量，不影响本机自身 IPv6。
 - 网关模式启用且未显式设置 `CLASHREV_ADDR` 时，控制台默认监听 `0.0.0.0:8787`，因此 `http://<网关IP>:8787` 和本机 `http://127.0.0.1:8787` 都可访问；非回环监听仍强制要求 `CLASHREV_ADMIN_TOKEN`。如果 `.env` 里显式写了 `CLASHREV_ADDR=127.0.0.1:8787`，需要改成 `0.0.0.0:8787` 或具体网关 IP，否则只能本机访问。
 - 控制台“本地代理 → 透明网关”会显示解析到的 IP、网卡/网段、TPROXY/DNS 端口、防火墙状态和错误；“转发日志”中来源为“网关”的记录就是透明流量，连接建立后即出现并标记“进行中”，关闭后更新为最终状态；显式代理连接同理（来源“代理”）。实时曲线按秒更新；“流量记录”只在连接关闭后落持久化明细，避免进行中的连接重复累计。
