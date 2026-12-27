@@ -130,7 +130,7 @@ func TestQUICSelectionAndRecovery(t *testing.T) {
 		available, want string
 		attempts        int
 	}{
-		{"a", "a", 1}, {"b", "b", 2}, {"", model.UDPGroupName, 2}, {"a", "a", 1},
+		{"a", "a", 2}, {"b", "b", 2}, {"", model.UDPGroupName, 2}, {"a", "a", 2},
 	} {
 		m.quicStatus = nil
 		probe := func(ctx context.Context, host, addr string) siteSample {
@@ -164,6 +164,30 @@ func TestQUICSelectionAndRecovery(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// The first working node is slower than its challenger. Site decisions
+	// must be measured on the winner even if it was probed first.
+	for _, winner := range []string{"a", "b", "a"} {
+		m.quicStatus.CheckedAt = time.Now().Add(-2 * quicRefresh)
+		probe := func(_ context.Context, host, _ string) siteSample {
+			mu.Lock()
+			name := index[model.QUICProbeGroup].Now
+			mu.Unlock()
+			if name == winner {
+				return siteSample{tcp: 130 * time.Millisecond, h3: 160 * time.Millisecond}
+			}
+			if host != "www.cloudflare.com" {
+				t.Errorf("measured %s on losing node %s", host, name)
+			}
+			return siteSample{tcp: 120 * time.Millisecond, h3: 500 * time.Millisecond}
+		}
+		if err := m.refreshQUIC(context.Background(), probe); err != nil {
+			t.Fatal(err)
+		}
+		status := m.QUICStatus()
+		if status.Node != winner || status.Qualified != 2 || status.Attempts != 2 || status.DelayMS != 160 {
+			t.Fatalf("expected shared exit %s, got %+v", winner, status)
+		}
+	}
 	if err := m.SetQUICBlocked(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +195,72 @@ func TestQUICSelectionAndRecovery(t *testing.T) {
 	defer mu.Unlock()
 	if disabled[1] || disabled[7] || m.QUICStatus() != nil {
 		t.Fatal("stale override after blocking QUIC")
+	}
+}
+
+func TestQUICCandidateRanking(t *testing.T) {
+	now := time.Now()
+	members := []string{"slow", "jitter", "failed", "fast", "stable", "unknown", "stale", "down"}
+	index := map[string]proxyEntry{
+		"auto":             {All: members},
+		model.UDPGroupName: {All: append(slices.Clone(members), "outside"), Now: "outside"},
+		"down":             {Alive: model.BoolPtr(false)},
+		"stale":            {History: []delaySample{{Time: now.Add(-time.Hour), Delay: 1}}},
+	}
+	for name, delays := range map[string][]int64{
+		"slow": {2100}, "jitter": {80, 80, 1400}, "failed": {60, 0, 60}, "fast": {120, 130, 140}, "stable": {200, 210, 220},
+	} {
+		var history []delaySample
+		for _, delay := range delays {
+			history = append(history, delaySample{Time: now, Delay: delay})
+		}
+		index[name] = proxyEntry{History: history}
+	}
+	main := mainSelection{group: "auto", node: "slow"}
+	want := []string{"fast", "stable", "jitter", "failed", "slow", "outside"}
+	if got := quicCandidates(index, main, nil, now); !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	last := &QUICStatus{failedUntil: map[string]time.Time{"fast": now.Add(time.Minute)}}
+	if got := quicCandidates(index, main, last, now); got[0] != "stable" || slices.Contains(got, "fast") {
+		t.Fatalf("cooldown ignored: %v", got)
+	}
+	if got := quicCandidates(index, main, last, now.Add(2*time.Minute)); got[0] != "fast" {
+		t.Fatalf("cooldown did not expire: %v", got)
+	}
+	last.Shared = true
+	last.Node = "slow"
+	if got := quicCandidates(index, main, last, now.Add(2*time.Minute)); !slices.Equal(got[:2], []string{"slow", "fast"}) {
+		t.Fatalf("incumbent not rechecked: %v", got)
+	}
+}
+
+func TestSharedExitSwitchThreshold(t *testing.T) {
+	current := QUICSiteStatus{TCPHits: 3, HTTP3Hits: 3, TCPMS: 100, HTTP3MS: 200}
+	challenger := QUICSiteStatus{TCPHits: 3, HTTP3Hits: 3, TCPMS: 175, HTTP3MS: 110}
+	if betterSharedExit(challenger, current, false, true) || !betterSharedExit(current, challenger, true, false) {
+		t.Fatal("small improvements should preserve the incumbent regardless of order")
+	}
+	challenger.TCPMS = 150
+	if !betterSharedExit(challenger, current, false, true) {
+		t.Fatal("a clear improvement should win")
+	}
+	challenger.HTTP3Hits = 2
+	if betterSharedExit(challenger, current, false, true) {
+		t.Fatal("success rate should take priority")
+	}
+}
+
+func TestQUICCandidatesRecoverWhenHealthURLFails(t *testing.T) {
+	index := map[string]proxyEntry{
+		model.UDPGroupName: {All: []string{"a", "b"}, Now: "b"},
+		"auto":             {All: []string{"a", "b"}},
+		"a":                {Alive: model.BoolPtr(false)},
+		"b":                {Alive: model.BoolPtr(false)},
+	}
+	got := quicCandidates(index, mainSelection{group: "auto", node: "a"}, nil, time.Now())
+	if !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("expected recovery probes, got %v", got)
 	}
 }
 
@@ -185,7 +275,7 @@ func TestQUICSkipsAmbiguousAndTCPOnlyExits(t *testing.T) {
 			"udp": {}, "tcp": {},
 		}
 		main := mainExit(idx)
-		if main.group != "" || !slices.Equal(quicCandidates(idx, main, 0), []string{"udp"}) {
+		if main.group != "" || !slices.Equal(quicCandidates(idx, main, nil, time.Now()), []string{"udp"}) {
 			t.Fatal("invalid candidate for", item)
 		}
 	}
@@ -202,7 +292,7 @@ func TestSharedExitStaysInAutomaticGroup(t *testing.T) {
 		model.UDPGroupName:  {Type: "Fallback", Now: "outside", All: []string{"outside", "dual", "dead", "other"}},
 	}
 	main := mainExit(idx)
-	if main.group != "auto" || main.node != "tcp" || !slices.Equal(quicCandidates(idx, main, 0), []string{"dual", "other", "outside"}) {
+	if main.group != "auto" || main.node != "tcp" || !slices.Equal(quicCandidates(idx, main, nil, time.Now()), []string{"dual", "other", "outside"}) {
 		t.Fatal("prefer live members of the active automatic group before UDP fallback")
 	}
 	item := idx["auto"]

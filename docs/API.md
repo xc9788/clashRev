@@ -483,7 +483,7 @@ DELETE /api/proxy/logs
 GET /api/gateway
 ```
 
-网关完成 HTTP/3 探测后，`settings.quic` 返回最近的 `checked_at`、候选主出口 `primary`、通过探测的出口 `node`、请求耗时 `delay_ms` 和尝试次数 `attempts`。当轮全部失败时省略 `node` 和 `delay_ms`，自动规则回退到 UDP 分组。开启强制拒绝 QUIC 时省略 `settings.quic`。
+网关完成 HTTP/3 探测后，`settings.quic` 返回最近的 `checked_at`、候选主出口 `primary`、通过探测的出口 `node`、HTTP/3 耗时 `delay_ms`、本轮测试的候选节点数 `attempts`（最多 6 个）和双协议验证合格节点数 `qualified`（最多 2 个）。当轮全部失败时省略 `node` 和 `delay_ms`，自动规则回退到 UDP 分组。开启强制拒绝 QUIC 时省略 `settings.quic`。
 
 `shared` 为真时，透明网关默认 TCP 与 QUIC 共用 `node`，`primary` 记录原主策略选中的节点。`sites` 列出共用出口下每个站点的 `name`、三次请求中的成功次数 `tcp_hits` 和 `http3_hits`、成功请求的中位耗时 `tcp_ms` 和 `http3_ms`，以及是否对该站点的 UDP/443 启用 TCP 回退 `fallback`。无成功样本的协议省略耗时字段。未选出共用出口时省略 `sites`。
 
