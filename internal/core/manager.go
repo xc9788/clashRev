@@ -90,7 +90,9 @@ type Manager struct {
 	// reload) instead of restarting mihomo on every subscription refresh.
 	appliedSig        string
 	appliedGatewaySig string
-	quicAddr          string
+	quicPlan          *quicPlan
+	quicGeneration    uint64
+	quicBlocked       bool
 	quicStatus        *QUICStatus // protected by mu
 
 	gatewayMu         sync.RWMutex
@@ -237,7 +239,8 @@ func (m *Manager) Apply(ctx context.Context, raw []byte, profile model.Profile, 
 	configSig := configSignature(rendered)
 	gatewaySig := m.gatewaySignature()
 	m.mu.Lock()
-	if configSig != m.appliedSig {
+	if configSig != m.appliedSig || !m.status.Running {
+		m.quicGeneration++
 		m.quicStatus = nil
 	}
 	m.lastRaw = append([]byte(nil), raw...)
@@ -376,7 +379,7 @@ func (m *Manager) writeConfig(raw []byte) ([]byte, error) {
 		m.configureQUIC(cfg)
 	}
 	if cfg["tunnels"] == nil {
-		m.quicAddr = ""
+		m.quicPlan = nil
 	}
 	cfg["log-level"] = "warning"
 	cfg["ipv6"] = false
@@ -412,6 +415,10 @@ func (m *Manager) writeConfig(raw []byte) ([]byte, error) {
 }
 
 func (m *Manager) startLocked(ctx context.Context) error {
+	m.quicGeneration++
+	m.mu.Lock()
+	m.quicStatus = nil
+	m.mu.Unlock()
 	if err := m.ensureBinary(ctx); err != nil {
 		return err
 	}

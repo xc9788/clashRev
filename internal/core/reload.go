@@ -106,9 +106,11 @@ func (m *Manager) restoreSelectors(ctx context.Context, choices map[string]strin
 // proxyEntry is the subset of the controller's /proxies payload used to keep
 // selector choices stable across a hot reload.
 type proxyEntry struct {
-	Type string   `json:"type"`
-	Now  string   `json:"now"`
-	All  []string `json:"all"`
+	Type  string   `json:"type"`
+	Now   string   `json:"now"`
+	All   []string `json:"all"`
+	Fixed string   `json:"fixed"`
+	Alive *bool    `json:"alive"`
 }
 
 func (m *Manager) proxyIndex(ctx context.Context) (map[string]proxyEntry, error) {

@@ -1491,7 +1491,9 @@ details.advanced[open] summary { margin-bottom: 12px; }
 .gateway-summary > div { padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: rgba(255,255,255,.025); }
 .gateway-summary small { display: block; margin-bottom: 4px; color: var(--muted-2); font-size: 9.5px; }
 .gateway-summary b { font-size: 12px; font-weight: 500; color: var(--text); }
-.gateway-quic { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.gateway-quic { grid-column: 1 / -1; overflow-wrap: anywhere; overflow-x: auto; }
+.quic-sites { width: 100%; margin-top: 8px; white-space: nowrap; }
+.quic-sites th, .quic-sites td { padding: 6px 8px; font-size: 11px; text-align: left; }
 .gateway-warning { margin-bottom: 12px; padding: 10px 12px; border: 1px solid rgba(246,189,103,.25); border-radius: 9px; background: var(--amber-soft); color: var(--amber); font-size: 11px; line-height: 1.6; }
 .gateway-steps { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: rgba(255,255,255,.015); }
 .gateway-steps p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.7; }

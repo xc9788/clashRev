@@ -321,7 +321,8 @@ CLASHREV_GATEWAY_TUN_STACK=mixed
 - 下游路由器的 WAN/默认网关指向该 IP，DNS 也指向它；下游 LAN 客户端保持 DHCP 自动获取。程序按入口网卡透明接管，不按源网段过滤；下游路由器对客户端做 NAT 时不同网段也可用。若下游路由器不做 NAT 且 LAN 与主机不同网段，需要额外添加回程路由（程序不自动添加）。
 - 默认只操作专用的 `inet clashrev` 表：`prerouting` 做 TPROXY、`dns_redirect` 把 53 重定向到 mihomo DNS、`postrouting` 只对公网目标做源地址伪装（TUN 模式下跳过 TUN 设备，不伪装下游客户端）；所有链 `policy accept`，不会阻断局域网或管理流量。设置 `CLASHREV_GATEWAY_FIREWALL=off` 可完全不改防火墙（包括不写 `ip_forward`），由外部系统自行配置 TPROXY 与转发。
 - **QUIC（HTTP/3）选路**。输出订阅将声明支持 UDP 的节点放入 `📡 UDP 节点` 组。优先应用自定义和直连规则，然后将 UDP/443、8443 转给该组。有代理但没有 UDP 节点时，使用 `REJECT` 让客户端回落 TCP。「强制拒绝 QUIC」会在入口网卡拒绝转发的 UDP/443，暂停网关探测。
-- **网关 HTTP/3 探测**。在规则模式、默认 `MATCH` 目标和自动 UDP 分组下，关闭「强制拒绝 QUIC」后，网关先验证主出口，主出口不在 UDP 组内或探测失败时再尝试备用节点。每轮最多测试 3 个节点，逐个向 `https://www.cloudflare.com/` 发送 HTTP/3 HEAD 请求，单次超时 3 秒。首个成功节点用于后续命中自动补偿规则的连接。全部失败时恢复原 UDP 分组。控制台「本地代理 → 透明网关」显示最近一次结果。网关约每 30 秒检查主出口变化，成功结果最多复用 3 分钟。
+- **优选共用出口**。在规则模式、默认 `MATCH` 目标和自动 UDP 分组下，关闭「强制拒绝 QUIC」后，网关先检查主节点，再从当前自动策略组中选取支持 UDP 的候选。每轮最多测试 3 个节点，分别通过 TCP 和 QUIC 访问 Cloudflare。两种协议各有至少 2 次成功时，透明网关的默认 TCP 与 QUIC 新连接优先共用这个出口。手动固定的主节点、自定义规则和直连规则优先。没有合适的共用节点时，TCP 继续走原主策略，QUIC 使用通过探测的 UDP 出口或原 UDP 组。
+- **按站点选择协议**。通过共用节点向 `www.cloudflare.com`、`www.google.com`、`www.youtube.com` 分别发起 3 组 HTTPS 与 HTTP/3 HEAD 请求，单次超时 3 秒。Cloudflare 优先允许 QUIC。Google 和 YouTube 各自比较成功次数和耗时中位数。TCP 稳定且 HTTP/3 成功次数较少，或成功次数相同但 HTTP/3 同时慢过 15% 和 30 毫秒时，网关拒绝对应站点的 UDP/443，促使客户端回落 TCP。恢复时采用 5% 和 10 毫秒的较小阈值，减少频繁切换。YouTube 策略覆盖 `youtube.com`、`youtu.be`、`googlevideo.com` 和 `ytimg.com`。控制台「本地代理 → 透明网关」显示每站实测和决策。网关约每 30 秒检查主出口，成功结果最多复用 3 分钟。
 - **DNS 缓存**。开启透明网关后，mihomo 把 fake-ip 和域名的映射保存在 `cache.db`，重启后可继续识别下级路由器和终端缓存的地址。
 - **IPv6 与透明网关**：ClashRev 只接管 IPv4。入口网卡存在全局/ULA IPv6 时，控制台和体检报告会提示“IPv6 会绕过网关”；勾选「阻断局域网 IPv6」（或设置 `CLASHREV_GATEWAY_IPV6_BLOCK=true`）会额外安装 `table ip6 clashrev`，丢弃该网卡转发的 IPv6（链路本地/组播放行），让支持 AAAA 的国内站点回落到 IPv4 经网关转发。该 ip6 表单独下发，容器或内核不支持 IPv6 netfilter 时只告警，不会回滚 IPv4 转发规则。该开关默认关闭，只影响经本机转发的流量，不影响本机自身 IPv6。
 - 网关模式启用且未显式设置 `CLASHREV_ADDR` 时，控制台默认监听 `0.0.0.0:8787`，因此 `http://<网关IP>:8787` 和本机 `http://127.0.0.1:8787` 都可访问；非回环监听仍强制要求 `CLASHREV_ADMIN_TOKEN`。如果 `.env` 里显式写了 `CLASHREV_ADDR=127.0.0.1:8787`，需要改成 `0.0.0.0:8787` 或具体网关 IP，否则只能本机访问。
@@ -342,7 +343,7 @@ TUN 模式的特点：
 - mihomo 自己创建 TUN 接口，原 TCP/UDP（以及未被拒绝的 QUIC）全部进入内核；
 - 不再使用 `tproxy-port`、`mark`、`ip rule`、`table 100`，绕开 TPROXY assign；
 - 仍保留 DNS 重定向到 mihomo `1053`；源地址伪装只作用于主机自身出站流量，转发进 TUN 的客户端流量保留原始源地址，因此转发日志和流量记录能看到真实客户端 IP；
-- 支持 TCP、UDP；QUIC 由「📡 UDP 节点」组自动补偿，只有没有 UDP 节点时才回落 TCP；
+- 支持 TCP、UDP。QUIC 可与 TCP 共用通过探测的节点，Google 和 YouTube 可根据站点探测结果回落 TCP。
 - 转发日志会把同网段客户端解析为 IP + MAC + 主机名（MAC 来自本机邻居表，主机名来自本机 dnsmasq 租约或反向 DNS）；经下游路由器 NAT 的设备只能看到路由器地址，MAC 不可见；
 - 需要 `/dev/net/tun`、root 或 `CAP_NET_ADMIN`。
 
@@ -368,7 +369,7 @@ TUN 模式不依赖 TPROXY 的策略路由，适合飞牛/群晖等 Docker macvl
 
 - 当前只处理 IPv4；IPv6 流量不会被透明接管。可在控制台开启「阻断局域网 IPv6」（`CLASHREV_GATEWAY_IPV6_BLOCK=true`）把转发的 IPv6 丢弃，让客户端回落到 IPv4，或在下游路由器关闭 IPv6。
 - 依赖 mihomo 的 TPROXY 与 fake-ip DNS。客户端使用 DoH/DoT 绕过 53 端口时，域名规则可能退化为 IP 规则。
-- UDP/QUIC 是否可用取决于订阅节点是否支持 UDP；生成配置会自动把 HTTP/3 补偿到「📡 UDP 节点」组（只含声明支持 UDP 的节点），完全没有 UDP 节点时才让浏览器回落 TCP。
+- UDP/QUIC 取决于节点能力和实际网络。可在透明网关面板查看共用出口及站点回退情况。
 - 下游路由器如果再 NAT 一层，会形成双 NAT；主机游戏/端口映射可能需要 DMZ 或改为旁路由网关模式。
 - Docker 部署需要 `network_mode: host`、`cap_add: [NET_ADMIN, NET_RAW]`，并允许容器写 `/proc/sys/net/ipv4/ip_forward`；默认 compose 只发布显式代理端口，不启用网关模式。
 
