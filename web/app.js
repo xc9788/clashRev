@@ -1147,8 +1147,9 @@
               <td>${metric(site.http3_ms, site.http3_hits)}</td>
               <td>${site.fallback ? "回落 TCP" : "允许 QUIC"}</td></tr>`).join("")}</tbody>
         </table>` : "";
+      const candidates = quic.qualified == null ? "" : ` · 已测 ${Number(quic.attempts)} 个节点，${Number(quic.qualified)} 个双协议合格`;
       quicSummary = `<div class="gateway-quic">
-        <small>出口探测 · ${esc(fmtDateTime(quic.checked_at))}${sites ? " · 首字节中位耗时与成功次数" : ""}</small>
+        <small>出口探测 · ${esc(fmtDateTime(quic.checked_at))}${candidates}${sites ? " · 首字节中位耗时与成功次数" : ""}</small>
         <b>${esc(result)}${!sites && quic.delay_ms ? ` · Cloudflare ${Number(quic.delay_ms)} ms` : ""}</b>
         ${sites}</div>`;
     }

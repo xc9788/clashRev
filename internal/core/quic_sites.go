@@ -122,23 +122,23 @@ type quicPlan struct {
 	siteRules [len(quicSites)]int
 }
 
-func (p *quicPlan) measureSites(ctx context.Context, probe siteProbe, first siteSample, previous []QUICSiteStatus) []QUICSiteStatus {
+func (p *quicPlan) measureSite(ctx context.Context, probe siteProbe, i int, samples []siteSample, wasTCP bool) QUICSiteStatus {
+	site := quicSites[i]
+	for len(samples) < 3 && ctx.Err() == nil {
+		samples = append(samples, probe(ctx, site.host, p.addresses[i]))
+	}
+	return siteDecision(site.name, samples, wasTCP)
+}
+
+func (p *quicPlan) measureSites(ctx context.Context, probe siteProbe, cloudflare QUICSiteStatus, previous []QUICSiteStatus) []QUICSiteStatus {
 	sites := make([]QUICSiteStatus, len(quicSites))
+	sites[0] = cloudflare
 	var workers sync.WaitGroup
-	for i, site := range quicSites {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			samples := make([]siteSample, 0, 3)
-			if i == 0 {
-				samples = append(samples, first)
-			}
-			for len(samples) < 3 && ctx.Err() == nil {
-				samples = append(samples, probe(ctx, site.host, p.addresses[i]))
-			}
-			wasTCP := i < len(previous) && previous[i].Name == site.name && previous[i].Fallback
-			sites[i] = siteDecision(site.name, samples, wasTCP)
-		}()
+	for i := 1; i < len(quicSites); i++ {
+		workers.Go(func() {
+			wasTCP := i < len(previous) && previous[i].Name == quicSites[i].name && previous[i].Fallback
+			sites[i] = p.measureSite(ctx, probe, i, nil, wasTCP)
+		})
 	}
 	workers.Wait()
 	return sites

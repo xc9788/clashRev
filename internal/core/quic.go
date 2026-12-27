@@ -12,21 +12,22 @@ import (
 )
 
 const (
-	quicProbeTimeout   = 3 * time.Second
-	quicRefresh        = 3 * time.Minute
-	quicCandidateLimit = 3
+	quicProbeTimeout = 3 * time.Second
+	quicRefresh      = 3 * time.Minute
 )
 
 // QUICStatus describes the most recent completed HTTP/3 check.
 type QUICStatus struct {
-	CheckedAt time.Time        `json:"checked_at"`
-	Primary   string           `json:"primary,omitempty"`
-	Node      string           `json:"node,omitempty"`
-	DelayMS   int64            `json:"delay_ms,omitempty"`
-	Attempts  int              `json:"attempts"`
-	Shared    bool             `json:"shared"`
-	Sites     []QUICSiteStatus `json:"sites,omitempty"`
-	selection mainSelection
+	CheckedAt   time.Time        `json:"checked_at"`
+	Primary     string           `json:"primary,omitempty"`
+	Node        string           `json:"node,omitempty"`
+	DelayMS     int64            `json:"delay_ms,omitempty"`
+	Attempts    int              `json:"attempts"`
+	Qualified   int              `json:"qualified"`
+	Shared      bool             `json:"shared"`
+	Sites       []QUICSiteStatus `json:"sites,omitempty"`
+	selection   mainSelection
+	failedUntil map[string]time.Time
 }
 
 func internalQUICGroup(name string) bool {
@@ -135,44 +136,6 @@ func mainExit(index map[string]proxyEntry) mainSelection {
 	return mainSelection{}
 }
 
-func quicCandidates(index map[string]proxyEntry, main mainSelection, offset int) []string {
-	udp := index[model.UDPGroupName]
-	candidates := make([]string, 0, quicCandidateLimit)
-	allowed := make(map[string]bool, len(udp.All))
-	for _, name := range udp.All {
-		allowed[name] = true
-	}
-	add := func(name string) {
-		if allowed[name] && !slices.Contains(candidates, name) && len(candidates) < quicCandidateLimit {
-			candidates = append(candidates, name)
-		}
-	}
-	add(main.node)
-	if main.group != "" {
-		var alternatives []string
-		for _, name := range index[main.group].All {
-			if alive := index[name].Alive; name != main.node && allowed[name] && (alive == nil || *alive) {
-				alternatives = append(alternatives, name)
-			}
-		}
-		if len(alternatives) > 0 {
-			// Retest a working shared exit before rotating through the rest.
-			if active := index[model.QUICRouteGroup].Now; slices.Contains(alternatives, active) {
-				add(active)
-			}
-			for i := 0; i < len(alternatives) && len(candidates) < quicCandidateLimit-1; i++ {
-				add(alternatives[(offset+i)%len(alternatives)])
-			}
-		}
-	}
-	add(udp.Now)
-	add(index[model.QUICRouteGroup].Now)
-	for i := 0; i < len(udp.All) && len(candidates) < quicCandidateLimit; i++ {
-		add(udp.All[(offset+i)%len(udp.All)])
-	}
-	return candidates
-}
-
 func (m *Manager) QUICStatus() *QUICStatus {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -199,7 +162,8 @@ func (m *Manager) refreshQUIC(ctx context.Context, probe siteProbe) error {
 	if plan == nil || blocked || !m.isRunning() {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, quicProbeTimeout*4*quicCandidateLimit+4*time.Second)
+	// Three rounds per candidate plus the winner's parallel site checks.
+	ctx, cancel := context.WithTimeout(ctx, quicProbeTimeout*3*(quicCandidateLimit+1)+4*time.Second)
 	defer cancel()
 	index, err := m.proxyIndex(ctx)
 	if err != nil {
@@ -214,7 +178,7 @@ func (m *Manager) refreshQUIC(ctx context.Context, probe siteProbe) error {
 	alive := index[route.Now].Alive
 	if last != nil && last.Node != "" {
 		valid := last.selection == main && last.Node == route.Now && (alive == nil || *alive)
-		if valid && time.Since(last.CheckedAt) < quicRefresh {
+		if valid && (last.Shared || main.group == "") && time.Since(last.CheckedAt) < quicRefresh {
 			return nil
 		}
 		if !valid {
@@ -232,41 +196,9 @@ func (m *Manager) refreshQUIC(ctx context.Context, probe siteProbe) error {
 			last = nil
 		}
 	}
-	result := &QUICStatus{Primary: main.node, selection: main}
-	offset := 0
-	if last != nil && !last.Shared {
-		offset = int(time.Now().Unix() / 30)
-	}
-	for _, name := range quicCandidates(index, main, offset) {
-		if err := m.selectNode(ctx, model.QUICProbeGroup, name); err != nil {
-			return err
-		}
-		result.Attempts++
-		sample := probe(ctx, quicSites[0].host, plan.addresses[0])
-		if sample.h3 == 0 {
-			continue
-		}
-		if result.Node == "" {
-			result.Node = name
-			result.DelayMS = max(1, sample.h3.Milliseconds())
-		}
-		inGroup := main.group != "" && slices.Contains(index[main.group].All, name)
-		if sample.tcp == 0 || (main.node != name && !inGroup) {
-			continue
-		}
-		var previous []QUICSiteStatus
-		if last != nil && last.Node == name {
-			previous = last.Sites
-		}
-		sites := plan.measureSites(ctx, probe, sample, previous)
-		if sites[0].TCPHits < 2 || sites[0].HTTP3Hits < 2 {
-			continue
-		}
-		result.Node = name
-		result.DelayMS = sites[0].HTTP3MS
-		result.Sites = sites
-		result.Shared = true
-		break
+	result, err := m.probeCandidates(ctx, plan, probe, index, main, last)
+	if err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -283,6 +215,83 @@ func (m *Manager) refreshQUIC(ctx context.Context, probe siteProbe) error {
 		return nil
 	}
 	return m.applyQUIC(ctx, current[model.QUICRouteGroup].Now, result)
+}
+
+func (m *Manager) probeCandidates(ctx context.Context, plan *quicPlan, probe siteProbe, index map[string]proxyEntry, main mainSelection, last *QUICStatus) (*QUICStatus, error) {
+	result := &QUICStatus{Primary: main.node, selection: main, failedUntil: make(map[string]time.Time)}
+	now := time.Now()
+	active := main.node
+	if last != nil {
+		if last.Shared {
+			active = last.Node
+		}
+		for name, until := range last.failedUntil {
+			if until.After(now) {
+				result.failedUntil[name] = until
+			}
+		}
+	}
+	candidates := quicCandidates(index, main, last, now)
+	// All site tunnels use the same probe selector. Finish a node's
+	// requests before switching it, including when comparing finalists.
+	var best QUICSiteStatus
+	selected := ""
+	for _, name := range candidates {
+		shareable := main.node == name || (main.group != "" && slices.Contains(index[main.group].All, name))
+		if !shareable && result.Node != "" {
+			break
+		}
+		if err := m.selectNode(ctx, model.QUICProbeGroup, name); err != nil {
+			return nil, err
+		}
+		selected = name
+		result.Attempts++
+		first := probe(ctx, quicSites[0].host, plan.addresses[0])
+		if first.h3 == 0 {
+			result.failedUntil[name] = now.Add(quicFailureCooldown)
+			continue
+		}
+		if result.Node == "" {
+			result.Node = name
+			result.DelayMS = max(1, first.h3.Milliseconds())
+		}
+		if !shareable {
+			break
+		}
+		if first.tcp == 0 {
+			result.failedUntil[name] = now.Add(quicFailureCooldown)
+			continue
+		}
+		sample := plan.measureSite(ctx, probe, 0, []siteSample{first}, false)
+		if sample.TCPHits < 2 || sample.HTTP3Hits < 2 {
+			result.failedUntil[name] = now.Add(quicFailureCooldown)
+			continue
+		}
+		delete(result.failedUntil, name)
+		result.Qualified++
+		if !result.Shared || betterSharedExit(sample, best, name == active, result.Node == active) {
+			best = sample
+			result.Node = name
+			result.DelayMS = sample.HTTP3MS
+			result.Shared = true
+		}
+		if result.Qualified == quicFinalists {
+			break
+		}
+	}
+	if result.Shared {
+		if selected != result.Node {
+			if err := m.selectNode(ctx, model.QUICProbeGroup, result.Node); err != nil {
+				return nil, err
+			}
+		}
+		var previous []QUICSiteStatus
+		if last != nil && last.Node == result.Node {
+			previous = last.Sites
+		}
+		result.Sites = plan.measureSites(ctx, probe, best, previous)
+	}
+	return result, nil
 }
 
 // The manager owns the generated rules and holds applyMu while updating them.

@@ -29,14 +29,9 @@ type ProxyGroup struct {
 	Nodes []ProxyNode `json:"nodes"`
 }
 
-type proxyInfo struct {
-	Type    string   `json:"type"`
-	Now     string   `json:"now"`
-	All     []string `json:"all"`
-	History []struct {
-		Delay int64 `json:"delay"`
-	} `json:"history"`
-	Alive bool `json:"alive"`
+type delaySample struct {
+	Time  time.Time `json:"time"`
+	Delay int64     `json:"delay"`
 }
 
 // Groups reads the current kernel group tree through the controller API.
@@ -44,18 +39,12 @@ func (m *Manager) Groups(ctx context.Context) ([]ProxyGroup, error) {
 	if !m.isRunning() {
 		return nil, fmt.Errorf("mihomo 内核未运行")
 	}
-	body, err := m.controllerJSON(ctx, http.MethodGet, "/proxies", nil)
+	index, err := m.proxyIndex(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var payload struct {
-		Proxies map[string]proxyInfo `json:"proxies"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, err
-	}
 	groups := make([]ProxyGroup, 0, 16)
-	for name, info := range payload.Proxies {
+	for name, info := range index {
 		if len(info.All) == 0 || !isGroupType(info.Type) || internalQUICGroup(name) {
 			continue
 		}
@@ -66,9 +55,9 @@ func (m *Manager) Groups(ctx context.Context) ([]ProxyGroup, error) {
 			}
 			group.All = append(group.All, member)
 			node := ProxyNode{Name: member}
-			if memberInfo, ok := payload.Proxies[member]; ok {
+			if memberInfo, ok := index[member]; ok {
 				node.Type = memberInfo.Type
-				node.Alive = memberInfo.Alive
+				node.Alive = memberInfo.Alive != nil && *memberInfo.Alive
 				if len(memberInfo.History) > 0 {
 					node.Delay = memberInfo.History[len(memberInfo.History)-1].Delay
 				}
